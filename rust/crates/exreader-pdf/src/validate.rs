@@ -345,14 +345,15 @@ pub(crate) fn validate_stream(
     if stream.filters().first() != Some(&hayro_syntax::Filter::FlateDecode) {
         return Ok(());
     }
-    validate_flate(&stream.raw_data(), allow_truncated, control)
+    validate_flate(&stream.raw_data(), allow_truncated, control).map(|_| ())
 }
 
+/// Returns true only if the input ended before the zlib end marker.
 pub(crate) fn validate_flate(
     data: &[u8],
     allow_truncated: bool,
     control: Option<&Control<'_>>,
-) -> Result<()> {
+) -> Result<bool> {
     use flate2::{Decompress, FlushDecompress, Status};
     let mut decoder = Decompress::new(true);
     let mut buffer = [0; 16384];
@@ -369,11 +370,11 @@ pub(crate) fn validate_flate(
             if decoder.total_in() != data.len() as u64 {
                 return Err(Error::format("Trailing bytes in compressed PDF content"));
             }
-            return Ok(());
+            return Ok(false);
         }
         if prev == (decoder.total_in(), decoder.total_out()) {
             if allow_truncated && prev.0 == data.len() as u64 && prev.1 > 0 {
-                return Ok(());
+                return Ok(true);
             }
             return Err(Error::format("Truncated compressed PDF content"));
         }

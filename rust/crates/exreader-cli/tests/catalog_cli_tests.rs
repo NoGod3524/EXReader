@@ -3,9 +3,12 @@
 //! CLI integration tests for `opds`, `dictionary`, and privacy-aware LCP EPUB
 //! password handling (`--password-stdin`, `--password-env`).
 
+mod support;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use support::temp_dir;
 
 use crc32fast::Hasher as Crc32;
 use flate2::{Compress, Compression, FlushCompress};
@@ -82,8 +85,7 @@ fn build_dictzip(data: &[u8], chunk_len: usize) -> Vec<u8> {
 
 #[test]
 fn cli_opds_parse_search_and_resolve() {
-    let tmp = std::env::temp_dir().join(format!("exr-opds-cli-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = temp_dir();
     let feed = tmp.join("feed.xml");
     std::fs::write(
         &feed,
@@ -141,14 +143,11 @@ fn cli_opds_parse_search_and_resolve() {
     assert!(out.status.success());
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["url"], "http://a/b/g");
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]
 fn cli_dictionary_info_and_query() {
-    let tmp = std::env::temp_dir().join(format!("exr-dict-cli-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = temp_dir();
     let def = b"n. greeting\nsecond line";
     let mut idx = Vec::new();
     idx.extend_from_slice(b"hello\0");
@@ -196,8 +195,6 @@ fn cli_dictionary_info_and_query() {
     assert_eq!(q["results"][0]["word"], "hello");
     assert_eq!(q["results"][0]["match"], "folded");
     assert_eq!(q["results"][0]["pos"], "n.");
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]

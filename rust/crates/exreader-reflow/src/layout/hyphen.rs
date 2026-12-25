@@ -166,10 +166,14 @@ impl FlowBuilder<'_> {
             .map(|it| char::from_u32(it.glyph.codepoint).unwrap_or_default())
             .collect();
         let resolved = BidiAnalysis::analyze(&display, style.direction)?;
+        // X9 controls survive for source mapping, but may not interrupt a
+        // run of adjacent resolved levels when lines are reordered by L2.
+        let mut level = resolved.base_level(0);
         for (g, s) in Arc::make_mut(items).iter_mut().zip(resolved.scalars()) {
             if s.level != u32::MAX {
-                g.glyph.bidi_level = s.level;
+                level = s.level;
             }
+            g.glyph.bidi_level = level;
         }
         Ok(Some(if resolved.base_level(0) == 1 {
             super::Direction::Rtl
@@ -296,11 +300,11 @@ impl FlowBuilder<'_> {
                 items[i].glyph.cluster_start
             }
         };
-        // A discretionary hyphen without a spelling change does not
+        // An emergency wrap or a hyphen without a spelling change does not
         // start a new dictionary word. Preserve conditional stem breaks
         // across earlier lines, but re-query the new spelling after edits.
         let mut prefix = Vec::new();
-        if first == cursor && cursor > 0 && inserted_hyphen(&items[cursor - 1]) {
+        if first == cursor && cursor > 0 {
             for item in items[..cursor].iter().rev() {
                 if inserted_hyphen(item) {
                     if item.changed_spelling {

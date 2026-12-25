@@ -2,8 +2,11 @@
 
 //! CLI integration tests for `exreader audio` subcommands.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use support::temp_dir;
 
 use serde_json::Value;
 
@@ -61,9 +64,7 @@ fn audio_cli_backends_info_inspect_decode_and_ssml() {
     assert_eq!(m4b_info["chapter_count"], 2);
     assert_eq!(m4b_info["has_cover"], true);
 
-    let tmp = std::env::temp_dir().join(format!("exreader_audio_cli_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp = temp_dir();
 
     let cover_out = tmp.join("cover.jpg");
     let ins = run_json(&[
@@ -132,6 +133,4 @@ fn audio_cli_backends_info_inspect_decode_and_ssml() {
     ]);
     assert!(ssml["ssml"].as_str().unwrap().starts_with("<speak "));
     assert!(ssml["characters"].as_u64().unwrap() > 0);
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }

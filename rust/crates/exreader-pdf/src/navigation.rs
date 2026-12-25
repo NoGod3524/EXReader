@@ -4,6 +4,8 @@
 //!
 //! Mirrors `src/pdf_navigation.c` and `src/pdf_annotations.c`.
 
+mod bookmarks;
+
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 

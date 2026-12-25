@@ -558,8 +558,21 @@ impl Package {
     }
 }
 
+// The shaper accepts a four-byte, space-padded primary language subtag.
+fn primary_language(tag: &str) -> Option<u32> {
+    let primary = tag.split('-').next()?.as_bytes();
+    if !(2..=4).contains(&primary.len()) || !primary.iter().all(u8::is_ascii_alphabetic) {
+        return None;
+    }
+    let mut bytes = [b' '; 4];
+    bytes[..primary.len()].copy_from_slice(primary);
+    bytes.make_ascii_lowercase();
+    Some(u32::from_be_bytes(bytes))
+}
+
 #[derive(Clone, Debug)]
 struct PptxTextStyle {
+    language: u32,
     size: f64,
     tracking: f64,
     margin: f64,
@@ -584,6 +597,7 @@ struct PptxTextStyle {
 impl Default for PptxTextStyle {
     fn default() -> Self {
         Self {
+            language: 0,
             size: 18.0,
             tracking: 0.0,
             margin: 0.0,
@@ -616,6 +630,7 @@ impl PptxTextStyle {
             latin: theme.resolve_family(&self.latin),
             ea: theme.resolve_family(&self.ea),
             cs: theme.resolve_family(&self.cs),
+            language: self.language,
             tracking: self.tracking,
         }
     }
@@ -1393,6 +1408,9 @@ impl Parser {
         let Some(node) = node else {
             return;
         };
+        if let Some(lang) = attr(node, "lang").and_then(primary_language) {
+            style.language = lang;
+        }
         if let Some(value) = int_attr(node, "sz")
             && value > 0
             && value <= 409_600
@@ -2698,8 +2716,7 @@ impl PptxDocument {
     ) -> Result<Bitmap> {
         check_cancelled(control)?;
         poll_control(control, Stage::Render, 0, 1)?;
-        let slide = self
-            .slides
+        self.slides
             .get(page)
             .ok_or_else(|| Error::argument("Invalid PPTX slide index"))?;
         let geometry = PageGeometry {
@@ -2736,13 +2753,31 @@ impl PptxDocument {
             background: options.background,
             mask_budget: options.layer_budget,
         })?;
+        self.draw(page, view.matrix, &mut canvas, control)?;
+        canvas.take()
+    }
+
+    /// Paint a prepared slide to a synchronous path and image sink.
+    pub fn draw(
+        &self,
+        page: usize,
+        matrix: [f64; 6],
+        canvas: &mut dyn crate::PresentationSink,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        check_cancelled(control)?;
+        let slide = self
+            .slides
+            .get(page)
+            .ok_or_else(|| Error::argument("Invalid PPTX slide index"))?;
+
         draw_paint_shape(
-            &mut canvas,
+            canvas,
             &slide.background,
             &self.images,
             self.font_set.as_deref(),
             None,
-            view.matrix,
+            matrix,
         )?;
         for (index, item) in slide.items.iter().enumerate() {
             poll_control(
@@ -2754,63 +2789,55 @@ impl PptxDocument {
             match item {
                 PreparedItem::Shape(shape) => {
                     draw_paint_shape(
-                        &mut canvas,
+                        canvas,
                         &shape.paint,
                         &self.images,
                         self.font_set.as_deref(),
                         shape.text.as_ref(),
-                        view.matrix,
+                        matrix,
                     )?;
                 }
                 PreparedItem::Table(cells) => {
                     for cell in cells {
                         if cell.paint.fill != FillSpec::None {
                             draw_paint_shape(
-                                &mut canvas,
+                                canvas,
                                 &cell.paint,
                                 &self.images,
                                 self.font_set.as_deref(),
                                 None,
-                                view.matrix,
+                                matrix,
                             )?;
                         }
                     }
                     for cell in cells {
-                        draw_cell_borders(&mut canvas, &cell.paint, view.matrix)?;
-                        if let Some(text) = &cell.text {
-                            let combined = exreader_core::viewport::multiply_matrix(
-                                view.matrix,
-                                cell.paint.matrix,
-                            );
+                        draw_cell_borders(canvas, &cell.paint, matrix)?;
+                        if let Some(text) = &cell.text
+                            && canvas.wants_paths()
+                            && !text.glyphs.is_empty()
+                        {
+                            let combined =
+                                exreader_core::viewport::multiply_matrix(matrix, cell.paint.matrix);
                             let path = crate::paint::geometry_path(
                                 cell.paint.geometry,
                                 cell.paint.width,
                                 cell.paint.height,
                             );
-                            canvas.save()?;
-                            canvas.clip_path(
-                                &path,
-                                combined,
-                                exreader_reflow::FillRule::NonZero,
-                            )?;
-                            let result = draw_text_layout(
-                                &mut canvas,
-                                text,
-                                self.font_set.as_deref(),
-                                cell.paint.matrix,
-                                view.matrix,
-                            );
-                            let restore = canvas.restore();
-                            result?;
-                            restore?;
+                            crate::paint::clipped(canvas, &path, combined, |canvas| {
+                                draw_text_layout(
+                                    canvas,
+                                    text,
+                                    self.font_set.as_deref(),
+                                    cell.paint.matrix,
+                                    matrix,
+                                )
+                            })?;
                         }
                     }
                 }
             }
         }
-        let out = canvas.take()?;
-        poll_control(control, Stage::Render, 1, 1)?;
-        Ok(out)
+        poll_control(control, Stage::Render, 1, 1)
     }
 }
 

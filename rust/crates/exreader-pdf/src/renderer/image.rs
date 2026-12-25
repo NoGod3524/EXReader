@@ -4,6 +4,7 @@
 //! conversion, native DeviceCMYK inks, stencil, explicit, color-key and soft
 //! masks, and `/Matte` removal in the source components.
 
+mod flate;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -40,6 +41,7 @@ pub(crate) struct Target {
     pub uncolored: bool,
     /// Approximate device size used to filter strongly minified images.
     pub size: [f64; 2],
+    pub tile: bool,
 }
 
 struct Source<'s, 'a> {
@@ -125,15 +127,23 @@ impl<'s, 'a> Source<'s, 'a> {
         }
     }
 
-    fn header(&self) -> Result<Header> {
+    fn header(&self, allow_preview: bool) -> Result<Header> {
         let width = self.integer(b"Width", b"W")?.ok_or_else(|| bad("width"))?;
         let height = self
             .integer(b"Height", b"H")?
             .ok_or_else(|| bad("height"))?;
+        if width > 16384 || height > 16384 {
+            return Err(Error::limit("PDF image exceeds dimension limit"));
+        }
         if width == 0 || height == 0 {
             return Err(bad("dimensions"));
         }
-        if u64::from(width) * u64::from(height) > (Limits::MAX_BITMAP_BYTES / 4) as u64 {
+        let max_pixels = if allow_preview && !self.boolean(b"ImageMask", b"IM")? {
+            64 * 1024 * 1024
+        } else {
+            Limits::MAX_BITMAP_BYTES / 4
+        };
+        if u64::from(width) * u64::from(height) > max_pixels as u64 {
             return Err(Error::limit("PDF image exceeds pixel budget"));
         }
         Ok(Header {
@@ -329,8 +339,20 @@ impl<'s, 'a> Source<'s, 'a> {
             return Err(Error::limit("PDF image exceeds pixel budget"));
         }
         let data = self.stream.decoded_data().map_err(|_| bad("data"))?;
-        if data.len() < size {
-            return Err(bad("data length"));
+        let tail = data.get(size..).ok_or_else(|| bad("data length"))?;
+        if !tail.is_empty() {
+            let flate = filters.as_slice() == [Filter::FlateDecode];
+            let newline =
+                (header.mask || bpc == 8) && tail == b"\n" && (filters.is_empty() || flate);
+            let padding = flate
+                && !header.mask
+                && !indexed
+                && tail.iter().all(|v| *v == 0)
+                && ((bpc == 1 && n == 1 && tail.len() <= 16)
+                    || (bpc == 8 && n == 3 && tail.len() < 48 && data.len().is_multiple_of(48)));
+            if !newline && !padding {
+                return Err(bad("data length"));
+            }
         }
         let samples = Samples {
             data: Cow::Owned(data.into_owned()),
@@ -367,7 +389,7 @@ impl<'s, 'a> Source<'s, 'a> {
 
     /// An 8-bit soft mask with its optional matte.
     fn soft(&self, target: &Target) -> Result<(Bitmap, bool, Option<Vec<f64>>)> {
-        let header = self.header()?;
+        let header = self.header(false)?;
         if header.mask
             || !matches!(self.get(b"ColorSpace", b"CS"), Some(Object::Name(n)) if n.as_ref() == b"DeviceGray")
             || self.get(b"SMask", b"").is_some()
@@ -419,7 +441,44 @@ fn numbers(a: &Array<'_>, what: &str) -> Result<Vec<f64>> {
 
 /// Box filter for images that are drawn at less than half their size. The
 /// canvas takes one texel per pixel, which would alias scans and photographs.
+// Integrate fractional source coverage in integer coordinates. A source
+// pixel covers w*h units and every output cell covers exactly sw*sh units.
+fn scan_preview(src: Bitmap, size: [f64; 2], control: Option<&Control<'_>>) -> Result<Bitmap> {
+    let [w, h] = size.map(|v| v.round() as u32);
+    let (sw, sh) = (src.width, src.height);
+    if w == 0 || h == 0 || w > 1024 || h > 1024 || 2 * sw < 3 * w || 2 * sh < 3 * h {
+        return Ok(src);
+    }
+    let area = u64::from(sw) * u64::from(sh);
+    let spans = |i: u32, s: u32, d: u32| {
+        let from = i * s;
+        let to = from + s;
+        (from / d..to.div_ceil(d))
+            .map(move |j| (j, u64::from(to.min((j + 1) * d) - from.max(j * d))))
+    };
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        check_cancelled(control)?;
+        for x in 0..w {
+            let mut sum = 0;
+            for (sy, wy) in spans(y, sh, h) {
+                for (sx, wx) in spans(x, sw, w) {
+                    sum += u64::from(src.pixels[(sy * src.stride + sx * 4) as usize]) * wx * wy;
+                }
+            }
+            let value = ((sum + area / 2) / area) as u8;
+            out.extend_from_slice(&[value, value, value, 255]);
+        }
+    }
+    Bitmap::from_raw(w, h, w * 4, 4, out)
+}
 fn reduce(src: Bitmap, size: [f64; 2]) -> Result<Bitmap> {
+    let edge = src.width.max(src.height);
+    let blocks = if edge > 8192 && size.into_iter().any(|n| n > 1024.) {
+        edge.div_ceil(2048).next_power_of_two()
+    } else {
+        1
+    };
     let factor = |n: u32, target: f64| {
         if target.is_finite() && target >= 1.0 {
             ((f64::from(n) / target).floor() as u32).clamp(1, n)
@@ -427,14 +486,24 @@ fn reduce(src: Bitmap, size: [f64; 2]) -> Result<Bitmap> {
             1
         }
     };
-    let (fx, fy) = (factor(src.width, size[0]), factor(src.height, size[1]));
+    let (fx, fy) = if blocks > 1 {
+        (blocks, blocks)
+    } else {
+        (factor(src.width, size[0]), factor(src.height, size[1]))
+    };
     if fx < 2 && fy < 2 {
         return Ok(src);
     }
     let (w, h) = (src.width.div_ceil(fx), src.height.div_ceil(fy));
     // Uneven tails would shift the image, so cells follow exact boundaries.
     let cell = |i: u32, n: u32, total: u32| {
-        let at = |i: u32| (u64::from(i) * u64::from(total) / u64::from(n)) as usize;
+        let at = |i: u32| {
+            if blocks > 1 {
+                (i * blocks).min(total) as usize
+            } else {
+                (u64::from(i) * u64::from(total) / u64::from(n)) as usize
+            }
+        };
         at(i)..at(i + 1).max(at(i) + 1)
     };
     let channels = src.channels as usize;
@@ -485,7 +554,7 @@ pub(crate) fn decode(
         inline,
         control,
     };
-    let header = src.header()?;
+    let header = src.header(true)?;
     if let Some(intent) = src.get(b"Intent", b"") {
         RenderingIntent::parse_strict(&intent)?;
     }
@@ -507,11 +576,20 @@ pub(crate) fn decode(
     }
     let cmyk = space.as_ref().is_some_and(ColorSpace::is_native_cmyk);
     let pixels = header.width as usize * header.height as usize;
-    if pixels * if cmyk { 8 } else { 4 } > Limits::MAX_BITMAP_BYTES {
-        return Err(Error::limit("PDF image exceeds pixel budget"));
-    }
     let count = space.as_ref().map(ColorSpace::num_components);
     let explicit = count.map(|n| src.decode(n)).transpose()?.flatten();
+    // Only direct, unmodified RGB and gray samples can be averaged before
+    // color conversion. Other formats keep the ordinary allocation limit.
+    let streamed = (header.width.max(header.height) > 8192 || pixels > 16 * 1024 * 1024)
+        && !inline
+        && header.bpc == Some(8)
+        && stream.filters().as_slice() == [Filter::FlateDecode]
+        && explicit.is_none()
+        && matches!(space, Some(ColorSpace::DeviceGray | ColorSpace::DeviceRGB))
+        && src.get(b"Mask", b"").is_none();
+    if !streamed && pixels * if cmyk { 8 } else { 4 } > Limits::MAX_BITMAP_BYTES {
+        return Err(Error::limit("PDF image exceeds pixel budget"));
+    }
     let soft = match src.get(b"SMask", b"") {
         None => None,
         Some(Object::Stream(mask)) => Some(
@@ -525,7 +603,20 @@ pub(crate) fn decode(
         Some(_) => return Err(bad("soft mask")),
     };
     let indexed = matches!(space, Some(ColorSpace::Indexed { .. }));
-    let (samples, own_alpha, _) = src.samples(&header, header.bpc, count, indexed)?;
+    let (samples, own_alpha, _) = if streamed {
+        (
+            flate::read(
+                &src,
+                &header,
+                count.ok_or_else(|| bad("components"))?,
+                &target,
+            )?,
+            None,
+            false,
+        )
+    } else {
+        src.samples(&header, header.bpc, count, indexed)?
+    };
     let n = samples.components;
     let space = space.unwrap_or(match n {
         1 => ColorSpace::DeviceGray,
@@ -556,7 +647,7 @@ pub(crate) fn decode(
                 inline: false,
                 control,
             };
-            let h = m.header()?;
+            let h = m.header(false)?;
             if !h.mask {
                 return Err(bad("explicit mask"));
             }
@@ -628,7 +719,16 @@ pub(crate) fn decode(
         .map(|data| Bitmap::from_raw(w, h, w * 4, 4, data))
         .transpose()?;
     if inks.is_none() {
-        bitmap = reduce(bitmap, target.size)?;
+        bitmap = if samples.bpc == 1
+            && !header.interpolate
+            && matches!(space, ColorSpace::DeviceGray)
+            && mask.is_none()
+            && key.is_none()
+        {
+            scan_preview(bitmap, target.size, control)?
+        } else {
+            reduce(bitmap, target.size)?
+        };
     }
     Ok(Some(Decoded {
         layer: PdfImageLayer {

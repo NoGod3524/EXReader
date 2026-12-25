@@ -25,6 +25,8 @@ use std::{
     sync::Arc,
 };
 
+mod presentation;
+
 struct Reader(exr_byte_source);
 // SAFETY: the host promises to serialize document access. No reader escapes
 // this module's opaque handle, and the SDK never starts a worker for reads.
@@ -106,15 +108,30 @@ impl Backend for FixedDocumentKind {
         sink: Sink<'_>,
         control: Option<&Control<'_>>,
     ) -> Result<()> {
+        match self {
+            Self::Ppt(doc) => {
+                return doc.draw(
+                    page,
+                    matrix,
+                    &mut presentation::Target::new(sink, control),
+                    control,
+                );
+            }
+            Self::Pptx(doc) => {
+                return doc.draw(
+                    page,
+                    matrix,
+                    &mut presentation::Target::new(sink, control),
+                    control,
+                );
+            }
+            Self::Cbz(_) => {}
+        }
         let view = Viewport::new(&self.page_at(page)?.geometry, 1.)?;
         let commands = Commands::new(sink, control);
         if commands.wants_image() {
             let bitmap = self.render(page, 1., &RenderOptions::default(), control)?;
             commands.bitmap(bitmap, multiply_matrix(matrix, view.inverse))?;
-        } else if !matches!(self, Self::Cbz(_)) {
-            return Err(Error::unsupported(
-                "Presentation drawing needs an image sink",
-            ));
         }
         commands.finish()
     }

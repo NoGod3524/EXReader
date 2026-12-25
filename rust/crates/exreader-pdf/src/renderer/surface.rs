@@ -11,7 +11,7 @@ use std::sync::Arc;
 use exreader_core::bitmap::{Bitmap, PixelFormat};
 use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
 use exreader_core::viewport::apply_matrix;
-use hayro::kurbo::{Affine, BezPath, PathEl};
+use hayro_interpret::kurbo::{Affine, BezPath, PathEl};
 
 use super::color::rgb_to_gray_srgb;
 use super::raster;

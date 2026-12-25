@@ -462,8 +462,7 @@ impl PptDocument {
     ) -> Result<Bitmap> {
         check_cancelled(control)?;
         poll_control(control, Stage::Render, 0, 1)?;
-        let slide = self
-            .pages
+        self.pages
             .get(page)
             .ok_or_else(|| Error::argument("Invalid PPT slide index"))?;
         let geometry = PageGeometry {
@@ -500,20 +499,36 @@ impl PptDocument {
             background: options.background,
             mask_budget: options.layer_budget,
         })?;
+        self.draw(page, view.matrix, &mut canvas, control)?;
+        canvas.take()
+    }
+
+    /// Paint a prepared slide to a synchronous path and image sink.
+    pub fn draw(
+        &self,
+        page: usize,
+        matrix: [f64; 6],
+        canvas: &mut dyn crate::PresentationSink,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        check_cancelled(control)?;
+        let slide = self
+            .pages
+            .get(page)
+            .ok_or_else(|| Error::argument("Invalid PPT slide index"))?;
+
         for (index, shape) in slide.iter().enumerate() {
             poll_control(control, Stage::Render, index as u64, slide.len() as u64)?;
             draw_paint_shape(
-                &mut canvas,
+                canvas,
                 &shape.paint,
                 &self.images,
                 self.font_set.as_deref(),
                 shape.text.as_ref(),
-                view.matrix,
+                matrix,
             )?;
         }
-        let out = canvas.take()?;
-        poll_control(control, Stage::Render, 1, 1)?;
-        Ok(out)
+        poll_control(control, Stage::Render, 1, 1)
     }
 }
 

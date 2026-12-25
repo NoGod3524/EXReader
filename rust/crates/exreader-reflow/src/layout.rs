@@ -17,6 +17,7 @@ mod fixed;
 mod floats;
 mod hyphen;
 mod line_shape;
+mod orthogonal;
 mod ruby;
 mod table;
 mod vertical;
@@ -1395,23 +1396,48 @@ pub(crate) fn decode_document_images(
 
 fn detect_writing_mode(doc: &Document, styles: &StyleSheet) -> WritingMode {
     let nodes = doc.nodes();
+    // Choose the viewport from the first visible content. A later local
+    // writing-mode declaration cannot rotate preceding paragraphs.
     for (idx, node) in nodes.iter().enumerate() {
-        if node.kind == NodeKind::Text || styles.get(idx).display == CssDisplay::None {
+        if node.kind != NodeKind::Image
+            && (node.kind != NodeKind::Text
+                || node
+                    .text
+                    .as_deref()
+                    .is_none_or(|text| text.trim().is_empty()))
+        {
             continue;
         }
-        let tag = node.name.as_deref().map_or("", local_name);
-        let is_root_candidate = matches!(node.kind, NodeKind::Document | NodeKind::Chapter)
-            || tag.eq_ignore_ascii_case("html")
-            || tag.eq_ignore_ascii_case("body")
-            || node
-                .parent
-                .is_some_and(|p| nodes[p].kind == NodeKind::Chapter);
-        if !is_root_candidate {
-            continue;
+        let mut at = Some(idx);
+        let mut mode = None;
+        while let Some(i) = at {
+            let st = styles.get(i);
+            if st.display == CssDisplay::None {
+                mode = None;
+                break;
+            }
+            if matches!(
+                st.display,
+                CssDisplay::Block | CssDisplay::ListItem | CssDisplay::Table
+            ) && !matches!(nodes[i].kind, NodeKind::Chapter | NodeKind::Document)
+                && nodes[i]
+                    .name
+                    .as_deref()
+                    .is_none_or(|tag| !matches!(local_name(tag), "html" | "body"))
+            {
+                mode = Some(st.writing_mode);
+            }
+            if nodes[i].kind == NodeKind::Chapter {
+                if st.writing_mode_declared {
+                    mode = Some(st.writing_mode);
+                } else {
+                    mode.get_or_insert(st.writing_mode);
+                }
+            }
+            at = nodes[i].parent;
         }
-        let wm = styles.get(idx).writing_mode;
-        if wm.is_vertical() {
-            return wm;
+        if let Some(mode) = mode {
+            return mode;
         }
     }
     WritingMode::HorizontalTb
@@ -1811,6 +1837,7 @@ pub(crate) struct FlowCheckpoint {
     cursor_block: f32,
     floats: Vec<FloatRect>,
     pending_floats: Vec<floats::PendingFloat>,
+    local_resume: Option<orthogonal::Local>,
     pages: Vec<Page>,
     lines: Vec<Line>,
     glyphs: Vec<Glyph>,
@@ -1937,10 +1964,12 @@ pub(crate) struct FlowBuilder<'a> {
     cursor_block: f32, // Y down in horizontal, X progression from margin in vertical
     floats: Vec<FloatRect>,
     pending_floats: Vec<floats::PendingFloat>,
+    local_resume: Option<orthogonal::Local>,
     /// Most floats that may be live at once; table cells receive the unused share of their row.
     float_budget: usize,
     float_peak: usize,
     float_depth: usize,
+    context_depth: usize,
     pages: Vec<Page>,
     lines: Vec<Line>,
     glyphs: Vec<Glyph>,
@@ -1996,9 +2025,11 @@ impl<'a> FlowBuilder<'a> {
             cursor_block: 0.0,
             floats: Vec::new(),
             pending_floats: Vec::new(),
+            local_resume: None,
             float_budget: 128,
             float_peak: 0,
             float_depth: 0,
+            context_depth: 0,
             pages: vec![Page {
                 start: 0,
                 end: 0,
@@ -2038,6 +2069,7 @@ impl<'a> FlowBuilder<'a> {
             writing_mode,
         );
         sub.page_images.clone_from(&self.page_images);
+        sub.context_depth = self.context_depth + 1;
         sub.allow_breaks = false;
         sub.cur_chapter = self.cur_chapter;
         sub
@@ -2327,6 +2359,10 @@ impl<'a> FlowBuilder<'a> {
             + self.spine.capacity() * size_of::<(usize, usize)>()
             + self.frames.capacity() * size_of::<FlowFrame>()
             + self.frames.iter().map(FlowFrame::heap).sum::<usize>()
+            + self
+                .local_resume
+                .as_ref()
+                .map_or(0, orthogonal::Local::bytes)
             + self.pending_floats.capacity() * size_of::<floats::PendingFloat>()
             + self
                 .pending_floats
@@ -2355,6 +2391,7 @@ impl<'a> FlowBuilder<'a> {
             cursor_block: self.cursor_block,
             floats: self.floats.clone(),
             pending_floats: self.pending_floats.clone(),
+            local_resume: self.local_resume.clone(),
             pages: self.pages.clone(),
             lines: self.lines.clone(),
             glyphs: self.glyphs.clone(),
@@ -2392,6 +2429,7 @@ impl<'a> FlowBuilder<'a> {
         self.cursor_block = cp.cursor_block;
         self.floats = cp.floats;
         self.pending_floats = cp.pending_floats;
+        self.local_resume = cp.local_resume;
         self.pages = cp.pages;
         self.lines = cp.lines;
         self.glyphs = cp.glyphs;
@@ -2429,6 +2467,7 @@ impl<'a> FlowBuilder<'a> {
             + cp.blocks.capacity() * std::mem::size_of::<LayoutBlock>()
             + cp.frames.capacity() * std::mem::size_of::<FlowFrame>()
             + cp.open_blocks.capacity() * std::mem::size_of::<OpenBlockBox>()
+            + cp.local_resume.as_ref().map_or(0, orthogonal::Local::bytes)
             + cp.pending_floats.capacity() * size_of::<floats::PendingFloat>()
             + cp.pending_floats
                 .iter()
@@ -2644,6 +2683,13 @@ impl<'a> FlowBuilder<'a> {
         if st.float_side != FloatSide::None && !self.writing_mode.is_vertical() {
             self.layout_float(node_idx, avail_x, avail_w, &st, control)?;
             self.frames.pop();
+            return Ok(());
+        }
+        if self.local_mode(node_idx, &st) {
+            self.local_block(node_idx, avail_x, avail_w, control)?;
+            if self.local_resume.is_none() {
+                self.frames.pop();
+            }
             return Ok(());
         }
         let kind = self.source.kind(node_idx);
@@ -2994,7 +3040,7 @@ impl<'a> FlowBuilder<'a> {
                 kind: BoxKind::Block,
                 node: ob.node,
                 page: self.page,
-                resource: 0,
+                resource: usize::MAX,
                 start: s_off,
                 end: e_off,
                 x: bx,
@@ -3098,7 +3144,19 @@ impl<'a> FlowBuilder<'a> {
         }
     }
 
-    fn push_box(&mut self, b: LayoutBox) {
+    fn push_box(&mut self, mut b: LayoutBox) {
+        if b.kind != BoxKind::Image {
+            b.resource = usize::MAX;
+        } else if b.flags & BOX_IMAGE_PLACEHOLDER == 0 && b.border_color == 0 {
+            let st = self.source.style(b.node);
+            if st.borders.iter().all(|side| *side == st.borders[0]) {
+                b.border_color = if st.border_color_set[0] {
+                    st.borders[0].color
+                } else {
+                    0x0000_00ff
+                };
+            }
+        }
         let idx = self.current_page_index();
         let p = &mut self.pages[idx];
         if b.kind == BoxKind::Image {
@@ -3263,6 +3321,9 @@ impl<'a> FlowBuilder<'a> {
         }
         if st.float_side != FloatSide::None && !self.writing_mode.is_vertical() {
             return self.layout_float(node_idx, avail_x, avail_w, st, control);
+        }
+        if self.local_mode(node_idx, st) {
+            return self.local_block(node_idx, avail_x, avail_w, control);
         }
         if st.display == CssDisplay::Table || kind == NodeKind::Table {
             return self
@@ -3599,8 +3660,17 @@ impl<'a> FlowBuilder<'a> {
             let scale = (mw / w.max(1.0)).min(mh / h.max(1.0)).min(1.0);
             (w * scale, h * scale, Some(res_idx), false)
         } else {
-            let w = max_w.min(120.0);
-            let h = max_h.min(80.0);
+            let resolve = |length: CssLength, available: f32, default: f32| {
+                match length {
+                    CssLength::Px(px) => px,
+                    CssLength::Percent(p) => available * p / 100.,
+                    CssLength::Auto => default,
+                }
+                .max(0.)
+                .min(available)
+            };
+            let w = resolve(st.width, max_w, 120.);
+            let h = resolve(st.height, max_h, 80.);
             (w, h, None, true)
         }
     }
@@ -4103,12 +4173,8 @@ impl<'a> FlowBuilder<'a> {
                     while let Some((_, _, InlineAtom::Text(next))) = ranges.peek() {
                         if last.source_end != next.source_start
                             || last.style != next.style
-                            || !last
-                                .text
-                                .ends_with(|c: char| matches!(c, '\u{600}'..='\u{8ff}'))
-                            || !next
-                                .text
-                                .starts_with(|c: char| matches!(c, '\u{600}'..='\u{8ff}'))
+                            || !last.text.ends_with(char::is_alphabetic)
+                            || !next.text.starts_with(char::is_alphabetic)
                         {
                             break;
                         }
@@ -4443,8 +4509,18 @@ impl<'a> FlowBuilder<'a> {
                 if let Some(ref f) = self.font
                     && let Ok(m) = f.metrics(it.glyph.font_index)
                 {
-                    max_ascent = max_ascent.max(m.ascent_em * it.glyph.size);
-                    max_descent = max_descent.max(m.descent_em.abs() * it.glyph.size);
+                    // Fixed EPUB coordinates are scaled after placement.
+                    // Grid fit only horizontal reflow metrics.
+                    let metric = |em: f32| {
+                        let pixels = em * it.glyph.size;
+                        if self.honor_absolute || vertical {
+                            pixels
+                        } else {
+                            pixels.ceil()
+                        }
+                    };
+                    max_ascent = max_ascent.max(metric(m.ascent_em));
+                    max_descent = max_descent.max(metric(m.descent_em.abs()));
                 } else {
                     max_ascent = max_ascent.max(it.glyph.size * 0.8);
                     max_descent = max_descent.max(it.glyph.size * 0.2);
@@ -4524,7 +4600,7 @@ impl<'a> FlowBuilder<'a> {
             let tail_at = visual_slice
                 .iter()
                 .rposition(|it| {
-                    !it.is_space && !matches!(it.glyph.codepoint, 0x0a | 0x0d | 0x2066..=0x2069)
+                    !it.is_space && !matches!(it.glyph.codepoint, 0x0a | 0x0d | 0x202a..=0x202e | 0x2066..=0x2069)
                 })
                 .map_or(0, |i| i + 1);
             let line_level = |idx: usize| {
@@ -4656,7 +4732,10 @@ impl<'a> FlowBuilder<'a> {
                 let mut g = it.glyph;
                 g.bidi_level = line_level(idx);
                 g.page = self.page;
-                g.line_height = max_lh;
+                // Preserve each span's own leading inside a taller line.
+                if vertical {
+                    g.line_height = max_lh;
+                }
                 if vertical {
                     g.x = line_x + max_lh * 0.5;
                     g.baseline = pen;
@@ -4765,6 +4844,19 @@ impl<'a> FlowBuilder<'a> {
         out: &mut Vec<PlacedGlyphItem>,
         control: Option<&Control<'_>>,
     ) -> Result<()> {
+        // A block nested under an inline wrapper establishes a local
+        // writing mode, while its inline siblings keep the host direction.
+        let vertical = if let Some(block) = self.source.parent(run.node)
+            && self.source.style(block).display == CssDisplay::Block
+            && self
+                .source
+                .parent(block)
+                .is_some_and(|parent| self.source.style(parent).display == CssDisplay::Inline)
+        {
+            self.source.style(block).writing_mode.is_vertical()
+        } else {
+            vertical
+        };
         let chars: Vec<(usize, char)> = run.text.char_indices().collect();
         if chars.is_empty() {
             return Ok(());
@@ -4848,6 +4940,20 @@ impl<'a> FlowBuilder<'a> {
                     Direction::Ltr
                 };
                 opts.control = control;
+                if is_rtl {
+                    // Arabic joining continues through a decoration boundary,
+                    // even when different styles need separate glyph runs.
+                    opts.context_before = paragraph[..para_start + local_b]
+                        .chars()
+                        .next_back()
+                        .filter(|c| matches!(c, '\u{600}'..='\u{8ff}'))
+                        .map_or(0, u32::from);
+                    opts.context_after = paragraph[para_start + slice_end..]
+                        .chars()
+                        .next()
+                        .filter(|c| matches!(c, '\u{600}'..='\u{8ff}'))
+                        .map_or(0, u32::from);
+                }
                 let (shaped, kern) = line_shape::shape_run(font, face_idx, slice, &opts, vertical)?;
                 // Also obtain horizontal shaping when vertical so we detect vert/vrt2
                 // substitution and obtain true rotated horizontal advances for sideways runs.
@@ -4904,8 +5010,24 @@ impl<'a> FlowBuilder<'a> {
                             (-sg.advance_y).max(0.0).round()
                         }
                     } else {
-                        sg.advance_x.max(0.0).round()
+                        line_shape::measured_advance(sg.advance_x, run.style.font_size, flags)
                     } + run.style.letter_spacing;
+                    // Sideways outlines use the horizontal pen rotated
+                    // about the column centre, not the upright vertical bearing.
+                    let (offset_x, offset_y) = if is_sideways
+                        && let Some(h) = horiz_shaped.as_ref().and_then(|hg| hg.get(gi))
+                    {
+                        let metrics = font.metrics(face_idx)?;
+                        (
+                            h.offset_x,
+                            h.offset_y
+                                - (metrics.ascent_em + metrics.descent_em)
+                                    * run.style.font_size
+                                    * 0.5,
+                        )
+                    } else {
+                        (sg.offset_x, sg.offset_y)
+                    };
                     out.push(PlacedGlyphItem {
                         changed_spelling: false,
                         kern: kern.get(gi).copied().unwrap_or_default(),
@@ -4929,8 +5051,8 @@ impl<'a> FlowBuilder<'a> {
                             cluster_end: src_e,
                             boundaries: u32::from(b_flag),
                             font_index: face_idx,
-                            offset_x: sg.offset_x,
-                            offset_y: sg.offset_y,
+                            offset_x,
+                            offset_y,
                             bidi_level: eff_level,
                         },
                         break_ok: (b_flag & BOUNDARY_LINE) != 0,

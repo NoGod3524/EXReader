@@ -2,9 +2,12 @@
 
 //! End-to-end CLI tests for native library and full-text index commands.
 
+mod support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use support::temp_dir;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -34,23 +37,6 @@ fn run_ok(args: &[&str]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).expect("utf8 stdout")
-}
-
-fn temp_dir() -> PathBuf {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-    let root = std::env::temp_dir();
-    let pid = std::process::id();
-    loop {
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let path = root.join(format!("exreader-cli-library-test-{pid}-{id}"));
-        match fs::create_dir(&path) {
-            Ok(()) => return path,
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(err) => panic!("cannot create {}: {err}", path.display()),
-        }
-    }
 }
 
 #[test]
@@ -297,7 +283,6 @@ fn cli_library_end_to_end_and_error_contracts() {
             .unwrap();
         assert_eq!(version, 8);
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -339,7 +324,6 @@ fn cli_sample_epub_import_keeps_exact_title_after_reopen() {
     let reopened = reopened.as_array().unwrap();
     assert_eq!(reopened.len(), 1);
     assert_eq!(reopened[0]["title"], "Native EPUB");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -430,5 +414,4 @@ fn cli_text_index_end_to_end() {
         "stderr={}",
         String::from_utf8_lossy(&rejected.stderr)
     );
-    let _ = fs::remove_dir_all(&dir);
 }

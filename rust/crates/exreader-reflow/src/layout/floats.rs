@@ -592,7 +592,7 @@ impl FlowBuilder<'_> {
             layout
                 .boxes
                 .retain(|b| b.node != flow.node || b.kind != BoxKind::Block);
-            self.append_float(layout, flow.x);
+            self.append_fragment(layout, flow.x, 0.0);
         }
         self.floats.push(FloatRect {
             side: flow.side,
@@ -614,8 +614,8 @@ impl FlowBuilder<'_> {
         Ok(())
     }
 
-    fn append_float(&mut self, layout: Layout, x: f32) {
-        let (dx, dy) = (self.margin + x, self.margin);
+    pub(super) fn append_fragment(&mut self, layout: Layout, x: f32, y: f32) {
+        let (dx, dy) = (self.margin + x, self.margin + y);
         let glyph_start = self.glyphs.len();
         let line_start = self.lines.len();
         for mut rect in layout.boxes {
@@ -630,8 +630,13 @@ impl FlowBuilder<'_> {
             glyph.page = self.page;
             glyph.x += dx;
             glyph.baseline += dy;
-            glyph.clip_left += dx;
-            glyph.clip_right += dx;
+            let inline = if glyph.flags & GLYPH_VERTICAL != 0 {
+                dy
+            } else {
+                dx
+            };
+            glyph.clip_left += inline;
+            glyph.clip_right += inline;
             page.start = page.start.min(glyph.start);
             page.end = page.end.max(glyph.end);
             self.glyphs.push(glyph);

@@ -1474,8 +1474,10 @@ fn emit_line(
             glyph.clip_left = rect.y;
             glyph.clip_right = rect.y + rect.height;
         } else {
-            glyph.clip_left = rect.x;
-            glyph.clip_right = rect.x + rect.width;
+            // Translate the actual cell corridor, not the shorter ink
+            // extent of a left- or right-aligned line.
+            glyph.clip_left += dx;
+            glyph.clip_right += dx;
         }
         start = start.min(glyph.cluster_start);
         end = end.max(glyph.cluster_end);
@@ -1580,7 +1582,12 @@ fn emit_band_slice(
                 (inline_origin + inline_offset, inline_extent),
                 (block, block + extent),
             );
-            emit_line(builder, line, &bc.content.glyphs, rect, vertical);
+            let vertical_line = bc
+                .content
+                .glyphs
+                .get(line.glyph_start)
+                .is_some_and(|g| g.flags & crate::text::GLYPH_VERTICAL != 0);
+            emit_line(builder, line, &bc.content.glyphs, rect, vertical_line);
         }
     }
 
@@ -1846,9 +1853,6 @@ fn build_row_band(
     // Ensure non-zero row height if a row has any cells or borders.
     for (height, row) in row_h.iter_mut().zip(&cont.grid.rows[row_start..row_end]) {
         if *height <= 0.0 {
-            if let Some(extent) = cont.explicit_table_block {
-                *height = height.max(extent / cont.grid.rows.len() as f32);
-            }
             let rst = builder.source.style(row.node);
             *height = (rst.font_size * rst.line_height).max(1.0);
         }
@@ -1923,7 +1927,15 @@ fn layout_cell_content(
 
     let mut sub_cfg = builder.config.clone();
     sub_cfg.page.margin = 0.0;
-    if vertical {
+    let orthogonal = vertical
+        && cell.st.writing_mode == WritingMode::HorizontalTb
+        && cell.st.writing_mode_declared;
+    let inner_inline = if orthogonal && let CssLength::Px(w) = cell.st.width {
+        w.max(1.)
+    } else {
+        inner_inline
+    };
+    if vertical && !orthogonal {
         sub_cfg.page.width = VIRTUAL_BLOCK_EXTENT;
         sub_cfg.page.height = inner_inline.max(1.0);
     } else {
@@ -1934,7 +1946,7 @@ fn layout_cell_content(
     // Borrow the parent's FlowSource cleanly via a lightweight sub-builder!
     let mut sub = builder.sub_builder(
         sub_cfg,
-        if vertical {
+        if vertical && !orthogonal {
             WritingMode::VerticalLr
         } else {
             WritingMode::HorizontalTb

@@ -8,7 +8,7 @@
 //! position while curves and diagonals stay smooth.
 
 use exreader_core::error::{Error, Limits, Result};
-use hayro::kurbo::{self, Affine, BezPath, Cap, Join, PathEl, Shape, Stroke, StrokeOpts};
+use hayro_interpret::kurbo::{self, Affine, BezPath, Cap, Join, PathEl, Shape, Stroke, StrokeOpts};
 
 use super::surface::{Bounds, PdfFillRule, PdfLineCap, PdfLineJoin, PdfPathStyle};
 

@@ -355,11 +355,7 @@ impl ColorSpace {
             }
             b"Pattern" => {
                 if items.len() == 1 {
-                    // Colored patterns use the plain name. The array form
-                    // exists to carry the space of uncolored patterns.
-                    return Err(Error::format(
-                        "Pattern color space array requires base space",
-                    ));
+                    return Ok(Self::Pattern { base: None });
                 }
                 if items.len() != 2 {
                     return Err(Error::format("Invalid Pattern color space array"));

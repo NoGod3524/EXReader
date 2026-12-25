@@ -286,6 +286,8 @@ pub struct ComputedStyle {
     pub direction: Direction,
     /// Block/inline writing mode.
     pub writing_mode: WritingMode,
+    /// This element explicitly establishes its own writing mode.
+    pub writing_mode_declared: bool,
     /// Vertical text orientation.
     pub text_orientation: TextOrientation,
     /// Tate-chu-yoko combining mode.
@@ -355,6 +357,7 @@ impl ComputedStyle {
             clear_side: ClearSide::None,
             direction,
             writing_mode: WritingMode::HorizontalTb,
+            writing_mode_declared: false,
             text_orientation: TextOrientation::Mixed,
             combine_upright: CombineUpright::None,
             combine_digits: 2,
@@ -408,6 +411,7 @@ impl ComputedStyle {
             clear_side: ClearSide::None,
             direction: parent.direction,
             writing_mode: parent.writing_mode,
+            writing_mode_declared: false,
             text_orientation: parent.text_orientation,
             combine_upright: parent.combine_upright,
             combine_digits: parent.combine_digits,
@@ -738,6 +742,10 @@ impl StyleSheet {
                     );
                 }
             }
+            // Decorations are painted by the ancestor that establishes
+            // them. Descendant "none" removes only local decorations.
+            st.underline |= parent_style.underline;
+            st.strike |= parent_style.strike;
             for side in 0..4 {
                 if !st.border_color_set[side] {
                     st.borders[side].color = st.color;
@@ -1947,12 +1955,18 @@ fn apply_declaration(
             "ltr" => st.direction = Direction::Ltr,
             _ => {}
         },
-        "writing-mode" | "-epub-writing-mode" | "-webkit-writing-mode" => match low.as_str() {
-            "vertical-rl" | "tb-rl" => st.writing_mode = WritingMode::VerticalRl,
-            "vertical-lr" | "tb-lr" => st.writing_mode = WritingMode::VerticalLr,
-            "horizontal-tb" | "lr-tb" => st.writing_mode = WritingMode::HorizontalTb,
-            _ => {}
-        },
+        "writing-mode" | "-epub-writing-mode" | "-webkit-writing-mode" => {
+            let mode = match low.as_str() {
+                "vertical-rl" | "tb-rl" => Some(WritingMode::VerticalRl),
+                "vertical-lr" | "tb-lr" => Some(WritingMode::VerticalLr),
+                "horizontal-tb" | "lr-tb" => Some(WritingMode::HorizontalTb),
+                _ => None,
+            };
+            if let Some(mode) = mode {
+                st.writing_mode = mode;
+                st.writing_mode_declared = true;
+            }
+        }
         "text-orientation" | "-epub-text-orientation" | "-webkit-text-orientation" => {
             match low.as_str() {
                 "upright" => st.text_orientation = TextOrientation::Upright,

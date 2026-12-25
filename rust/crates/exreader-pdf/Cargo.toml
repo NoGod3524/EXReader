@@ -15,8 +15,6 @@ workspace = true
 exreader-core.workspace = true
 der = { workspace = true, optional = true }
 flate2.workspace = true
-harfrust.workspace = true
-hayro.workspace = true
 hayro-interpret.workspace = true
 hayro-syntax.workspace = true
 lopdf.workspace = true
@@ -27,7 +25,7 @@ roxmltree.workspace = true
 rsa = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
-skrifa.workspace = true
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 stringprep = "0.1.5"
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 unicode-bidi.workspace = true

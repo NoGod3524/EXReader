@@ -2,8 +2,11 @@
 
 //! End-to-end tests for the `exreader` CLI binary.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use support::temp_dir;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -122,8 +125,7 @@ fn cli_info_text_search_links_hit_and_render() {
     assert_eq!(hit_json["found"], true);
 
     // render PNG + tile PNG
-    let tmp = std::env::temp_dir().join("exreader_cli_test");
-    std::fs::create_dir_all(&tmp).expect("mkdir");
+    let tmp = temp_dir();
     let full_png = tmp.join("shs_p0.png");
     let tile_png = tmp.join("shs_p0_tile.png");
 
@@ -171,7 +173,6 @@ fn cli_info_text_search_links_hit_and_render() {
 
     let _ = std::fs::remove_file(&full_png);
     let _ = std::fs::remove_file(&tile_png);
-    let _ = std::fs::remove_dir(&tmp);
 }
 
 #[test]
@@ -255,8 +256,7 @@ fn cli_reflow_info_text_search_links_and_unsupported_pdf_cmds() {
         .join("fixtures")
         .join("font_manager")
         .join("latin-serif.ttf");
-    let tmp = std::env::temp_dir().join("exreader_cli_reflow_render");
-    std::fs::create_dir_all(&tmp).expect("mkdir");
+    let tmp = temp_dir();
     for file in [
         "sample.epub",
         "rich.fb2",
@@ -345,16 +345,13 @@ fn cli_reflow_info_text_search_links_and_unsupported_pdf_cmds() {
     );
     let hit_json: serde_json::Value = serde_json::from_slice(&h_out.stdout).expect("hit json");
     assert_eq!(hit_json["found"], true);
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]
 fn cli_fixed_formats_and_sevenz_commands() {
     let root = repo_root();
     let fixtures = root.join("tests").join("fixtures");
-    let tmp = std::env::temp_dir().join("exreader_cli_fixed_test");
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).expect("mkdir");
+    let tmp = temp_dir();
 
     let cases = [
         ("comic.cbz", "CBZ", 4usize),
@@ -526,8 +523,6 @@ fn cli_fixed_formats_and_sevenz_commands() {
         .output()
         .expect("sevenz limit");
     assert!(!out.status.success());
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 fn decode_png_rgba(path: &Path) -> (u32, u32, Vec<u8>) {
@@ -580,9 +575,7 @@ fn count_ink_pixels(rgba: &[u8], w: u32, y_start: u32, y_end: u32, bg: [u8; 3]) 
 #[test]
 fn cli_reflow_no_font_renders_visible_ink_for_all_themes() {
     let fixtures = repo_root().join("tests").join("fixtures");
-    let tmp = std::env::temp_dir().join("exreader_cli_no_font_ink");
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).expect("mkdir");
+    let tmp = temp_dir();
 
     let sample_epub = fixtures.join("sample.epub");
     let sample_txt = fixtures.join("sample.txt");
@@ -764,17 +757,14 @@ fn cli_reflow_no_font_renders_visible_ink_for_all_themes() {
             assert!(count_ink_pixels(&rgba, w, 0, h, [0x18, 0x1a, 0x1f]) > 200);
         }
     }
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[cfg(target_os = "windows")]
 #[test]
 fn cli_reflow_fontless_env_returns_exr_font() {
     let fixtures = repo_root().join("tests").join("fixtures");
-    let tmp = std::env::temp_dir().join("exreader_cli_fontless_env");
+    let tmp = temp_dir();
     let empty_dir = tmp.join("empty_fonts");
-    let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&empty_dir).expect("mkdir empty fonts");
 
     for file in ["sample.txt", "sample.epub"] {
@@ -830,8 +820,6 @@ fn cli_reflow_fontless_env_returns_exr_font() {
         }
         assert!(!out_png.exists(), "{file} should not write blank PNG");
     }
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 fn run_cli(args: &[&str]) -> std::process::Output {
@@ -940,8 +928,7 @@ fn cli_xfa_fixture() -> Vec<u8> {
 #[test]
 fn cli_pdf_edit_forms_annotations_metadata_ocg_signatures_and_xfa() {
     let root = repo_root();
-    let tmp = std::env::temp_dir().join("exreader_cli_pdf_edit_test");
-    std::fs::create_dir_all(&tmp).expect("mkdir");
+    let tmp = temp_dir();
     let sample = root
         .join("showcase")
         .join("samples")

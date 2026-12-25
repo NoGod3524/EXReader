@@ -976,6 +976,7 @@ impl Parser<'_> {
         style.indent -= style.margin;
         (
             TextStyle {
+                language: 0,
                 size: style.size,
                 color: style.color,
                 flags: style.flags,

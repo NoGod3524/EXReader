@@ -7,9 +7,9 @@ use exreader_core::bitmap::{Bitmap, PixelFormat};
 use exreader_core::error::{Control, Error, Limits, Result, Stage, check_cancelled, poll_control};
 use exreader_core::fixed::{RenderOptions, TileRect};
 use exreader_core::viewport::{PageGeometry, Viewport};
-use hayro::hayro_interpret::InterpreterSettings;
-use hayro::hayro_syntax::page::Page;
-use hayro::kurbo::BezPath;
+use hayro_interpret::InterpreterSettings;
+use hayro_interpret::kurbo::BezPath;
+use hayro_syntax::page::Page;
 
 use crate::renderer::interpreter::{InterpretOptions, interpret_page};
 use crate::renderer::surface::{PdfCanvas, PdfCanvasConfig, PdfDevice, PdfFillRule};
@@ -110,6 +110,11 @@ pub(crate) fn render_with_policy(
         &mut canvas,
         &InterpretOptions {
             native_reader,
+            partial_tile: tile.is_some_and(|rect| {
+                rect.x != 0
+                    || rect.y != 0
+                    || base_view.pixel_size().ok() != Some((rect.width, rect.height))
+            }),
             settings: interpreter_settings,
             control,
         },

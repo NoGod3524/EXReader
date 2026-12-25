@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: MIT
+
+//! Vertical typography, ruby hit regions and mixed writing-mode replay.
+
+use exreader_core::error::Format;
+use exreader_reflow::{
+    FontSet, GLYPH_COMBINED, GLYPH_VERTICAL, Layout, LayoutConfig, LayoutOptions, Pager,
+};
+use std::path::Path;
+use std::sync::Arc;
+
+fn compose(body: &str, css: &str, w: f32, h: f32) -> (Layout, Pager) {
+    let font = Arc::new(
+        FontSet::open(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../tests/fixtures/fonts/vertical-vrt2.ttf"),
+        )
+        .expect("vertical fixture"),
+    );
+    let doc = Arc::new(
+        exreader_formats::open_memory(
+            Format::Html,
+            format!("<html><body>{body}</body></html>").as_bytes(),
+        )
+        .expect("HTML"),
+    );
+    let config = LayoutConfig {
+        page: LayoutOptions {
+            width: w,
+            height: h,
+            margin: 10.,
+            font_size: 20.,
+            line_height: 1.2,
+            paragraph_spacing: 0.,
+        },
+        user_css: Some(css.to_owned()),
+        ..LayoutConfig::default()
+    };
+    let layout = Layout::create_ex(&doc, Some(Arc::clone(&font)), &config, None).expect("layout");
+    let pager = Pager::create(doc, Some(font), &config).expect("pager");
+    (layout, pager)
+}
+
+fn assert_hits(layout: &Layout) {
+    for line in layout.lines() {
+        for g in &layout.glyphs()[line.glyph_start..line.glyph_start + line.glyph_count] {
+            let (x, y) = if g.flags & GLYPH_VERTICAL == 0 {
+                (g.x + g.advance * 0.25, line.y + line.height * 0.5)
+            } else {
+                (line.x + line.width * 0.5, g.baseline + g.advance * 0.25)
+            };
+            assert_eq!(layout.hit_test(line.page, x, y), Some(g.cluster_start));
+        }
+    }
+}
+
+#[test]
+fn combined_digits_stay_on_one_column_and_share_a_cell() {
+    let (layout, _) = compose(
+        "<p>甲甲甲甲甲12甲</p>",
+        "html,body,p{writing-mode:vertical-rl;text-indent:0;text-combine-upright:digits}",
+        100.,
+        130.,
+    );
+    let g = layout.glyphs();
+    assert_eq!(g.len(), 8);
+    assert_eq!(
+        g.iter().filter(|it| it.flags & GLYPH_COMBINED != 0).count(),
+        2
+    );
+    assert!(g[5].x < g[4].x);
+    assert_eq!((g[5].x, g[5].baseline), (g[6].x, g[6].baseline));
+    assert_eq!((g[5].advance, g[6].advance), (0., 20.));
+    assert!((g[5].offset_x + 10.).abs() < 0.01);
+    assert!((g[5].size - 20. * 20. / 24.).abs() < 0.01);
+    assert_hits(&layout);
+}
+
+#[test]
+fn ruby_rows_are_individually_selectable() {
+    for mode in ["horizontal-tb", "vertical-rl", "vertical-lr"] {
+        let (layout, _) = compose(
+            "<p>A<ruby>甲<rp>(</rp><rt>AA</rt><rp>)</rp></ruby>A</p>",
+            &format!("html,body,p{{writing-mode:{mode}}} ruby{{ruby-position:under}}"),
+            100.,
+            140.,
+        );
+        assert_eq!(layout.glyphs().len(), 5);
+        assert_eq!(
+            layout
+                .glyphs()
+                .iter()
+                .filter(|g| (g.size - 10.).abs() < 0.01)
+                .count(),
+            2
+        );
+        assert_hits(&layout);
+    }
+}
+
+#[test]
+fn local_writing_mode_survives_page_eviction() {
+    let modes = ["horizontal-tb", "vertical-rl", "vertical-lr"];
+    for outer in modes {
+        for inner in modes {
+            if inner == outer {
+                continue;
+            }
+            let dimension = if inner == "horizontal-tb" {
+                "width"
+            } else {
+                "height"
+            };
+            let (layout, mut pager) = compose(
+                &format!(
+                    "<p>A甲</p><div><p>{}</p></div><p>甲A</p>",
+                    "甲A".repeat(240)
+                ),
+                &format!(
+                    "html,body{{writing-mode:{outer}}} div{{writing-mode:{inner};{dimension}:80px}}"
+                ),
+                160.,
+                180.,
+            );
+            assert_eq!(layout.glyphs().len(), 484);
+            assert!(layout.pages().len() > 3);
+            assert_hits(&layout);
+            pager.set_cache(1, 128 * 1024).expect("cache");
+            pager
+                .set_checkpoints(8, 512 * 1024, 1)
+                .expect("checkpoints");
+            let last = layout.pages().len() - 1;
+            for k in [last, 1, last - 1, 0, last / 2] {
+                let page = pager.get(k, None).expect("replay");
+                let full = layout.pages()[k];
+                let part = page.pages()[0];
+                assert_eq!(
+                    (part.start, part.end, part.line_count),
+                    (full.start, full.end, full.line_count)
+                );
+                let expected = layout
+                    .glyphs()
+                    .iter()
+                    .filter(|g| g.page == k)
+                    .map(|g| (g.start, g.end, g.x, g.baseline, g.flags));
+                assert!(
+                    expected.eq(page
+                        .glyphs()
+                        .iter()
+                        .map(|g| (g.start, g.end, g.x, g.baseline, g.flags)))
+                );
+            }
+            assert!(pager.stats().restored_checkpoints > 0);
+        }
+    }
+}
+
+#[test]
+fn split_orthogonal_background_uses_page_local_source_ranges() {
+    let (layout, mut pager) = compose(
+        &format!("<p>A</p><div><p>{}</p></div><p>A</p>", "甲".repeat(128)),
+        "body{writing-mode:horizontal-tb}div{writing-mode:vertical-rl;height:120px;padding:2px;border:1px solid black;background:#eef}",
+        160.,
+        180.,
+    );
+    assert!(layout.pages().len() > 3);
+    pager.set_cache(1, 128 * 1024).expect("cache");
+    pager
+        .set_checkpoints(8, 1024 * 1024, 1)
+        .expect("checkpoints");
+    for (index, page) in layout.pages().iter().enumerate().rev() {
+        let part = pager.get(index, None).expect("replay");
+        let mut expected = layout.boxes()[page.box_start..page.box_start + page.box_count].to_vec();
+        for b in &mut expected {
+            b.page = 0;
+        }
+        assert_eq!(part.boxes(), expected.as_slice());
+    }
+}
+
+#[test]
+fn excessive_writing_mode_nesting_is_bounded() {
+    let body = format!(
+        "<html><body><p>A</p>{}A{}</body></html>",
+        "<div style='writing-mode:vertical-rl'><div style='writing-mode:horizontal-tb'>".repeat(5),
+        "</div>".repeat(10)
+    );
+    let doc = exreader_formats::open_memory(Format::Html, body.as_bytes()).expect("HTML");
+    let result = Layout::create_ex(&doc, None, &LayoutConfig::default(), None);
+    let err = result.expect_err("nested contexts must be bounded");
+    assert_eq!(err.status, exreader_core::error::Status::Limit);
+}
+
+#[test]
+fn leading_table_inherits_vertical_viewport() {
+    let (layout, _) = compose(
+        "<table><tr><td>A</td><td>A</td></tr></table>",
+        "html{writing-mode:vertical-rl} table{height:120px;table-layout:fixed} td{text-orientation:upright}",
+        200.,
+        180.,
+    );
+    let [a, b] = layout.glyphs() else {
+        panic!("expected two cells")
+    };
+    assert_ne!(a.flags & GLYPH_VERTICAL, 0);
+    assert!((a.x - b.x).abs() < 0.01);
+    assert!((b.baseline - a.baseline - 60.).abs() < 0.01);
+}

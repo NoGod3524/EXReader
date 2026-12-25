@@ -198,6 +198,7 @@ pub(crate) struct GlyphCacheKey {
     sub_y: i8,
     sideways: bool,
     fake_italic: bool,
+    embolden: bool,
 }
 
 pub(crate) enum Raster {
@@ -308,6 +309,7 @@ fn render_page_internal(
                         &mut glyph_work,
                         control,
                         g,
+                        layout.fixed_viewport().fixed,
                         None,
                         None,
                         theme,
@@ -363,6 +365,7 @@ fn render_page_internal(
                     &mut glyph_work,
                     control,
                     g,
+                    layout.fixed_viewport().fixed,
                     next,
                     Some(line),
                     theme,
@@ -707,6 +710,7 @@ fn draw_glyph(
     glyph_work: &mut usize,
     control: Option<&Control<'_>>,
     g: &Glyph,
+    fixed: bool,
     next: Option<&Glyph>,
     line: Option<&Line>,
     theme: Option<&Theme>,
@@ -733,7 +737,7 @@ fn draw_glyph(
         .metrics(g.font_index)
         .map_err(|_| Error::new(Status::Font, "The rendering font lacks a required face"))?;
     draw_ink(
-        canvas, font, scale_ctx, g, color, false, control, glyph_work,
+        canvas, font, scale_ctx, g, color, fixed, false, control, glyph_work,
     )?;
 
     // Decorations (underline / strikethrough).
@@ -760,6 +764,7 @@ fn draw_ink(
     scale_ctx: &mut ScaleContext,
     g: &Glyph,
     color: u32,
+    fixed: bool,
     outline_only: bool,
     control: Option<&Control<'_>>,
     work: &mut usize,
@@ -772,10 +777,18 @@ fn draw_ink(
     let fake_italic = g.flags & GLYPH_ITALIC != 0 && !metrics.is_italic;
     let fake_bold = g.flags & GLYPH_BOLD != 0 && metrics.weight < 600;
     let [_, _, _, _, tx, ty] = crate::text::glyph_matrix(g)?;
-    let (origin_x, origin_y) = (tx as f32, ty as f32);
+    // The SDK places a horizontal outline mask at the nearest integer
+    // destination after GPOS offsets. Fixed viewport, color and rotated glyphs
+    // retain their own image-space transforms.
+    let (origin_x, origin_y) = if !fixed && !vertical && !font.is_color_face(face_idx) {
+        ((tx as f32).round(), (ty as f32).round())
+    } else {
+        (tx as f32, ty as f32)
+    };
     let sub_x = ((origin_x - origin_x.floor()) * 4.).round() as i8;
     let sub_y = ((origin_y - origin_y.floor()) * 4.).round() as i8;
     let intrinsic = !outline_only && font.is_color_face(face_idx);
+    let embolden = fake_bold && !vertical && !font.is_color_face(face_idx);
     let key = GlyphCacheKey {
         font_index: face_idx,
         glyph_id: g.glyph,
@@ -784,6 +797,7 @@ fn draw_ink(
         sub_y,
         sideways,
         fake_italic,
+        embolden,
         color: if intrinsic { color } else { 0 },
         outline_only,
     };
@@ -822,6 +836,7 @@ fn draw_ink(
             sub_y,
             sideways,
             fake_italic,
+            embolden,
         )?;
         check_cancelled(control)?;
         Ok(Raster::Mask(mask))
@@ -832,7 +847,15 @@ fn draw_ink(
             if *work > exreader_core::error::Limits::DEFAULT_WORK_BUDGET {
                 return Err(Error::limit("Page glyph work limit exceeded"));
             }
-            blit_swash_image(canvas, img, origin_x, origin_y, color, g, fake_bold)?;
+            blit_swash_image(
+                canvas,
+                img,
+                origin_x,
+                origin_y,
+                color,
+                g,
+                fake_bold && !embolden,
+            )?;
         }
         Raster::Mask(None) => {}
         Raster::Color(img) => {
@@ -855,7 +878,9 @@ fn draw_ink(
             };
             canvas.glyph_bitmap(&img.bitmap, matrix, f64::from(color & 255) / 255., clip)?;
             if img.flags & GLYPH_IMAGE_OUTLINE_OVERLAY != 0 {
-                draw_ink(canvas, font, scale_ctx, g, color, true, control, work)?;
+                draw_ink(
+                    canvas, font, scale_ctx, g, color, fixed, true, control, work,
+                )?;
             }
         }
         Raster::Layers(layers) => {
@@ -866,7 +891,7 @@ fn draw_ink(
                     ..*g
                 };
                 draw_ink(
-                    canvas, font, scale_ctx, &layer, l.color, true, control, work,
+                    canvas, font, scale_ctx, &layer, l.color, fixed, true, control, work,
                 )?;
             }
         }
@@ -884,6 +909,7 @@ fn rasterize_glyph_swash(
     sub_y: i8,
     sideways: bool,
     fake_italic: bool,
+    embolden: bool,
 ) -> Result<Option<SwashImage>> {
     let src = font.source(face_idx)?;
     let swash_font =
@@ -903,11 +929,7 @@ fn rasterize_glyph_swash(
                 .then_rotate(Angle::from_degrees(-90.0)),
         ),
         (true, false) => Some(Transform::rotation(Angle::from_degrees(-90.0))),
-        (false, true) => Some(Transform::skew(
-            Angle::from_degrees(14.0),
-            Angle::from_degrees(0.0),
-        )),
-        (false, false) => None,
+        (false, _) => None,
     };
     // Page Y increases downwards, but the outline mask has a bottom-left
     // origin. A positive fractional baseline moves ink down the page.
@@ -915,6 +937,17 @@ fn rasterize_glyph_swash(
     let Some(mut outline) = scaler.scale_outline(gid) else {
         return Ok(None);
     };
+    if embolden {
+        // Swash expands each side by the supplied radius. Quantize the
+        // radius, then skew the resulting contour for combined styles.
+        let radius = (crate::text::embolden_strength(g.size) * 32.).floor() / 64.;
+        outline.embolden(radius, radius);
+    }
+    if fake_italic && !sideways {
+        for p in outline.points_mut() {
+            p.x += (p.y * 64. * (f32::from(0x366a_u16) / 65_536.)).round() / 64.;
+        }
+    }
     if let Some(transform) = transform {
         outline.transform(&transform);
     }

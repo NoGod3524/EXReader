@@ -1200,6 +1200,17 @@ impl<'a> PdfSourceDocument<'a> {
         let doc = self.auxiliary(0, Projection::Navigation, control)?;
         crate::navigation::read_outlines(doc.pdf.xref(), self.page_index(control)?, control)
     }
+    /// Visit Python bookmark entries with the original source page indexes.
+    pub fn visit_bookmarks(
+        &self,
+        sink: impl FnMut(&str, usize, Option<usize>) -> bool,
+    ) -> Result<()> {
+        if let Some(doc) = self.full.get() {
+            return doc.visit_bookmarks(sink);
+        }
+        let doc = self.auxiliary(0, Projection::Navigation, None)?;
+        doc.visit_indexed_bookmarks(self.page_index(None)?, sink)
+    }
     /// Read tagged navigation and outline bookmarks.
     pub fn navigation(
         &self,

@@ -14,7 +14,12 @@ use hayro_interpret::{
 };
 use hayro_syntax::content::UntypedIter;
 use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
+pub(crate) mod alternates;
 pub(crate) mod fonts;
+mod recovery;
+mod shape;
+mod type3;
+mod type3_metrics;
 use fonts::Metrics;
 
 /// Extract semantic positioned text and marked-content byte ranges from `page`.
@@ -26,7 +31,24 @@ pub fn extract_page_text(
     base_settings: &InterpreterSettings,
     control: Option<&Control<'_>>,
 ) -> Result<FixedText> {
+    extract_with_policy(page, base_settings, control, false)
+}
+pub(crate) fn extract_with_policy(
+    page: &Page<'_>,
+    base_settings: &InterpreterSettings,
+    control: Option<&Control<'_>>,
+    native: bool,
+) -> Result<FixedText> {
     check_cancelled(control)?;
+    let joined = if native && page.raw().get::<Array<'_>>(b"Contents").is_some() {
+        Some(crate::renderer::interpreter::collect_page_content(
+            page.raw(),
+            true,
+            control,
+        )?)
+    } else {
+        None
+    };
     let mut settings = base_settings.clone();
     // Semantic text extraction covers the page content stream, matching src/pdf_document.c.
     settings.render_content = RenderContent::PAGE;
@@ -48,7 +70,16 @@ pub fn extract_page_text(
         last_fill_sig: None,
         error: None,
     };
-    interpret_page(page, &mut ctx, &mut device);
+    if let Some(content) = &joined {
+        hayro_interpret::interpret(
+            hayro_syntax::content::TypedIter::new(content),
+            page.resources(),
+            &mut ctx,
+            &mut device,
+        );
+    } else {
+        interpret_page(page, &mut ctx, &mut device);
+    }
     if let Some(err) = device.error {
         return Err(err);
     }
@@ -72,14 +103,20 @@ pub fn extract_page_text(
     let mut trace = Trace {
         samples: device.samples.into_iter().peekable(),
         output: &mut output,
+        settings: base_settings,
+        resolver: shape::Resolver::default(),
         steps: 0,
         control,
     };
-    trace.visit(page.operations(), &resources, 0, 0, None)?;
+    let operations = joined
+        .as_deref()
+        .map_or_else(|| page.operations(), UntypedIter::new);
+    trace.visit(operations, &resources, 0, 0, None)?;
     for sample in trace.samples {
         output.glyph(sample, None, true)?;
     }
     output.flush()?;
+    output.repair_indices();
     output
         .mcids
         .sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
@@ -87,6 +124,7 @@ pub fn extract_page_text(
 }
 
 struct Sample {
+    outline: Option<hayro_interpret::font::OutlineGlyph>,
     code: u32,
     unicode: Option<BfString>,
     transform: Affine,
@@ -161,9 +199,14 @@ impl TextExtractDevice {
                 Glyph::Type3(g) => f64::from(g.advance_width().unwrap_or(500.0)),
             };
             let advance = if advance.is_finite() { advance } else { 500.0 };
+            let unicode = glyph.as_unicode();
             self.samples.push(Sample {
+                outline: match &**glyph {
+                    Glyph::Outline(g) if unicode.is_none() => Some(g.clone()),
+                    _ => None,
+                },
                 code: glyph.char_code(),
-                unicode: glyph.as_unicode(),
+                unicode,
                 transform: props.transform * glyph.transform(),
                 advance,
                 flags,
@@ -201,6 +244,8 @@ type Face = std::sync::Arc<Metrics>;
 struct Trace<'o, 'c> {
     samples: std::iter::Peekable<std::vec::IntoIter<Sample>>,
     output: &'o mut Projection,
+    settings: &'o InterpreterSettings,
+    resolver: shape::Resolver,
     steps: usize,
     control: Option<&'c Control<'c>>,
 }
@@ -217,6 +262,7 @@ impl Trace<'_, '_> {
         if depth >= Limits::MAX_NAVIGATION_DEPTH {
             return Err(Error::limit("PDF Form nesting exceeds limit"));
         }
+        let mut plot = recovery::Plot::default();
         let mut stack = Vec::new();
         let mut marks = Vec::new();
         let mut faces = std::collections::HashMap::new();
@@ -232,6 +278,12 @@ impl Trace<'_, '_> {
                 check_cancelled(self.control)?;
             }
             let mut args = op.operands();
+            if self.output.plot.is_some() {
+                let mut operands = op.operands();
+                let x = operands.next();
+                let y = operands.next();
+                plot.update(op.operator, x, y, self.output);
+            }
             match &**op.operator {
                 b"q" => stack.push((face.clone(), self.output.spacing)),
                 b"Q" => {
@@ -356,6 +408,30 @@ impl Trace<'_, '_> {
             && !bytes.is_empty()
         {
             let next_code = next.code;
+            if next.flags == REGION_INVISIBLE
+                && font.is_some_and(|f| f.hidden_bytes)
+                && next_code == u32::from(bytes[0])
+            {
+                let mapped = match bytes {
+                    [0xef, 0xbb, 0xbf, ..] => Some(('\u{feff}', 3)),
+                    [0xe2, 0x88, 0x85, ..] => Some(('\u{2205}', 3)),
+                    [0, ..] => Some(('\u{fffd}', 1)),
+                    [176 | 215, ..] => Some((bytes[0].into(), 1)),
+                    _ => None,
+                };
+                if let Some((ch, len)) = mapped
+                    && let Some(mut lead) = self.samples.next()
+                {
+                    for _ in 1..len {
+                        self.samples.next();
+                    }
+                    lead.unicode = Some(BfString::Char(ch));
+                    self.output.glyph(lead, font, first)?;
+                    bytes = &bytes[len..];
+                    first = false;
+                    continue;
+                }
+            }
             // The Adobe Uni* encodings reserve UTF-16 codes even for
             // characters absent from the corresponding CJK collection.
             // Missing CIDs may arrive as two individual notdef glyphs.
@@ -397,7 +473,14 @@ impl Trace<'_, '_> {
                 continue;
             };
             bytes = &bytes[n..];
-            if let Some(sample) = self.samples.next() {
+            if let Some(mut sample) = self.samples.next() {
+                if let (Some(face), Some(outline)) = (font, &sample.outline)
+                    && let Some(ch) =
+                        self.resolver
+                            .recover(self.settings, face, outline, self.control)?
+                {
+                    sample.unicode = Some(BfString::String(ch));
+                }
                 self.output.glyph(sample, font, first)?;
                 first = false;
             }
@@ -422,6 +505,8 @@ struct Projection {
     mcids: Vec<McidRange>,
     pen: Option<Affine>,
     fragments: Vec<(u8, TextRegion)>,
+    plot: Option<usize>,
+    indices: Vec<usize>,
 }
 
 impl Projection {
@@ -454,6 +539,7 @@ impl Projection {
     }
     fn glyph(&mut self, sample: Sample, font: Option<&Metrics>, first: bool) -> Result<()> {
         let Sample {
+            outline: _,
             code,
             unicode,
             mut transform,
@@ -559,6 +645,16 @@ impl Projection {
             self.flush()?;
             if let Some(sep) = gap {
                 self.text.push(sep);
+            }
+            if text == "\u{fffd}"
+                && let Some(font) = font
+            {
+                if flags == REGION_INVISIBLE && code == 65535 && font.plot_labels {
+                    self.plot = Some(self.text.len());
+                }
+                if flags == 0 && font.index_candidate == Some(code) {
+                    self.indices.push(self.regions.len());
+                }
             }
             self.append(&text, region)?;
         }

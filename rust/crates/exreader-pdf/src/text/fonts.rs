@@ -7,6 +7,10 @@ use std::collections::HashMap;
 pub(crate) struct Metrics {
     pub composite: bool,
     pub unicode_codes: bool,
+    pub plot_labels: bool,
+    pub hidden_bytes: bool,
+    pub host_name: Option<String>,
+    pub index_candidate: Option<u32>,
     pub extents: [f64; 2],
     pub type3: Option<([f64; 6], [f64; 4])>,
     family: String,
@@ -195,7 +199,63 @@ impl Metrics {
         } else {
             None
         };
+        if let Some((matrix, bbox)) = type3 {
+            super::type3::supplement(dict, matrix, bbox, &differences, &mut explicit);
+        }
+        let encoding = dict.get::<Name<'_>>(b"Encoding");
+        let subtype = font.get::<Name<'_>>(b"Subtype");
+        let mapped = dict.contains_key(b"ToUnicode");
+        let descriptor = font.get::<Dict<'_>>(b"FontDescriptor");
+        let embedded = descriptor.as_ref().is_some_and(|d| {
+            [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
+                .iter()
+                .any(|k| d.contains_key(k))
+        });
+        if mapped
+            && descendant.is_some()
+            && let Some(stream) = descriptor
+                .as_ref()
+                .and_then(|d| d.get::<Stream<'_>>(b"FontFile2"))
+            && let Ok(data) = stream.decoded_data()
+            && let Some(face) = super::alternates::face(&data, &family)
+        {
+            explicit.extend(super::alternates::repair(dict, font, &face)?);
+        }
         Ok(Self {
+            host_name: embedded
+                .then(|| {
+                    descendant
+                        .as_ref()
+                        .and_then(|f| f.get::<Name<'_>>(b"BaseFont"))
+                        .map(|n| n.as_str().to_owned())
+                })
+                .flatten()
+                .map(|name| {
+                    name.split_once('+')
+                        .filter(|(prefix, _)| {
+                            prefix.len() == 6 && prefix.bytes().all(|b| b.is_ascii_uppercase())
+                        })
+                        .map_or(name.as_str(), |(_, family)| family)
+                        .to_owned()
+                }),
+            hidden_bytes: family == "Times-Roman"
+                && subtype.as_deref() == Some(b"Type1")
+                && !embedded
+                && !mapped
+                && !dict.contains_key(b"Encoding"),
+            plot_labels: mapped
+                && subtype.as_deref() == Some(b"CIDFontType2")
+                && encoding.as_deref() == Some(b"Identity-H"),
+            index_candidate: font
+                .get::<f64>(b"FirstChar")
+                .filter(|v| {
+                    mapped
+                        && embedded
+                        && subtype.as_deref() == Some(b"TrueType")
+                        && encoding.as_deref() == Some(b"WinAnsiEncoding")
+                        && (0.0..32.).contains(v)
+                })
+                .map(|v| v as u32),
             type3,
             family,
             symbolic_latin,
@@ -236,13 +296,13 @@ impl Metrics {
             };
             return None;
         }
-        let name = self.differences.get(&code)?;
         if let Some(mapped) = self.explicit.get(&code)
             && mapped != "\0"
         {
             text.clone_from(mapped);
             return None;
         }
+        let name = self.differences.get(&code)?;
         if name.starts_with("char") {
             if matches!(self.family.as_str(), "xnsh14" | "xnsh14bf")
                 && code > 0

@@ -1354,3 +1354,38 @@ fn device_color_defaults_do_not_reenter_the_same_resource() {
         assert_eq!(doc.render(WHITE).err().unwrap().code, EXR_FORMAT);
     }
 }
+
+#[test]
+fn anonymous_type3_requires_matching_geometry_and_preserves_mapped_text() {
+    fn read(program: &str, mapped: &str) -> String {
+        let face = "/Font << /F << /Type /Font /Subtype /Type3 /FontBBox [0 -1 1 1] /FontMatrix [1 0 0 -1 0 0] /FirstChar 10 /LastChar 10 /Widths [.278] /ToUnicode 5 0 R /Encoding << /Differences [10 /10] >> /CharProcs << /10 6 0 R >> >> >>";
+        let cmap = format!(
+            "begincmap 1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfchar <0a> <{mapped}> endbfchar endcmap"
+        );
+        let proc = format!(".278 0 .094 -.76 .184 0 d1 q {program} Q");
+        let doc = page(
+            [24, 24],
+            face,
+            "BT 3 Tr /F 12 Tf <0A> Tj ET",
+            &[stream("", cmap.as_bytes()), stream("", proc.as_bytes())],
+        );
+        let (mut text, mut error, mut len) = (null_mut(), exr_error::default(), 0);
+        // SAFETY: all handles live until the string has been copied.
+        unsafe {
+            result(
+                exr_fixed_load_text(doc.0, 0, null(), &mut text, &mut error),
+                &error,
+            )
+            .unwrap();
+            let data = exr_fixed_text_string(text, &mut len);
+            assert!(!data.is_null());
+            let bytes = std::slice::from_raw_parts(data.cast::<u8>(), len).to_vec();
+            exr_fixed_text_free(text);
+            String::from_utf8(bytes).unwrap()
+        }
+    }
+    let contour = ".094 -.760 m .184 -.760 l .184 0 l .094 0 l h f";
+    assert_eq!(read(contour, "FFFD"), "l");
+    assert_eq!(read(contour, "0054"), "T");
+    assert_eq!(read(".094 -.710 .09 .71 re f", "FFFD"), "\u{fffd}");
+}

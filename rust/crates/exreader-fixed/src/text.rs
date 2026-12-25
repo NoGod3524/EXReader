@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use exreader_core::error::{Error, Result, Status};
 use exreader_core::viewport::multiply_matrix;
-use exreader_reflow::graphics::{Canvas, LineCap, LineJoin, PathPoint};
+use exreader_reflow::graphics::{LineCap, LineJoin, PathPoint};
 use exreader_reflow::{
     DRAW_FILL, DRAW_STROKE, DrawStyle, FONT_MANAGER_PLATFORM_DIRECTORIES, FillRule, FontChainLink,
     FontInput, FontManager, FontManagerOptions, FontSet, FontStep, GLYPH_BOLD, GLYPH_ITALIC,
@@ -22,6 +22,7 @@ pub(crate) enum ScriptMode {
 
 #[derive(Clone, Debug)]
 pub(crate) struct TextStyle {
+    pub language: u32,
     pub size: f64,
     pub color: u32,
     pub flags: u32,
@@ -34,6 +35,7 @@ pub(crate) struct TextStyle {
 impl Default for TextStyle {
     fn default() -> Self {
         Self {
+            language: 0,
             size: 18.0,
             color: 0x0000_00ff,
             flags: 0,
@@ -561,6 +563,7 @@ pub(crate) struct TextLayout {
 
 #[derive(Clone)]
 struct RawGlyph {
+    cluster_start: bool,
     codepoint: u32,
     glyph: u32,
     face: usize,
@@ -638,8 +641,10 @@ fn shape_piece(
         if piece.is_empty() {
             continue;
         }
-        let options = ShapeOptions::new(scaled_size as f32);
+        let mut options = ShapeOptions::new(scaled_size as f32);
+        options.language = style.language;
         let shaped = font_set.shape_for_layout(face, piece, &options, false)?;
+        let mut last_cluster = None;
         for glyph in shaped {
             let cp = piece
                 .get(glyph.start..)
@@ -650,6 +655,7 @@ fn shape_piece(
                 advance += style.tracking;
             }
             out.push(RawGlyph {
+                cluster_start: last_cluster.replace(glyph.start) != Some(glyph.start),
                 codepoint: cp,
                 glyph: glyph.glyph,
                 face,
@@ -810,45 +816,41 @@ fn layout_paragraph(
         }
         let mut cur: Vec<RawGlyph> = Vec::new();
         let mut cur_width = 0.0f64;
-        let mut last_break: Option<(usize, f64)> = None;
+        let mut last_break = None;
         for glyph in line.glyphs {
-            let is_space = glyph.codepoint == 32 || glyph.codepoint == 9;
-            let mut new_break: Option<(usize, f64)> = None;
-            if is_space {
-                new_break = Some((cur.len() + 1, cur_width + glyph.advance));
+            let is_space = matches!(glyph.codepoint, 32 | 9);
+            if glyph.cluster_start
+                && (is_cjk_char(glyph.codepoint)
+                    || cur.last().is_some_and(|g| is_cjk_char(g.codepoint)))
+            {
+                last_break = Some(cur.len());
             }
-            if !cur.is_empty() && cur_width + glyph.advance > max_width + 0.001 {
-                if let Some((break_at, break_width)) = last_break {
-                    let tail: Vec<RawGlyph> = cur.split_off(break_at);
-                    visual_lines.push(LineDraft {
-                        glyphs: cur,
-                        forced: false,
-                    });
-                    cur = tail;
-                    while cur
-                        .first()
-                        .is_some_and(|g| g.codepoint == 32 || g.codepoint == 9)
-                    {
-                        cur.remove(0);
-                    }
-                    cur_width = cur.iter().map(|g| g.advance).sum();
-                    last_break = None;
-                    let _ = break_width;
-                } else if is_cjk_char(glyph.codepoint)
-                    || cur.last().is_some_and(|g| is_cjk_char(g.codepoint))
-                {
+            if !is_space
+                && glyph.cluster_start
+                && !cur.is_empty()
+                && cur_width + glyph.advance > max_width + 0.001
+            {
+                let at = last_break.take().filter(|&n| n > 0).unwrap_or(cur.len());
+                let tail = cur.split_off(at);
+                visual_lines.push(LineDraft {
+                    glyphs: cur,
+                    forced: false,
+                });
+                cur = tail;
+                cur_width = cur.iter().map(|g| g.advance).sum();
+                // A carried word can itself be wider than the entire line.
+                if !cur.is_empty() && cur_width + glyph.advance > max_width + 0.001 {
                     visual_lines.push(LineDraft {
                         glyphs: std::mem::take(&mut cur),
                         forced: false,
                     });
-                    cur_width = 0.0;
-                    last_break = None;
+                    cur_width = 0.;
                 }
             }
             cur_width += glyph.advance;
             cur.push(glyph);
-            if let Some((pos, width)) = new_break {
-                last_break = Some((pos, width));
+            if is_space {
+                last_break = Some(cur.len());
             }
         }
         visual_lines.push(LineDraft {
@@ -1078,7 +1080,7 @@ struct GroupKey {
 }
 
 pub(crate) fn draw_text_layout(
-    canvas: &mut Canvas,
+    canvas: &mut dyn crate::PresentationSink,
     layout: &TextLayout,
     font_set: Option<&FontSet>,
     shape_matrix: [f64; 6],
@@ -1091,118 +1093,125 @@ pub(crate) fn draw_text_layout(
     let Some(font) = font_set else {
         return Ok(());
     };
-    let mut groups: HashMap<GroupKey, (Vec<PathSegment>, Vec<PathSegment>)> = HashMap::new();
-    for glyph in &layout.glyphs {
-        if glyph.codepoint == 32 || glyph.codepoint == 9 {
-            continue;
-        }
-        if glyph.flags & 4 != 0 {
-            continue;
-        }
-        let key = GroupKey {
-            color: glyph.color,
-            flags: glyph.flags & 3,
-            size_bits: glyph.size.to_bits(),
-        };
-        let entry = groups.entry(key).or_default();
-        if glyph.glyph == 0 {
-            push_rect_path(
-                &mut entry.0,
-                glyph.x + glyph.size * 0.1,
-                glyph.baseline - glyph.size * 0.75,
-                glyph.x + glyph.size * 0.75,
-                glyph.baseline,
-            );
-            continue;
-        }
-        let path = font.glyph_outline(glyph.face, glyph.glyph)?;
-        if path.is_empty() {
-            continue;
-        }
-        let mut g = Glyph {
-            start: 0,
-            end: 0,
-            codepoint: glyph.codepoint,
-            glyph: glyph.glyph,
-            x: glyph.x as f32,
-            baseline: glyph.baseline as f32,
-            advance: glyph.advance as f32,
-            size: glyph.size as f32,
-            page: 0,
-            node: 0,
-            color: glyph.color,
-            flags: 0,
-            clip_left: 0.0,
-            clip_right: 0.0,
-            line_height: 0.0,
-            font_index: glyph.face,
-            offset_x: glyph.offset_x as f32,
-            offset_y: glyph.offset_y as f32,
-            bidi_level: 0,
-            cluster_start: 0,
-            cluster_end: 0,
-            boundaries: 0,
-        };
-        // Clear flags not allowed by glyph_matrix validation.
-        g.flags = 0;
-        let mut local = glyph_matrix(&g)?;
-        if glyph.flags & GLYPH_ITALIC != 0 {
-            local[2] = local[0] * 0.2;
-        }
-        for segment in &path {
-            entry.0.push(transform_segment(segment, local));
-        }
-        if glyph.flags & GLYPH_UNDERLINE != 0 {
-            let y = glyph.baseline + glyph.size * 0.1;
-            entry.1.push(PathSegment::move_to(glyph.x, y));
-            entry
-                .1
-                .push(PathSegment::line_to(glyph.x + glyph.advance, y));
-        }
-    }
-    for (key, (fill_path, underline)) in groups {
-        if !fill_path.is_empty() {
-            let bold = key.flags & GLYPH_BOLD != 0;
-            let size = f64::from_bits(key.size_bits);
-            let style = DrawStyle {
-                fill: key.color,
-                stroke: key.color,
-                flags: if bold {
-                    DRAW_FILL | DRAW_STROKE
-                } else {
-                    DRAW_FILL
-                },
-                rule: FillRule::NonZero,
-                line: PathStroke {
-                    width: if bold { 25.0 * size / 1000.0 } else { 0.0 },
-                    miter_limit: 4.0,
-                    cap: LineCap::Butt,
-                    join: LineJoin::Miter,
-                },
-                dashes: Vec::new(),
-                dash_phase: 0.0,
-                stroke_matrix: None,
+    let batch_size = if canvas.batch_glyphs() {
+        layout.glyphs.len()
+    } else {
+        1
+    };
+    for batch in layout.glyphs.chunks(batch_size) {
+        let mut groups: HashMap<GroupKey, (Vec<PathSegment>, Vec<PathSegment>)> = HashMap::new();
+        for glyph in batch {
+            if glyph.codepoint == 32 || glyph.codepoint == 9 {
+                continue;
+            }
+            if glyph.flags & 4 != 0 {
+                continue;
+            }
+            let key = GroupKey {
+                color: glyph.color,
+                flags: glyph.flags & 3,
+                size_bits: glyph.size.to_bits(),
             };
-            canvas.draw_path(&fill_path, combined, &style)?;
-        }
-        if !underline.is_empty() {
-            let size = f64::from_bits(key.size_bits);
-            let style = DrawStyle {
-                fill: key.color,
-                stroke: key.color,
-                flags: DRAW_STROKE,
-                rule: FillRule::NonZero,
-                line: PathStroke {
-                    width: (size / 16.0).max(0.5),
-                    miter_limit: 4.0,
-                    cap: LineCap::Butt,
-                    join: LineJoin::Miter,
-                },
-                dashes: Vec::new(),
-                dash_phase: 0.0,
-                stroke_matrix: None,
+            let entry = groups.entry(key).or_default();
+            if glyph.glyph == 0 {
+                push_rect_path(
+                    &mut entry.0,
+                    glyph.x + glyph.size * 0.1,
+                    glyph.baseline - glyph.size * 0.75,
+                    glyph.x + glyph.size * 0.75,
+                    glyph.baseline,
+                );
+                continue;
+            }
+            let path = font.glyph_outline(glyph.face, glyph.glyph)?;
+            if path.is_empty() {
+                continue;
+            }
+            let mut g = Glyph {
+                start: 0,
+                end: 0,
+                codepoint: glyph.codepoint,
+                glyph: glyph.glyph,
+                x: glyph.x as f32,
+                baseline: glyph.baseline as f32,
+                advance: glyph.advance as f32,
+                size: glyph.size as f32,
+                page: 0,
+                node: 0,
+                color: glyph.color,
+                flags: 0,
+                clip_left: 0.0,
+                clip_right: 0.0,
+                line_height: 0.0,
+                font_index: glyph.face,
+                offset_x: glyph.offset_x as f32,
+                offset_y: glyph.offset_y as f32,
+                bidi_level: 0,
+                cluster_start: 0,
+                cluster_end: 0,
+                boundaries: 0,
             };
-            canvas.draw_path(&underline, combined, &style)?;
+            // Clear flags not allowed by glyph_matrix validation.
+            g.flags = 0;
+            let mut local = glyph_matrix(&g)?;
+            if glyph.flags & GLYPH_ITALIC != 0 {
+                local[2] = local[0] * 0.2;
+            }
+            for segment in &path {
+                entry.0.push(transform_segment(segment, local));
+            }
+            if glyph.flags & GLYPH_UNDERLINE != 0 {
+                let y = glyph.baseline + glyph.size * 0.1;
+                entry.1.push(PathSegment::move_to(glyph.x, y));
+                entry
+                    .1
+                    .push(PathSegment::line_to(glyph.x + glyph.advance, y));
+            }
+        }
+        for (key, (fill_path, underline)) in groups {
+            if !fill_path.is_empty() {
+                let bold = key.flags & GLYPH_BOLD != 0;
+                let size = f64::from_bits(key.size_bits);
+                let style = DrawStyle {
+                    fill: key.color,
+                    stroke: key.color,
+                    flags: if bold {
+                        DRAW_FILL | DRAW_STROKE
+                    } else {
+                        DRAW_FILL
+                    },
+                    rule: FillRule::NonZero,
+                    line: PathStroke {
+                        width: if bold { 25.0 * size / 1000.0 } else { 0.0 },
+                        miter_limit: 4.0,
+                        cap: LineCap::Butt,
+                        join: LineJoin::Miter,
+                    },
+                    dashes: Vec::new(),
+                    dash_phase: 0.0,
+                    stroke_matrix: None,
+                };
+                canvas.draw_path(&fill_path, combined, &style)?;
+            }
+            if !underline.is_empty() {
+                let size = f64::from_bits(key.size_bits);
+                let style = DrawStyle {
+                    fill: key.color,
+                    stroke: key.color,
+                    flags: DRAW_STROKE,
+                    rule: FillRule::NonZero,
+                    line: PathStroke {
+                        width: (size / 16.0).max(0.5),
+                        miter_limit: 4.0,
+                        cap: LineCap::Butt,
+                        join: LineJoin::Miter,
+                    },
+                    dashes: Vec::new(),
+                    dash_phase: 0.0,
+                    stroke_matrix: None,
+                };
+                canvas.draw_path(&underline, combined, &style)?;
+            }
         }
     }
     Ok(())

@@ -70,6 +70,16 @@ impl PdfDocument {
                 if !doc.is_encrypted() && doc.compressed_root() && doc.validate_root().is_ok() {
                     doc.catalog()?;
                 }
+                if !doc.is_encrypted()
+                    && let Ok(catalog) = doc.catalog()
+                    && let Some(raw) = catalog.as_dict().and_then(|d| d.get(b"Pages"))
+                    && let Ok(tree) = doc.resolve(raw)
+                    && let Some(tree) = tree.as_dict()
+                    && let Some(count) = doc.dict_get(tree, b"Count")?.and_then(|v| v.as_int())
+                    && count > i64::try_from(Limits::MAX_PAGES).unwrap_or(i64::MAX)
+                {
+                    return Err(Error::format("PDF Pages Count exceeds 10000"));
+                }
                 preflight(doc, control)
             }
             Err(error) => Err(error),

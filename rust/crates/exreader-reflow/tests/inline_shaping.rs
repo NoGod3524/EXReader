@@ -516,3 +516,59 @@ fn unicode_glue_distinguishes_emergency_from_soft_breaks() {
     let chinese = text_analyze("甲：乙").unwrap();
     assert_eq!(chinese[3], BOUNDARY_GRAPHEME | BOUNDARY_GLUE);
 }
+
+#[test]
+fn decoration_propagates_but_can_be_removed_at_its_origin() {
+    use exreader_reflow::text::{GLYPH_STRIKE, GLYPH_UNDERLINE};
+    let doc=exreader_formats::open_memory(Format::Html,b"<html><body><p><u><span style='text-decoration:none'>f</span></u><s>i</s></p></body></html>").unwrap();
+    let font = fonts(&["shaping/shaping.ttf"]);
+    let mut cfg = config();
+    let page = Layout::create_ex(&doc, Some(font.clone()), &cfg, None).unwrap();
+    let bits = GLYPH_UNDERLINE | GLYPH_STRIKE;
+    let flags = page
+        .glyphs()
+        .iter()
+        .map(|g| g.flags & bits)
+        .collect::<Vec<_>>();
+    assert_eq!(flags, [GLYPH_UNDERLINE, GLYPH_STRIKE]);
+    cfg.user_css = Some("*{text-decoration:none}".to_owned());
+    let plain = Layout::create_ex(&doc, Some(font), &cfg, None).unwrap();
+    assert_eq!(plain.glyphs().len(), 1);
+    assert_eq!(plain.glyphs()[0].flags & bits, 0);
+}
+
+#[test]
+fn simple_font_uses_grid_fitted_baseline_and_synthetic_strength() {
+    use exreader_reflow::text::{GLYPH_BOLD, GLYPH_SHAPED};
+    let doc=exreader_formats::open_memory(Format::Html,b"<html><body><p style='font-size:32px;font-weight:bold;line-height:1.6;margin:0'>A</p></body></html>").unwrap();
+    let page =
+        Layout::create_ex(&doc, Some(fonts(&["fonts/primary.ttf"])), &config(), None).unwrap();
+    let g = page.glyphs()[0];
+    assert_eq!(g.flags & (GLYPH_BOLD | GLYPH_SHAPED), GLYPH_BOLD);
+    assert_eq!(g.advance, 16. + 85. / 64.);
+    assert!((g.baseline - 43.1).abs() < 0.001);
+}
+
+#[test]
+fn myanmar_prebase_vowels_keep_their_syllable_and_stable_order() {
+    let font = fonts(&["wp7/fonts/mymr-synthetic.ttf"]);
+    let options = exreader_reflow::ShapeOptions {
+        script: u32::from_be_bytes(*b"mymr"),
+        ..Default::default()
+    };
+    let ids = |s: &str| font.shape(0, s, &options).unwrap()[0].glyph;
+    let base = ids("\u{1000}");
+    let pre = ids("\u{1031}");
+    let post = ids("\u{102c}");
+    let syllable = format!("\u{1000}{}", "\u{102c}\u{1031}".repeat(512));
+    let shaped = font.shape(0, &syllable, &options).unwrap();
+    assert_eq!(shaped.len(), 1025);
+    assert!(shaped[..512].iter().all(|g| g.glyph == pre));
+    assert_eq!(shaped[512].glyph, base);
+    assert!(shaped[513..].iter().all(|g| g.glyph == post));
+    assert!(
+        shaped
+            .iter()
+            .all(|g| g.start == 0 && g.end == syllable.len())
+    );
+}

@@ -1,0 +1,23 @@
+[package]
+name = "exreader-outline"
+description = "Private PDF bookmark callback library for EXReader Python wheels"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+improper_ctypes_definitions = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+exreader-core.workspace = true
+exreader-pdf.workspace = true

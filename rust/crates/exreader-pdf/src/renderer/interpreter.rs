@@ -18,9 +18,9 @@ use std::sync::Arc;
 
 use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
 use exreader_core::viewport::apply_matrix;
-use hayro::kurbo::{Affine, BezPath, Point, Rect, Shape};
 use hayro_interpret::font::Glyph;
 use hayro_interpret::hayro_cmap::WritingMode;
+use hayro_interpret::kurbo::{Affine, BezPath, Point, Rect, Shape};
 use hayro_interpret::{
     BlendMode as HayroBlendMode, ClipPath as HayroClipPath, Context as HayroContext,
     Device as HayroDevice, DrawMode as HayroDrawMode, DrawProps as HayroDrawProps,
@@ -59,6 +59,7 @@ type Inks = ([f64; 4], [f64; 4]);
 /// Options controlling PDF page interpretation.
 pub(crate) struct InterpretOptions<'a> {
     pub native_reader: bool,
+    pub partial_tile: bool,
     pub settings: &'a InterpreterSettings,
     pub control: Option<&'a Control<'a>>,
 }
@@ -74,6 +75,14 @@ pub(crate) fn interpret_page(
     let page_dict = page.raw();
     let resources = effective_page_resources(page_dict);
     let content = collect_page_content(page_dict, options.native_reader, options.control)?;
+    let incomplete = if options.native_reader
+        && let Some(stream) = page_dict.get::<Stream<'_>>(b"Contents")
+        && stream.filters().first() == Some(&hayro_syntax::Filter::FlateDecode)
+    {
+        crate::validate::validate_flate(&stream.raw_data(), true, options.control)?
+    } else {
+        false
+    };
     let xref = page.xref();
     let hayro_cache = InterpreterCache::new();
     let mut budget = EvalBudget::new(options.control);
@@ -81,11 +90,17 @@ pub(crate) fn interpret_page(
     let mut font_checks = HashMap::new();
 
     // Check optional page-level transparency group.
+    let mut page_knockout = false;
     let page_group = match page_dict.get::<Object<'_>>(b"Group") {
         None | Some(Object::Null(_)) => None,
         Some(Object::Dict(g)) => {
             if g.get::<Name<'_>>(b"S").as_deref() == Some(b"Transparency") {
                 let cs = GroupSpace::from_dict(&g, &resources)?;
+                page_knockout = match g.get::<Object<'_>>(b"K") {
+                    None | Some(Object::Null(_)) => false,
+                    Some(Object::Boolean(v)) => v,
+                    _ => return Err(Error::format("Invalid page group knockout flag")),
+                };
                 Some(cs)
             } else {
                 return Err(Error::format("Invalid page transparency group subtype"));
@@ -103,7 +118,11 @@ pub(crate) fn interpret_page(
         GroupSpace::Rgb => GROUP_RGB,
         GroupSpace::Inherit => 0,
     };
-    device.begin_group(1.0, PdfBlendMode::Normal, GROUP_ISOLATED | flags)?;
+    device.begin_group(
+        1.0,
+        PdfBlendMode::Normal,
+        GROUP_ISOLATED | flags | if page_knockout { GROUP_KNOCKOUT } else { 0 },
+    )?;
     let initial_group_cs = if initial_group_cs == GroupSpace::Inherit {
         GroupSpace::Rgb
     } else {
@@ -116,6 +135,7 @@ pub(crate) fn interpret_page(
         xref,
         settings: options.settings,
         native_reader: options.native_reader,
+        partial_tile: options.partial_tile,
         hayro_cache: &hayro_cache,
         oc_state: &oc_state,
         budget: &mut budget,
@@ -145,6 +165,7 @@ pub(crate) fn interpret_page(
             false,
             None,
         );
+        runner.incomplete_text = incomplete;
         let res = runner.execute(&content, &resources, false);
         let unwind_res = runner.unwind_all(res.is_ok());
         let restore_res = device.state(PdfDrawState::Restore);
@@ -260,7 +281,7 @@ pub(crate) fn effective_page_resources<'a>(page_dict: &Dict<'a>) -> Dict<'a> {
 }
 
 /// Strictly decode and concatenate a page's `/Contents` stream(s).
-fn collect_page_content(
+pub(crate) fn collect_page_content(
     page_dict: &Dict<'_>,
     allow_truncated: bool,
     control: Option<&Control<'_>>,
@@ -274,14 +295,38 @@ fn collect_page_content(
         Object::Stream(s) => decode_content_stream(&s, allow_truncated, control),
         Object::Array(a) => {
             let mut out = Vec::new();
+            let mut literal_depth = 0usize;
+            let mut escaped = false;
             for item in a.iter::<Object<'_>>() {
                 check_cancelled(control)?;
                 let Object::Stream(s) = item else {
                     return Err(Error::format("Non-stream entry in page Contents array"));
                 };
                 let part = decode_content_stream(&s, allow_truncated, control)?;
-                if !out.is_empty() {
+                if !out.is_empty() && literal_depth == 0 {
                     out.push(b'\n');
+                }
+                if allow_truncated {
+                    // A stream boundary inside an escaped or nested PDF literal
+                    // string contributes no new character to its byte sequence.
+                    let mut comment = false;
+                    for &ch in &part {
+                        if comment {
+                            comment = !matches!(ch, b'\r' | b'\n');
+                            continue;
+                        }
+                        if escaped {
+                            escaped = false;
+                            continue;
+                        }
+                        match ch {
+                            b'%' if literal_depth == 0 => comment = true,
+                            b'\\' if literal_depth != 0 => escaped = true,
+                            b'(' => literal_depth += 1,
+                            b')' => literal_depth = literal_depth.saturating_sub(1),
+                            _ => {}
+                        }
+                    }
                 }
                 if part.len() > Limits::MAX_TEXT.saturating_sub(out.len()) {
                     return Err(Error::limit("PDF page content stream exceeds limit"));
@@ -405,6 +450,7 @@ impl GState {
 
 struct SharedEnv<'a, 'doc> {
     native_reader: bool,
+    partial_tile: bool,
     xref: &'doc XRef,
     settings: &'a InterpreterSettings,
     hayro_cache: &'a InterpreterCache<'doc>,
@@ -539,6 +585,8 @@ struct StreamRunner<'r, 'a, 'doc> {
     uncolored_glyph: bool,
     /// This stream is a Type 3 CharProc, which has to start with `d0` or `d1`.
     glyph_program: bool,
+    incomplete_text: bool,
+    empty_glyph: bool,
     /// This CharProc declared itself a shape with `d1`.
     shape_only: bool,
     /// Horizontal width reported by `d0`/`d1`.
@@ -571,6 +619,8 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             group_cs,
             uncolored_glyph,
             glyph_program: false,
+            incomplete_text: false,
+            empty_glyph: false,
             shape_only: false,
             type3_width: None,
             path: BezPath::new(),
@@ -630,7 +680,61 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                 b'.' | b'+' | b'-' | b'0'..=b'9' | b'/' | b'[' | b'<' | b'('
             ) {
                 let start = reader.offset();
+                // Some exporters expand a negative exponent by inserting
+                // zeroes ahead of the minus. Normalize only a short integer
+                // mantissa after a zero-valued decimal prefix.
+                if first == b'0' && content[start..].starts_with(b"0.") {
+                    let tail = &content[start + 2..];
+                    let zeros = tail.iter().take(17).take_while(|&&b| b == b'0').count();
+                    if (2..=16).contains(&zeros) && tail.get(zeros) == Some(&b'-') {
+                        let digits = &tail[zeros + 1..];
+                        let count = digits
+                            .iter()
+                            .take(10)
+                            .take_while(|b| b.is_ascii_digit())
+                            .count();
+                        if !(1..=9).contains(&count)
+                            || (zeros < 6 && count < 6)
+                            || digits.get(count).is_some_and(|&b| !pdf_delimiter(b))
+                        {
+                            return Err(Error::format("Invalid PDF decimal mantissa"));
+                        }
+                        let mut normalized = vec![b'-', b'0', b'.'];
+                        normalized.extend_from_slice(&tail[..zeros]);
+                        normalized.extend_from_slice(&digits[..count]);
+                        let mut number = Reader::new(&normalized);
+                        let Some(Object::Number(n)) = number.read_without_context::<Object<'_>>()
+                        else {
+                            return Err(Error::format("Invalid PDF decimal"));
+                        };
+                        if operands.len() >= 64 {
+                            return Err(Error::limit("PDF operand stack limit exceeded"));
+                        }
+                        operands.push(Object::Number(n));
+                        reader.jump(start + 3 + zeros + count);
+                        continue;
+                    }
+                }
+                if matches!(first, b'0'..=b'9' | b'.' | b'-' | b'+')
+                    && content[start + 1..]
+                        .iter()
+                        .take_while(|&&b| !pdf_delimiter(b))
+                        .any(|b| matches!(b, b'+' | b'-'))
+                {
+                    return Err(Error::format("Invalid PDF numeric operand"));
+                }
+                if first == b'(' && !literal_complete(&content[start..]) {
+                    if self.incomplete_text && self.state.text.in_text {
+                        break;
+                    }
+                    return Err(Error::format("Unterminated PDF literal string"));
+                }
                 if let Some(obj) = reader.read_without_context::<Object<'_>>() {
+                    if matches!(obj, Object::Number(_))
+                        && reader.peek_byte().is_some_and(|b| !pdf_delimiter(b))
+                    {
+                        return Err(Error::format("Missing PDF numeric delimiter"));
+                    }
                     if operands.len() >= 64 {
                         return Err(Error::limit("PDF operand stack limit exceeded"));
                     }
@@ -721,6 +825,9 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         resources: &Dict<'doc>,
         in_compat: bool,
     ) -> Result<()> {
+        if self.empty_glyph {
+            return Err(Error::format("Painting after inverted Type 3 glyph box"));
+        }
         if self.glyph_program {
             if self.type3_width.is_none() && !matches!(op, b"d0" | b"d1") {
                 return Err(Error::format("Type 3 glyph must start with d0 or d1"));
@@ -744,6 +851,11 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                 )
             {
                 return Err(Error::format("Color operator in an uncolored Type 3 glyph"));
+            }
+        }
+        if matches!(op, b"m" | b"l" | b"c" | b"v" | b"y" | b"re") {
+            for pair in args.as_chunks::<2>().0 {
+                displacement(pair, self.state.ctm)?;
             }
         }
         match op {
@@ -1004,7 +1116,8 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             }
             b"d1" => {
                 let [wx, wy, llx, lly, urx, ury] = nums6(args)?;
-                if llx > urx || lly > ury {
+                self.empty_glyph = lly > ury;
+                if llx > urx {
                     return Err(Error::format("Inverted Type 3 glyph box"));
                 }
                 self.set_glyph_width(wx, wy)?;
@@ -1069,14 +1182,14 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                 Ok(())
             }
             b"Td" => {
-                let [tx, ty] = nums2(args)?;
+                let [tx, ty] = displacement(args, self.state.text.tlm)?;
                 let m = mul_matrix(self.state.text.tlm, [1.0, 0.0, 0.0, 1.0, tx, ty]);
                 self.state.text.tlm = m;
                 self.state.text.tm = m;
                 Ok(())
             }
             b"TD" => {
-                let [tx, ty] = nums2(args)?;
+                let [tx, ty] = displacement(args, self.state.text.tlm)?;
                 self.state.text.tl = -ty;
                 let m = mul_matrix(self.state.text.tlm, [1.0, 0.0, 0.0, 1.0, tx, ty]);
                 self.state.text.tlm = m;
@@ -1566,6 +1679,9 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         } else {
             (&self.state.fill_cs, &self.state.fill_color)
         };
+        if matches!(cs, ColorSpace::Pattern { .. }) {
+            return Err(Error::format("Missing PDF pattern selection"));
+        }
         let mut c = cs.eval(comps, self.env.budget)?;
         if self.group_cs == GroupSpace::Gray && !c.is_none {
             c = EvaluatedColor::from_rgb([rgb_to_gray_srgb(c.rgb); 3]);
@@ -1643,6 +1759,10 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
     /// element does not depend on later changes of the CTM.
     fn paint_path(&mut self, path: &BezPath, flags: u32, rule: PdfFillRule) -> Result<()> {
         if let Some((style, inks)) = self.current_path_style(flags, rule)? {
+            let [a, b, c, d, ..] = self.state.ctm;
+            if flags & DRAW_STROKE != 0 && a * d - b * c == 0. {
+                return Err(Error::argument("Singular PDF stroke transform"));
+            }
             let path = Affine::new(self.state.ctm) * path;
             self.device.path(&path, IDENTITY, &style, inks)?;
         }
@@ -2097,6 +2217,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             stencil,
             uncolored: self.uncolored_glyph,
             size: [a.hypot(b), c.hypot(d)],
+            tile: self.env.partial_tile,
         };
         let Some(decoded) = image::decode(
             stream,
@@ -2207,11 +2328,11 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             } else {
                 cs
             };
-            // Non-isolated RGB over CMYK parent is malformed per ISO 32000-1 & test_pdf_groupcs.
-            if !isolated && cs == GroupSpace::Rgb && parent_cs == GroupSpace::Cmyk {
+            // Non-isolated groups share their parent backdrop and color space.
+            if !isolated && child_cs != parent_cs && !is_smask_root {
                 self.env.form_depth -= 1;
                 return Err(Error::format(
-                    "Non-isolated RGB group inside DeviceCMYK parent",
+                    "Non-isolated transparency group changes its parent color space",
                 ));
             }
             let mut flags = 0u32;
@@ -2345,7 +2466,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         {
             return cached.clone();
         }
-        let check = validate_font_dict(font_dict);
+        let check = validate_font_dict(font_dict, self.env.native_reader);
         if let Some(id) = font_id {
             self.env.font_checks.insert(id, check.clone());
         }
@@ -2364,6 +2485,12 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         }
         let font_matrix = parse_optional_matrix(font_dict, b"FontMatrix")
             .unwrap_or([0.001, 0.0, 0.0, 0.001, 0.0, 0.0]);
+        if let Some([left, bottom, right, top]) = font_dict.get::<[f64; 4]>(b"FontBBox") {
+            let [a, b, c, d, ..] = font_matrix;
+            if left > right || bottom > top && !(a > 0. && b == 0. && c == 0. && d < 0.) {
+                return Err(Error::format("Invalid Type 3 font bounds"));
+            }
+        }
         let font_res = font_dict
             .get::<Dict<'doc>>(b"Resources")
             .unwrap_or_else(|| parent_resources.clone());
@@ -2797,11 +2924,68 @@ impl<'a> HayroDevice<'a> for GlyphOutlineCollector {
 // Font validation & metrics helpers
 // ---------------------------------------------------------------------------
 
-fn validate_font_dict(font_dict: &Dict<'_>) -> Result<()> {
+fn validate_font_dict(font_dict: &Dict<'_>, native: bool) -> Result<()> {
+    if native
+        && font_dict.get::<Name<'_>>(b"Subtype").as_deref() == Some(b"TrueType")
+        && font_dict.get::<Name<'_>>(b"Encoding").as_deref() == Some(b"WinAnsiEncoding")
+    {
+        if let Some(widths) = font_dict.get::<Array<'_>>(b"Widths") {
+            let first = font_dict.get::<u32>(b"FirstChar");
+            let last = font_dict.get::<u32>(b"LastChar");
+            if !matches!((first,last),(Some(a),Some(b)) if a<=b && b<=255 && widths.iter::<f64>().count()==(b-a+1)as usize && widths.raw_iter().count()==(b-a+1)as usize)
+            {
+                return Err(Error::format("Invalid PDF TrueType width range"));
+            }
+        } else if !font_dict.contains_key(b"FontDescriptor") {
+            let name = font_dict.get::<Name<'_>>(b"BaseFont");
+            let family = name.as_ref().map_or("", |n| n.as_str());
+            let (base, style) = family.split_once(',').unwrap_or((family, ""));
+            let windows = matches!(base, "TimesNewRoman" | "Arial" | "CourierNew")
+                && matches!(style, "" | "Bold" | "Italic" | "BoldItalic");
+            if !windows
+                && !matches!(
+                    family,
+                    "Times-Roman"
+                        | "Times-Bold"
+                        | "Times-Italic"
+                        | "Times-BoldItalic"
+                        | "Helvetica"
+                        | "Helvetica-Bold"
+                        | "Helvetica-Oblique"
+                        | "Helvetica-BoldOblique"
+                        | "Courier"
+                        | "Courier-Bold"
+                        | "Courier-Oblique"
+                        | "Courier-BoldOblique"
+                        | "Symbol"
+                        | "ZapfDingbats"
+                )
+            {
+                return Err(Error::format(
+                    "PDF nonstandard TrueType font requires Widths",
+                ));
+            }
+        }
+    }
     let descendant = font_dict
         .get::<Array<'_>>(b"DescendantFonts")
         .and_then(|a| a.iter::<Dict<'_>>().next());
     let target = descendant.as_ref().unwrap_or(font_dict);
+    if let Some(stream) = font_dict.get::<Stream<'_>>(b"ToUnicode") {
+        let data = stream
+            .decoded_data()
+            .map_err(|_| Error::format("Corrupt PDF ToUnicode"))?;
+        let mut iter = hayro_syntax::content::UntypedIter::new(&data);
+        while let Some(op) = iter.next() {
+            let mut args = op.operands();
+            if &**op.operator == b"def"
+                && matches!(args.next(),Some(Object::Name(n)) if n.as_ref()==b"CMapType")
+                && !matches!(args.next(),Some(Object::Number(v)) if v.as_f64()-2.==0.)
+            {
+                return Err(Error::format("Invalid PDF ToUnicode CMapType"));
+            }
+        }
+    }
     let desc = target.get::<Dict<'_>>(b"FontDescriptor");
 
     if let Some(d) = &desc {
@@ -2815,8 +2999,12 @@ fn validate_font_dict(font_dict: &Dict<'_>) -> Result<()> {
             let data = s
                 .decoded()
                 .map_err(|_| Error::format("Corrupt embedded TrueType font stream"))?;
-            if skrifa::FontRef::new(&data).is_err() {
-                return Err(Error::format("Invalid embedded TrueType font program"));
+            let family = target.get::<Name<'_>>(b"BaseFont");
+            let face =
+                crate::text::alternates::face(&data, family.as_ref().map_or("", |n| n.as_str()))
+                    .ok_or_else(|| Error::format("Invalid embedded TrueType font program"))?;
+            if descendant.is_some() {
+                crate::text::alternates::repair(font_dict, target, &face)?;
             }
             return Ok(());
         }
@@ -2911,6 +3099,58 @@ fn num1(args: &[Object<'_>]) -> Result<f64> {
     as_finite(&args[0])
 }
 
+fn literal_complete(bytes: &[u8]) -> bool {
+    let mut depth = 0;
+    let mut iter = bytes.iter();
+    while let Some(&b) = iter.next() {
+        match b {
+            b'\\' => {
+                iter.next();
+            }
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+fn pdf_delimiter(b: u8) -> bool {
+    matches!(
+        b,
+        0 | 9
+            | 10
+            | 12
+            | 13
+            | 32
+            | b'('
+            | b')'
+            | b'<'
+            | b'>'
+            | b'['
+            | b']'
+            | b'{'
+            | b'}'
+            | b'/'
+            | b'%'
+    )
+}
+fn displacement(args: &[Object<'_>], matrix: [f64; 6]) -> Result<[f64; 2]> {
+    let [x, y] = nums2(args)?;
+    let [a, b, c, d, ..] = matrix;
+    if x.abs() > 1e12
+        || y.abs() > 1e12
+        || ((x.abs() > 1e7 || y.abs() > 1e7)
+            && ((a * x + c * y).abs() > 1e7 || (b * x + d * y).abs() > 1e7))
+    {
+        return Err(Error::format("Invalid PDF text translation"));
+    }
+    Ok([x, y])
+}
 fn nums2(args: &[Object<'_>]) -> Result<[f64; 2]> {
     if args.len() != 2 {
         return Err(Error::format("Expected 2 numeric operands"));

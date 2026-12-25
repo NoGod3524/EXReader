@@ -13,6 +13,82 @@ use exreader_reflow::graphics::{
 
 use crate::text::{TextLayout, draw_text_layout};
 
+/// Synchronous PowerPoint drawing target. Paths use slide space and images
+/// map the unit square through the supplied affine matrix.
+pub trait PresentationSink {
+    /// Whether to send vector geometry and glyph outlines.
+    fn wants_paths(&self) -> bool {
+        true
+    }
+    /// Whether to send bitmap fills.
+    fn wants_images(&self) -> bool {
+        true
+    }
+    /// True when save, clip and restore are all available.
+    fn can_clip(&self) -> bool {
+        true
+    }
+    /// Group glyphs of one style for raster targets only.
+    fn batch_glyphs(&self) -> bool {
+        false
+    }
+    /// Save the current clip.
+    fn save(&mut self) -> Result<()>;
+    /// Restore after a successful save, including on drawing errors.
+    fn restore(&mut self) -> Result<()>;
+    /// Intersect the clip with a nonzero-winding path.
+    fn clip(&mut self, path: &[PathSegment], matrix: [f64; 6]) -> Result<()>;
+    /// Paint a path with its local style.
+    fn draw_path(
+        &mut self,
+        path: &[PathSegment],
+        matrix: [f64; 6],
+        style: &DrawStyle,
+    ) -> Result<()>;
+    /// Paint a texture or gradient ramp.
+    fn image(&mut self, layer: &ImageLayer, matrix: [f64; 6], alpha: f64) -> Result<()>;
+}
+
+impl PresentationSink for Canvas<'_> {
+    fn batch_glyphs(&self) -> bool {
+        true
+    }
+    fn save(&mut self) -> Result<()> {
+        self.save()
+    }
+    fn restore(&mut self) -> Result<()> {
+        self.restore()
+    }
+    fn clip(&mut self, path: &[PathSegment], matrix: [f64; 6]) -> Result<()> {
+        self.clip_path(path, matrix, FillRule::NonZero)
+    }
+    fn draw_path(
+        &mut self,
+        path: &[PathSegment],
+        matrix: [f64; 6],
+        style: &DrawStyle,
+    ) -> Result<()> {
+        self.draw_path(path, matrix, style)
+    }
+    fn image(&mut self, layer: &ImageLayer, matrix: [f64; 6], alpha: f64) -> Result<()> {
+        self.image(layer, matrix, alpha)
+    }
+}
+
+pub(crate) fn clipped(
+    canvas: &mut dyn PresentationSink,
+    path: &[PathSegment],
+    matrix: [f64; 6],
+    paint: impl FnOnce(&mut dyn PresentationSink) -> Result<()>,
+) -> Result<()> {
+    if !canvas.can_clip() {
+        return paint(canvas);
+    }
+    canvas.save()?;
+    let result = canvas.clip(path, matrix).and_then(|()| paint(canvas));
+    result.and(canvas.restore())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(crate) enum Geometry {
     #[default]
@@ -159,7 +235,7 @@ fn gradient_local_matrix(w: f64, h: f64, angle: f64) -> [f64; 6] {
 }
 
 fn draw_texture(
-    canvas: &mut Canvas,
+    canvas: &mut dyn PresentationSink,
     shape: &ShapePaint,
     combined: [f64; 6],
     images: &[Bitmap],
@@ -167,30 +243,19 @@ fn draw_texture(
     if shape.width <= 0.0 || shape.height <= 0.0 {
         return Ok(());
     }
-    let needs_clip = shape.geometry != Geometry::Rect;
-    if needs_clip {
-        let path = geometry_path(shape.geometry, shape.width, shape.height);
-        canvas.save()?;
-        canvas.clip_path(&path, combined, FillRule::NonZero)?;
+    if !canvas.wants_images() {
+        return Ok(());
     }
-    let result = (|| -> Result<()> {
+    let path = geometry_path(shape.geometry, shape.width, shape.height);
+    clipped(canvas, &path, combined, |canvas| {
         match &shape.fill {
             FillSpec::Gradient { stops, angle } => {
                 let ramp = gradient_ramp(stops);
                 let local = gradient_local_matrix(shape.width, shape.height, *angle);
-                // Convert the C unit-square matrix to bitmap-pixel coordinates (4096 x 1).
-                let px_local = [
-                    local[0] / 4096.0,
-                    local[1] / 4096.0,
-                    local[2],
-                    local[3],
-                    local[4],
-                    local[5],
-                ];
-                let matrix = multiply_matrix(combined, px_local);
+                let matrix = multiply_matrix(combined, local);
                 let mut layer = texture_layer(ramp);
                 layer.interpolate = true;
-                canvas.draw_image(&layer, matrix, 1.0)?;
+                canvas.image(&layer, matrix, 1.0)?;
             }
             FillSpec::Image { image, tile } => {
                 let Some(bitmap) = images.get(*image) else {
@@ -218,42 +283,26 @@ fn draw_texture(
                     layer.interpolate = false;
                     for row in 0..rows as usize {
                         for column in 0..columns as usize {
-                            let local = [
-                                tw / sw,
-                                0.0,
-                                0.0,
-                                th / sh,
-                                column as f64 * tw,
-                                row as f64 * th,
-                            ];
+                            let local = [tw, 0.0, 0.0, th, column as f64 * tw, row as f64 * th];
                             let matrix = multiply_matrix(combined, local);
-                            canvas.draw_image(&layer, matrix, 1.0)?;
+                            canvas.image(&layer, matrix, 1.0)?;
                         }
                     }
                 } else {
-                    let local = [shape.width / sw, 0.0, 0.0, shape.height / sh, 0.0, 0.0];
+                    let local = [shape.width, 0.0, 0.0, shape.height, 0.0, 0.0];
                     let matrix = multiply_matrix(combined, local);
                     let layer = texture_layer(bitmap.clone());
-                    canvas.draw_image(&layer, matrix, 1.0)?;
+                    canvas.image(&layer, matrix, 1.0)?;
                 }
             }
             FillSpec::None | FillSpec::Solid(_) => {}
         }
         Ok(())
-    })();
-    if needs_clip {
-        let restore = canvas.restore();
-        if result.is_ok() {
-            result?;
-            restore?;
-            return Ok(());
-        }
-    }
-    result
+    })
 }
 
 pub(crate) fn draw_paint_shape(
-    canvas: &mut Canvas,
+    canvas: &mut dyn PresentationSink,
     shape: &ShapePaint,
     images: &[Bitmap],
     font_set: Option<&FontSet>,
@@ -263,7 +312,7 @@ pub(crate) fn draw_paint_shape(
     let combined = multiply_matrix(view_matrix, shape.matrix);
     let path = geometry_path(shape.geometry, shape.width, shape.height);
     match &shape.fill {
-        FillSpec::Solid(color) => {
+        FillSpec::Solid(color) if canvas.wants_paths() => {
             let style = DrawStyle {
                 fill: *color,
                 stroke: 0,
@@ -279,9 +328,10 @@ pub(crate) fn draw_paint_shape(
         FillSpec::Gradient { .. } | FillSpec::Image { .. } => {
             draw_texture(canvas, shape, combined, images)?;
         }
-        FillSpec::None => {}
+        FillSpec::None | FillSpec::Solid(_) => {}
     }
-    if let Some((stroke, width)) = shape.stroke
+    if canvas.wants_paths()
+        && let Some((stroke, width)) = shape.stroke
         && width > 0.0
         && shape.geometry != Geometry::Line
     {
@@ -302,7 +352,8 @@ pub(crate) fn draw_paint_shape(
         };
         canvas.draw_path(&path, combined, &style)?;
     }
-    if shape.geometry == Geometry::Line
+    if canvas.wants_paths()
+        && shape.geometry == Geometry::Line
         && let Some((stroke, width)) = shape.stroke
     {
         let style = DrawStyle {
@@ -323,24 +374,25 @@ pub(crate) fn draw_paint_shape(
         canvas.draw_path(&path, combined, &style)?;
     }
     // Borders are drawn explicitly per side by callers for table cells.
-    if let Some(layout) = text {
+    if let Some(layout) = text
+        && canvas.wants_paths()
+        && !layout.glyphs.is_empty()
+    {
         let text_matrix = shape.text_matrix.unwrap_or(shape.matrix);
+        let draw = |canvas: &mut dyn PresentationSink| {
+            draw_text_layout(canvas, layout, font_set, text_matrix, view_matrix)
+        };
         if shape.clip_text {
-            canvas.save()?;
-            canvas.clip_path(&path, combined, FillRule::NonZero)?;
-            let result = draw_text_layout(canvas, layout, font_set, text_matrix, view_matrix);
-            let restore = canvas.restore();
-            result?;
-            restore?;
+            clipped(canvas, &path, combined, draw)?;
         } else {
-            draw_text_layout(canvas, layout, font_set, text_matrix, view_matrix)?;
+            draw(canvas)?;
         }
     }
     Ok(())
 }
 
 pub(crate) fn draw_line(
-    canvas: &mut Canvas,
+    canvas: &mut dyn PresentationSink,
     a: PathPoint,
     b: PathPoint,
     color: u32,
@@ -370,11 +422,14 @@ pub(crate) fn draw_line(
 }
 
 pub(crate) fn draw_cell_borders(
-    canvas: &mut Canvas,
+    canvas: &mut dyn PresentationSink,
     shape: &ShapePaint,
     view_matrix: [f64; 6],
 ) -> Result<()> {
     let combined = multiply_matrix(view_matrix, shape.matrix);
+    if !canvas.wants_paths() {
+        return Ok(());
+    }
     let (w, h) = (shape.width, shape.height);
     let sides = [
         (PathPoint::new(0.0, 0.0), PathPoint::new(0.0, h)),

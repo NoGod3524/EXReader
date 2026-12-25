@@ -2,9 +2,12 @@
 
 //! End-to-end CLI integration tests for `export`, `epub-metadata`, and `docx-edit`.
 
+mod support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use support::temp_dir;
 
 use serde_json::Value;
 
@@ -33,9 +36,7 @@ fn run_json(args: &[&str]) -> Value {
 
 #[test]
 fn cli_export_epub_metadata_and_docx_edit_workflows() {
-    let tmp = std::env::temp_dir().join(format!("exreader_edit_cli_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(&tmp).unwrap();
+    let tmp = temp_dir();
 
     let epub_in = fixtures_dir().join("sample.epub");
     let txt_out = tmp.join("sample.txt");
@@ -176,6 +177,4 @@ fn cli_export_epub_metadata_and_docx_edit_workflows() {
         .output()
         .unwrap();
     assert!(!overwrite.status.success());
-
-    let _ = fs::remove_dir_all(&tmp);
 }

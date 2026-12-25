@@ -64,6 +64,12 @@ pub const BOUNDARY_MANDATORY: u8 = 4;
 /// Non-breaking glue boundary (`EXR_BOUNDARY_GLUE`).
 pub const BOUNDARY_GLUE: u8 = 8;
 
+/// Synthetic outline strength measured in 26.6 pixels below the
+/// exclusive em edge. The raster and the pen use the same value.
+pub(crate) fn embolden_strength(size: f32) -> f32 {
+    (((size * 64.).round() - 1.).max(0.) / 24.).floor() / 64.
+}
+
 /// Bold glyph style flag (`EXR_GLYPH_BOLD`).
 pub const GLYPH_BOLD: u32 = 1;
 /// Italic glyph style flag (`EXR_GLYPH_ITALIC`).
@@ -796,6 +802,7 @@ struct FontFace {
     glyph_only: bool,
     valid_shaping_tables: bool,
     has_gpos_y_advance: bool,
+    uses_layout_tables: bool,
     space_glyph: u32,
     axes: Vec<FontAxis>,
     norm_coords: Vec<i16>,
@@ -1137,6 +1144,15 @@ impl FontSet {
             let valid_shaping_tables = validate_layout_tables(&font_ref)
                 && variation::validate(&font_ref, axes.len()).is_some();
             let has_gpos_y_advance = gpos_y::table_has_y_advance(&font_ref);
+            let uses_layout_tables = font_ref.table_data(Tag::new(b"GSUB")).is_some()
+                || font_ref.table_data(Tag::new(b"GPOS")).is_some()
+                || font_ref.table_data(Tag::new(b"cmap")).is_some_and(|table| {
+                    let bytes = table.as_bytes();
+                    (0..usize::from(read_be_u16(bytes, 2).unwrap_or_default())).any(|i| {
+                        read_be_u32(bytes, 8 + i * 8)
+                            .is_some_and(|offset| read_be_u16(bytes, offset as usize) == Some(14))
+                    })
+                });
             let space_glyph = font_ref
                 .charmap()
                 .map(' ')
@@ -1158,6 +1174,7 @@ impl FontSet {
                 glyph_only: !has_unicode_cmap,
                 valid_shaping_tables,
                 has_gpos_y_advance,
+                uses_layout_tables,
                 space_glyph,
                 axes,
                 norm_coords,
@@ -1280,6 +1297,12 @@ impl FontSet {
 
     pub(crate) fn has_embedded_styles(&self) -> bool {
         !self.embedded_styles.is_empty()
+    }
+
+    pub(crate) fn uses_layout_tables(&self, index: usize) -> bool {
+        self.faces
+            .get(index)
+            .is_some_and(|face| face.uses_layout_tables)
     }
 
     pub(crate) fn unshaped_missing_advance(&self, index: usize, size: f32) -> Option<f32> {
@@ -2131,6 +2154,9 @@ impl FontSet {
         }
         snap_clusters_to_graphemes(utf8, &mut glyphs);
 
+        if matches!(&resolved_script_tag.to_be_bytes(), b"mymr" | b"Mymr") {
+            reorder_myanmar_prebase(utf8, &sk_font, &mut glyphs);
+        }
         mark_controls(utf8, &sk_font, face.space_glyph, &mut glyphs);
         if is_rtl_out {
             adjust_rtl_mark_offsets(&sk_font, &mut glyphs);
@@ -2231,6 +2257,53 @@ fn snap_clusters_to_graphemes(utf8: &str, glyphs: &mut [ShapedGlyph]) {
         if g.end <= g.start && s_idx + 1 < edges.len() {
             g.end = edges[s_idx + 1];
         }
+    }
+}
+
+/// Some shapers split a noncanonical sequence of post-base and pre-base
+/// vowels into multiple syllables. Within one grapheme restore nominal
+/// pre-base vowels to the left, preserving positioning and mark order.
+/// The base may already have a GSUB alternate. Leave substituted marks,
+/// stacked consonants and reordered runs untouched.
+fn reorder_myanmar_prebase(text: &str, font: &SkrifaFontRef<'_>, glyphs: &mut [ShapedGlyph]) {
+    let cmap = font.charmap();
+    let mut ordered = Vec::new();
+    let pre = |ch: char| matches!(ch, '\u{1031}' | '\u{1084}');
+    for group in glyphs.chunk_by_mut(|a, b| a.start == b.start) {
+        if group.len() < 2 {
+            continue;
+        }
+        let Some(cluster) = text.get(group[0].start..group[0].end) else {
+            continue;
+        };
+        if !cluster.contains(pre)
+            || !matches!(
+                cluster.chars().next(),
+                Some('\u{1000}'..='\u{102a}' | '\u{1050}'..='\u{1055}' | '\u{1075}'..='\u{1081}')
+            )
+            || cluster
+                .chars()
+                .skip(1)
+                .any(|ch| !matches!(ch,'\u{102b}'..='\u{1038}'|'\u{1083}'..='\u{1086}'))
+            || cluster.chars().count() != group.len()
+            || !cluster
+                .chars()
+                .zip(group.iter())
+                .skip(1)
+                .all(|(ch, g)| cmap.map(ch).is_some_and(|gid| gid.to_u32() == g.glyph))
+        {
+            continue;
+        }
+        ordered.clear();
+        for before_base in [true, false] {
+            ordered.extend(
+                cluster
+                    .chars()
+                    .zip(group.iter())
+                    .filter_map(|(ch, g)| (pre(ch) == before_base).then_some(*g)),
+            );
+        }
+        group.copy_from_slice(&ordered);
     }
 }
 

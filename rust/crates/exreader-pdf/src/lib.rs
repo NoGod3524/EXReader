@@ -44,9 +44,9 @@ use exreader_core::fixed::{
 use exreader_core::source::{ByteSource, read_file_limited};
 use exreader_core::text::MetadataEntry;
 use exreader_core::viewport::PageGeometry;
-use hayro::hayro_interpret::InterpreterSettings;
-use hayro::hayro_syntax::page::Rotation;
-use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
+use hayro_interpret::InterpreterSettings;
+use hayro_syntax::page::Rotation;
+use hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 
 pub use annotations_edit::{PdfAnnotationWriteOptions, annotation_remove, annotation_write};
 pub use forms::{
@@ -397,7 +397,7 @@ impl PdfDocument {
 
     /// Return the PDF specification version string (e.g. `"1.7"`).
     pub fn pdf_version(&self) -> &'static str {
-        use hayro::hayro_syntax::PdfVersion;
+        use hayro_syntax::PdfVersion;
         match self.pdf.version() {
             PdfVersion::Pdf10 => "1.0",
             PdfVersion::Pdf11 => "1.1",
@@ -642,6 +642,7 @@ impl PdfDocument {
             device,
             &renderer::interpreter::InterpretOptions {
                 native_reader: self.native_reader,
+                partial_tile: false,
                 settings: &self.interpreter_settings,
                 control,
             },
@@ -839,7 +840,12 @@ impl FixedDocument for PdfDocument {
         } else {
             raw_page
         };
-        text::extract_page_text(raw_page, &self.interpreter_settings, control)
+        text::extract_with_policy(
+            raw_page,
+            &self.interpreter_settings,
+            control,
+            self.native_reader,
+        )
     }
 
     fn load_metadata(&self, control: Option<&Control<'_>>) -> Result<Vec<MetadataEntry>> {
@@ -895,7 +901,7 @@ impl PdfDocument {
         self.ensure_ocg(false, control)?;
         let view = self.loaded_ocg_view().filter(|view| !view.is_empty());
         let xref = self.pdf.xref();
-        let filter = |dict: &hayro::hayro_syntax::object::Dict<'_>| -> Result<bool> {
+        let filter = |dict: &hayro_syntax::object::Dict<'_>| -> Result<bool> {
             match &view {
                 Some(view) => ocg::hayro_annotation_visible(xref, view, dict),
                 None => Ok(true),
@@ -924,7 +930,7 @@ fn has_pdf_header(data: &[u8]) -> bool {
     window.windows(5).any(|w| w == b"%PDF-")
 }
 
-fn extract_page_geometry(page: &hayro::hayro_syntax::page::Page<'_>) -> Result<PageGeometry> {
+fn extract_page_geometry(page: &hayro_syntax::page::Page<'_>) -> Result<PageGeometry> {
     let media = page.media_box();
     let crop = page.crop_box();
     let x0 = crop.x0.max(media.x0);

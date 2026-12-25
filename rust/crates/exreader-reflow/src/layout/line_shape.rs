@@ -4,6 +4,17 @@
 use super::{Control, Direction, FlowBuilder, PlacedGlyphItem, Result, ShapeOptions};
 use crate::text::{GLYPH_BOLD, GLYPH_GENERATED, GLYPH_ITALIC};
 
+/// Default horizontal advances are grid fitted. Synthetic emboldening
+/// adds one twenty-fourth of an em, truncated to a 26.6 pixel unit.
+pub(super) fn measured_advance(raw: f32, size: f32, flags: u32) -> f32 {
+    let base = raw.round().max(0.);
+    if base > 0. && flags & GLYPH_BOLD != 0 {
+        base + crate::text::embolden_strength(size)
+    } else {
+        base
+    }
+}
+
 pub(super) fn shape_run(
     font: &crate::text::FontSet,
     face: usize,
@@ -98,6 +109,11 @@ pub(super) fn shape_run(
                 shaped[i].advance_x -= shift;
                 shaped[i].offset_x = 0.;
             }
+        }
+    }
+    if !font.uses_layout_tables(face) {
+        for g in &mut shaped {
+            g.flags &= !crate::text::GLYPH_SHAPED;
         }
     }
     Ok((shaped, kern))
@@ -300,7 +316,7 @@ impl FlowBuilder<'_> {
                 g.cluster_end = g.cluster_end.max(g.end);
                 g.offset_x = sg.offset_x;
                 g.offset_y = sg.offset_y;
-                g.advance = (sg.advance_x.round() + spacing).max(0.);
+                g.advance = (measured_advance(sg.advance_x, g.size, g.flags) + spacing).max(0.);
                 result.push(it);
             }
         }

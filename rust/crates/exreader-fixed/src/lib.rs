@@ -12,6 +12,7 @@ pub mod pptx;
 mod text;
 
 pub use cbz::CbzDocument;
+pub use paint::PresentationSink;
 pub use ppt::PptDocument;
 pub use pptx::PptxDocument;
 
