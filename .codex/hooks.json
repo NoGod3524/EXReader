@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -I -B -c \"import pathlib,runpy; p=pathlib.Path.cwd(); root=next(d for d in (p,*p.parents) if (d/'.git').exists()); runpy.run_path(str(root/'tools/exr_guard.py'),run_name='__main__')\" hook codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
