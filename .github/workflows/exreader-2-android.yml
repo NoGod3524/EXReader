@@ -5,6 +5,7 @@ on:
     branches: [codex/desktop-2.0]
     paths:
       - 'apps/reader/clients2/**'
+      - 'apps/reader/large-docs2/**'
       - 'apps/reader/portable-sync2/**'
       - 'apps/reader/store/**'
       - 'apps/reader/commands/**'
@@ -106,6 +107,10 @@ jobs:
           cp tests/fixtures/sample.txt "$ws/fixtures/EXReader-Text.txt"
           cp tests/fixtures/ppt-real/wide-16x9/wide-16x9.ppt "$ws/fixtures/EXReader-Slides.ppt"
           cp tests/fixtures/pptx-real/twenty/twenty.pptx "$ws/fixtures/EXReader-Deck.pptx"
+          c++ -std=c++20 -O2 apps/reader/large-docs2/tests/fixtures.cpp -o "$ws/large-fixtures"
+          "$ws/large-fixtures" "$ws/fixtures"
+          mv "$ws/fixtures/panels.pdf" "$ws/fixtures/EXReader-Atlas.pdf"
+          mv "$ws/fixtures/panels.cbz" "$ws/fixtures/EXReader-Panels.cbz"
           sha256sum "$ws"/fixtures/EXReader-* | tee "$ws/fixtures/SHA256SUMS.txt"
           python3 tools/reader_catalog_assets.py \
             --output examples/android/app/src/main/assets/reader-catalog-v1.json

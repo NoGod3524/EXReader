@@ -305,3 +305,14 @@ FOUNDATION_EXPORT NSInteger const EXR2DavErrorNotFound;
 @end
 
 NS_ASSUME_NONNULL_END
+
+#if defined(EXR_APPLE2_LARGE)
+#include "../../large-docs2/large_docs2.h"
+static inline int64_t exr2AppleSourceLimit(void) { return EXR2_LARGE_MAX_BYTES; }
+static inline int exr2AppleCanCopy(const exr2_large_document *owner) {
+    return exr2_large_permits(owner, EXR_PDF_PERMIT_COPY);
+}
+static inline int exr2AppleCanAnnotate(const exr2_large_document *owner) {
+    return exr2_large_permits(owner, EXR_PDF_PERMIT_ANNOTATE);
+}
+#endif

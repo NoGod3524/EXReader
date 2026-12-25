@@ -1269,7 +1269,7 @@ struct AboutSheet: View {
                         Text(formats.map { "\($0.label.isEmpty ? formatDisplayName($0.id) : $0.label)（\($0.extensions.joined(separator: " / "))）" }
                             .joined(separator: "、"))
                             .font(.caption)
-                        Text("单文件导入上限 32 MiB；PDF/CBZ/PPT/PPTX 固定版式（PPT/PPTX 通过 SDK 3.42 固定版式渲染，支持翻页、缩放、书签、精确页码恢复与原件导出，不支持文字搜索、目录或选字），EPUB/TXT/HTML/FB2/DOCX/RTF/MOBI 支持流式重排；支持 .htm/.xhtml、.fbz、.prc/.azw/.azw3/.kf8 别名。不接受原始 ZIP 或受保护/DRM 文档，不绕过任何保护。")
+                        Text("PDF/CBZ 单文件上限 128 MiB，其他格式 32 MiB；PDF/CBZ/PPT/PPTX 固定版式（PPT/PPTX 通过 SDK 3.42 固定版式渲染，支持翻页、缩放、书签、精确页码恢复与原件导出，不支持文字搜索、目录或选字），EPUB/TXT/HTML/FB2/DOCX/RTF/MOBI 支持流式重排；支持 .htm/.xhtml、.fbz、.prc/.azw/.azw3/.kf8 别名。不接受原始 ZIP 或受保护/DRM 文档，不绕过任何保护。")
                             .font(.caption).foregroundColor(.secondary)
                     }
                     SheetSection("字体与许可") {

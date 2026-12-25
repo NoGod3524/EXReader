@@ -3,7 +3,9 @@
 # EXReader 2.0 Android contract + production UI walkthrough.
 # Kept in a versioned file because reactivecircus/android-emulator-runner@v2
 # executes each line of its inline `script` separately through `sh -c`.
-set -euo pipefail
+set -Eeuo pipefail
+stage=setup
+trap 'rc=$?; echo "ERROR: Android validation stage=$stage line=$LINENO status=$rc" >&2; exit "$rc"' ERR
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -58,8 +60,16 @@ wait_boot() {
 }
 
 try_storage() {
-  adb shell mkdir -p "${REMOTE_DOWNLOAD}" >/dev/null 2>&1 \
-    && adb shell test -d "${REMOTE_DOWNLOAD}" >/dev/null 2>&1
+  # FUSE can expose a directory while MediaProvider still denies creation.
+  # Only remove a file atomically created by this probe.
+  adb shell '
+    mkdir -p /sdcard/Download || exit 1
+    probe=$(mktemp /sdcard/Download/EXReader-check-XXXXXXXX) || exit 1
+    ok=1
+    if printf ready > "$probe" && [ "$(cat "$probe")" = ready ]; then ok=0; fi
+    rm -f -- "$probe" || exit 1
+    exit "$ok"
+  ' >> "${EVIDENCE}/storage-probe.txt" 2>&1
 }
 
 ensure_storage() {
@@ -78,18 +88,8 @@ ensure_storage() {
       adb shell mount | grep -E 'fuse|emulated|sdcard' || true
       adb logcat -d -b all | grep -iE 'MediaProvider|FUSE|vold|sdcard' | tail -n 120 || true
     } > "${EVIDENCE}/storage-before.txt" 2>&1 || true
-    adb root >/dev/null 2>&1 || true
-    adb wait-for-device || true
-    sleep 3
-    adb shell "sm mount 'emulated;0'" >/dev/null 2>&1 || true
-    sleep 5
-    for _ in $(seq 1 12); do
-      if try_storage; then
-        storage_ready=1
-        break
-      fi
-      sleep 5
-    done
+    echo "Shared storage not writable yet. Retrying after emulator reboot." >&2
+    tail -n 2 "${EVIDENCE}/storage-probe.txt" >&2
   fi
   if [ "${storage_ready}" -ne 1 ]; then
     adb reboot || true
@@ -110,7 +110,8 @@ ensure_storage() {
       adb shell ls -ld /sdcard /storage/emulated/0 /data/media/0 || true
       adb shell mount | grep -E 'fuse|emulated|sdcard' || true
     } > "${EVIDENCE}/storage-after.txt" 2>&1 || true
-    fail "shared storage ${REMOTE_DOWNLOAD} is not ready"
+    tail -n 3 "${EVIDENCE}/storage-probe.txt" >&2
+    fail "shared storage ${REMOTE_DOWNLOAD} failed write/read/remove probe"
   fi
 }
 
@@ -170,12 +171,16 @@ for asset in assets/reader-catalog-v1.json assets/Reader.otf assets/OFL.txt; do
   fi
 done
 
+stage=boot
+echo "Waiting for the emulator and shared storage"
 if ! wait_boot; then
   fail "emulator did not finish booting"
 fi
 ensure_storage
 
-# Push and verify all fixtures before contract tests so native PPT/PPTX checks reuse them.
+# Keep the picker fixtures in shared storage.
+stage=picker-fixtures
+echo "Copying and verifying SAF fixtures"
 FIXTURE_NAMES=(
   EXReader-Guide.pdf
   EXReader-Story.epub
@@ -183,19 +188,25 @@ FIXTURE_NAMES=(
   EXReader-Text.txt
   EXReader-Slides.ppt
   EXReader-Deck.pptx
+  EXReader-Atlas.pdf
+  EXReader-Panels.cbz
 )
 for name in "${FIXTURE_NAMES[@]}"; do
   require_file "${FIXTURES}/${name}"
 done
-adb push \
-  "${FIXTURES}/EXReader-Guide.pdf" \
-  "${FIXTURES}/EXReader-Story.epub" \
-  "${FIXTURES}/EXReader-Comic.cbz" \
-  "${FIXTURES}/EXReader-Text.txt" \
-  "${FIXTURES}/EXReader-Slides.ppt" \
-  "${FIXTURES}/EXReader-Deck.pptx" \
-  "${REMOTE_DOWNLOAD}/" > "${EVIDENCE}/adb-push-fixtures.txt" 2>&1
+: > "${EVIDENCE}/adb-push-fixtures.txt"
 for name in "${FIXTURE_NAMES[@]}"; do
+  echo "Staging ${name}"
+  for attempt in 1 2 3; do
+    if adb push "${FIXTURES}/${name}" "${REMOTE_DOWNLOAD}/${name}" \
+        >> "${EVIDENCE}/adb-push-fixtures.txt" 2>&1; then
+      break
+    fi
+    tail -n 2 "${EVIDENCE}/adb-push-fixtures.txt" >&2
+    if [ "${attempt}" = 3 ]; then fail "adb push failed: ${name}"; fi
+    sleep 3
+    ensure_storage
+  done
   adb shell test -f "${REMOTE_DOWNLOAD}/${name}" >/dev/null 2>&1 \
     || fail "fixture missing on device: ${name}"
   host_sha="$(sha256sum "${FIXTURES}/${name}" | awk '{print $1}')"
@@ -208,6 +219,8 @@ done
 adb shell ls -l "${REMOTE_DOWNLOAD}" > "${EVIDENCE}/device-downloads.txt" 2>&1 || true
 
 # 1. Contract suite in the production package.
+stage=install-contract
+echo "Installing production and contract APKs"
 install_apk "${APP_APK}" "production x86_64 debug APK"
 install_apk "${APP_TEST_APK}" "client core contract test APK"
 assert_package "${APP_PACKAGE}"
@@ -217,13 +230,18 @@ assert_instrumentation "${APP_TEST_PACKAGE}/${APP_PACKAGE}.ExReader2ContractTest
 adb shell pm clear "${APP_PACKAGE}" >/dev/null || true
 # Downloads belong to the shell. Give instrumentation its own verified files
 # without storage permissions. The UI walkthrough still selects Downloads via SAF.
-adb shell run-as "${APP_PACKAGE}" mkdir -p files
+stage=private-fixtures
+echo "Preparing app-private contract fixtures"
+adb shell run-as "${APP_PACKAGE}" mkdir -p files || fail "cannot prepare app files"
 for name in EXReader-Slides.ppt EXReader-Deck.pptx; do
-  adb shell -T "run-as ${APP_PACKAGE} sh -c 'cat > files/${name}'" < "${FIXTURES}/${name}"
+  adb shell -T "run-as ${APP_PACKAGE} sh -c 'cat > files/${name}'" < "${FIXTURES}/${name}" \
+    || fail "cannot stage private fixture: ${name}"
   host_sha="$(sha256sum "${FIXTURES}/${name}" | awk '{print $1}')"
   private_sha="$(adb shell run-as "${APP_PACKAGE}" sha256sum "files/${name}" | awk '{print $1}')"
   [ "${host_sha}" = "${private_sha}" ] || fail "private fixture checksum mismatch: ${name}"
 done
+stage=contract
+echo "Starting contract instrumentation"
 contract_exit=0
 timeout 900 adb shell am instrument -w -r \
   -e class "${APP_PACKAGE}.ExReader2ContractTest" \
@@ -247,6 +265,8 @@ assert_instrumentation "${UI_TEST_PACKAGE}/androidx.test.runner.AndroidJUnitRunn
 adb shell pm clear "${APP_PACKAGE}" >/dev/null || true
 adb shell rm -rf "${REMOTE_UI_EVIDENCE}" >/dev/null 2>&1 || true
 
+stage=walkthrough
+echo "Starting UI instrumentation"
 ui_exit=0
 timeout 1800 adb shell am instrument -w -r \
   -e class "${UI_PACKAGE}.ExReader2WalkthroughTest" \
@@ -271,6 +291,10 @@ if adb shell test -d "${REMOTE_UI_EVIDENCE}" >/dev/null 2>&1; then
   while IFS= read -r entry; do
     case "${entry}" in
       ''|validation.json|shots) continue ;;
+      large-pdf-memory.txt|large-cbz-memory.txt)
+        adb pull "${REMOTE_UI_EVIDENCE}/${entry}" "${EVIDENCE}/${entry}" \
+          >> "${EVIDENCE}/adb-pull-ui.txt" 2>&1 || true
+        continue ;;
       *[!A-Za-z0-9._-]*) continue ;;
     esac
     adb pull "${REMOTE_UI_EVIDENCE}/${entry}" "${EVIDENCE}/ui-failure/${entry}" \
@@ -339,7 +363,24 @@ elif ! jq -e '
   record_failure "contract report failed"
 fi
 
-UI_REQUIRED='["cold_start_and_empty_shelf","import_pdf_epub_cbz_txt","shelf_search_filter_and_sort","pdf_reader_page_turn_and_original_export","epub_search_toc_typography_and_bookmark","txt_selection_highlight_note_export","comic_spread_and_crop","stats_and_sync_dialogs","supported_formats_privacy_about","force_stop_and_resume_saved_page","ppt_and_pptx_import_render_nav_export_and_resume"]'
+UI_REQUIRED='["cold_start_and_empty_shelf","import_pdf_epub_cbz_txt","shelf_search_filter_and_sort","pdf_reader_page_turn_and_original_export","epub_search_toc_typography_and_bookmark","txt_selection_highlight_note_export","comic_spread_and_crop","stats_and_sync_dialogs","supported_formats_privacy_about","force_stop_and_resume_saved_page","ppt_and_pptx_import_render_nav_export_and_resume","large_pdf","large_cbz"]'
+for name in EXReader-Atlas.pdf EXReader-Panels.cbz; do
+  size="$(stat -c %s "${FIXTURES}/${name}")"
+  (( size > 33554432 && size <= 134217728 )) || record_failure "large fixture size: ${name}"
+  sha="$(sha256sum "${FIXTURES}/${name}" | awk '{print $1}')"
+  exported="${ORIGINAL_DIR}/${sha}.${name##*.}"
+  actual="$(adb shell run-as "${APP_PACKAGE}" sha256sum "${exported}" | awk '{print $1}' || true)"
+  [ "${sha}" = "${actual}" ] || record_failure "large export SHA-256: ${name}"
+  adb shell run-as "${APP_PACKAGE}" sh -c "'test -s files/v2-covers/${sha}.png'" \
+    || record_failure "missing large cover: ${name}"
+  for stage in first last resume; do
+    compgen -G "${EVIDENCE}/ui-shots/*-large-${name##*.}-${stage}.png" >/dev/null \
+      || record_failure "missing large screenshot: ${name} ${stage}"
+  done
+  grep -Eq 'TOTAL PSS:|^VmHWM:' "${EVIDENCE}/large-${name##*.}-memory.txt" \
+    || record_failure "missing large memory evidence: ${name}"
+  printf '%s %s %s\n' "${name}" "${size}" "${actual}" >> "${EVIDENCE}/large-originals.txt"
+done
 if [ ! -s "${UI_REPORT}" ]; then
   record_failure "ui report missing"
 else
@@ -347,9 +388,9 @@ else
     ([.cases[]? | select(.status == "pass") | .name] | unique) as $passed_names
     | (.passed == true)
       and (.summary.failed == 0)
-      and (.summary.total >= 11)
+      and (.summary.total >= 13)
       and (.summary.passed == .summary.total)
-      and (([.cases[]? | .status] | length) >= 11)
+      and (([.cases[]? | .status] | length) >= 13)
       and (.package == "org.exreader.host")
       and (.api == 34)
       and (.device_is_emulator == true)

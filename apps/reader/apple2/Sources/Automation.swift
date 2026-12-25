@@ -1792,6 +1792,32 @@ final class AutomationRunner {
     // MARK: - Phase 2
 
     private func runPhase2() {
+        guard let model, let runtime = model.runtime else { fail("缺少大文件运行环境"); return }
+        model.engineQueue.async {
+            var results: [AutomationCheck] = []
+            for format in ["pdf", "cbz"] {
+                do {
+                    let detail = try autoreleasepool {
+                        try LargeValidation.run(format: format, model: model, runtime: runtime)
+                    }
+                    results.append(AutomationCheck(name: "large." + format, passed: true, detail: detail))
+                } catch {
+                    results.append(AutomationCheck(name: "large." + format, passed: false, detail: describeError(error)))
+                }
+            }
+            let evidence = results
+            DispatchQueue.main.async {
+                self.checks.append(contentsOf: evidence)
+                if let failed = evidence.first(where: { !$0.passed }) {
+                    self.fail(failed.name + " " + failed.detail)
+                    return
+                }
+                self.verifyRestart()
+            }
+        }
+    }
+
+    private func verifyRestart() {
         guard let model else { return }
         let phase1URL = outputDir?.appendingPathComponent("phase1.json")
         guard let data = phase1URL.flatMap({ try? Data(contentsOf: $0) }),
@@ -2088,21 +2114,28 @@ final class AutomationRunner {
               "count=\(formats.count) ppt=\(pptSpec?.sdkCode ?? -1) pptx=\(pptxSpec?.sdkCode ?? -1)")
         let rawZip = Data([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0x66, 0x6f, 0x6f])
         let rawOle = Data([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0])
-        let detectOK = EXR2CoreBridge.detectFormat(fileName: "page.htm", mime: "", head: nil) == "html" &&
-            EXR2CoreBridge.detectFormat(fileName: "page.xhtml", mime: "", head: nil) == "html" &&
-            EXR2CoreBridge.detectFormat(fileName: "novel.fbz", mime: "", head: nil) == "fb2" &&
-            EXR2CoreBridge.detectFormat(fileName: "book.azw3", mime: "", head: nil) == "mobi" &&
-            EXR2CoreBridge.detectFormat(fileName: "deck.ppt", mime: "", head: nil) == "ppt" &&
-            EXR2CoreBridge.detectFormat(fileName: "Deck.PPTX", mime: "", head: nil) == "pptx" &&
-            EXR2CoreBridge.detectFormat(fileName: "deck.bin", mime: "application/vnd.ms-powerpoint", head: nil) == "ppt" &&
-            EXR2CoreBridge.detectFormat(fileName: "deck.bin",
-                                        mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                                        head: nil) == "pptx" &&
-            EXR2CoreBridge.detectFormat(fileName: "archive.bin", mime: "application/octet-stream",
-                                        head: rawZip) == "unknown" &&
-            EXR2CoreBridge.detectFormat(fileName: "raw.bin", mime: "application/octet-stream",
-                                        head: rawOle) == "unknown"
-        check("core.detect", detectOK, "aliases + ppt/pptx + raw zip/ole rejection")
+        let cases: [(String, String, Data?, String)] = [
+            ("page.htm", "", nil, "html"), ("page.xhtml", "", nil, "html"),
+            ("novel.fbz", "", nil, "fb2"), ("book.azw3", "", nil, "mobi"),
+            ("book.azw", "", nil, "mobi"), ("book.prc", "", nil, "mobi"),
+            ("book.kf8", "", nil, "mobi"), ("deck.ppt", "", nil, "ppt"),
+            ("Deck.PPTX", "", nil, "pptx"),
+            ("deck.bin", "application/vnd.ms-powerpoint", nil, "ppt"),
+            ("deck.bin", "application/vnd.openxmlformats-officedocument.presentationml.presentation", nil, "pptx"),
+            ("archive.bin", "application/octet-stream", rawZip, "unknown"),
+            ("raw.bin", "application/octet-stream", rawOle, "unknown")
+        ]
+        var detectionResults: [String] = []
+        var detectOK = true
+        for (name, mime, head, expected) in cases {
+            let actual = EXR2CoreBridge.detectFormat(fileName: name, mime: mime, head: head)
+            let label = mime.isEmpty || head != nil ? name : mime
+            let detail = "\(label) expected=\(expected) actual=\(actual)"
+            check("core.detect." + label, actual == expected, detail)
+            detectionResults.append(detail)
+            if actual != expected { detectOK = false }
+        }
+        check("core.detect", detectOK, detectionResults.joined(separator: ", "))
         let pptType = UTType(filenameExtension: "ppt")
         let pptxType = UTType(filenameExtension: "pptx")
         let deckTypesOK = pptType != nil && pptxType != nil &&

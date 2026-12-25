@@ -95,7 +95,7 @@ struct ContentView: View {
             model.handleImportSelection(result)
         }
         .fileExporter(isPresented: $model.exporting,
-                      document: ExportDocument(data: model.exportData),
+                      document: ExportDocument(data: model.exportData, file: model.exportFile),
                       contentType: model.exportUTType,
                       defaultFilename: model.exportFilename) { result in
             model.handleExportResult(result)

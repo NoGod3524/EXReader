@@ -896,6 +896,9 @@ JNIEXPORT void JNICALL Java_org_exreader_host_NativeLibrary_nativeDeleteBook(
 }
 
 #include "ppt_renderer_jni.inc"
+#ifdef EXR2_LARGE_DOCS
+#include "large_docs_jni.inc"
+#endif
 #ifdef READER_HOST_SEARCH
 #include "search_jni.inc"
 #endif

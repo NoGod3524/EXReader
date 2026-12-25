@@ -270,6 +270,11 @@ for arch in "${ARCH_LIST[@]}"; do
     -I "$ROOT/apps/reader/apple2/bridge" \
     -c "$BRIDGE_SOURCE" -o "$BRIDGE_OBJECT"
 
+  LARGE_OBJECT="$OUTPUT/large-docs-$arch.o"
+  xcrun --sdk "$SDK_NAME" clang++ -target "$TRIPLE" -std=c++20 -O2 -fPIC \
+    -isysroot "$SDKROOT" -I "$PREFIX/include" \
+    -c "$ROOT/apps/reader/large-docs2/large_docs2.cpp" -o "$LARGE_OBJECT"
+
   SLICE="$OUTPUT/slices/EXReader2-$arch"
   echo "==> compiling Swift app ($arch)"
   mkdir -p "$OUTPUT/swift-module-cache-$arch"
@@ -281,7 +286,7 @@ for arch in "${ARCH_LIST[@]}"; do
     -I "$PREFIX/include"
     -I "$PREFIX/include/exreader-product"
     -I "$ROOT/examples/apple/product"
-    -D EXR_APPLE_PAGE_THEME
+    -D EXR_APPLE_PAGE_THEME -D EXR_APPLE2_LARGE -Xcc -DEXR_APPLE2_LARGE
     -import-objc-header "$BRIDGE_HEADER"
   )
   SWIFT_FRAMEWORKS=(
@@ -295,7 +300,7 @@ for arch in "${ARCH_LIST[@]}"; do
     SWIFT_FRAMEWORKS+=(-framework UIKit)
   fi
   "${SWIFT_CMD[@]}" \
-    "${OWN_SWIFT[@]}" "${SHARED_SWIFT[@]}" "$BRIDGE_OBJECT" \
+    "${OWN_SWIFT[@]}" "${SHARED_SWIFT[@]}" "$BRIDGE_OBJECT" "$LARGE_OBJECT" \
     "$SYNC_ADAPTER_LIB" "$SYNC_LIB" "$CORE_LIB" \
     -L "$PREFIX/lib" -lexreader \
     "${ARCHIVES[@]}" -lc++ -lxml2 \

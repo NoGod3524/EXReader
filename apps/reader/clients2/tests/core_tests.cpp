@@ -65,6 +65,10 @@ void testFormats() {
   expect(formatFromExtension("unknown.rtf2") == Format::Unknown, "unknown extension");
   expect(formatFromExtension("noext") == Format::Unknown, "missing extension");
   expect(formatFromSdkCode(8) == Format::Pdf, "sdk pdf code");
+  for (const auto &spec : supportedFormats()) {
+    const bool large = spec.format == Format::Pdf || spec.format == Format::Cbz;
+    expect(spec.maxBytes == (large ? 128ull : 32ull) * 1024 * 1024, "per-format byte limit");
+  }
   expect(formatFromSdkCode(10) == Format::Ppt, "sdk ppt code");
   expect(formatFromSdkCode(11) == Format::Pptx, "sdk pptx code");
   expect(formatId(Format::Mobi) == "mobi", "format id");

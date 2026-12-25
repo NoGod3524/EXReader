@@ -172,25 +172,28 @@ func importVerifiedBook(copy: HostImportCopy, title: String, runtime: AppRuntime
     guard !cleanTitle.utf8.contains(0), cleanTitle.unicodeScalars.count <= 4096 else {
         throw HostError.invalidInput("书名包含空字符或超过长度上限")
     }
-    guard copy.fingerprint.bytes > 0, copy.fingerprint.bytes <= 32 * 1024 * 1024 else {
-        throw HostError.invalidInput("文件为空或超过 32 MiB 导入上限")
+    guard copy.fingerprint.bytes > 0, copy.fingerprint.bytes <= sourceLimit(copy.fingerprint.format) else {
+        throw HostError.invalidInput("文件为空或超过该格式导入上限")
     }
     var published = false
     var created = false
     var importedID: Int64?
     do {
-        let result = try runtime.library.importUnique(file: copy.url, title: cleanTitle, cancel: cancel,
-                                                      allowPresentations: true)
+        let result = try runtime.library.importStaged(copy, title: cleanTitle, cancel: cancel)
         importedID = result.id
         created = result.created
         guard let stored = try runtime.library.books().first(where: { $0.id == result.id }) else {
             throw HostError.invalidResult("SDK 导入后未找到原件记录")
         }
-        let actual = try runtime.library.sourceFingerprint(book: stored, cancel: cancel)
+        // A completed large PDF commit must be reconciled even if cancellation
+        // arrived while the SDK was freezing its on-disk snapshot.
+        let reconcile = copy.fingerprint.bytes > smallSourceLimit && copy.fingerprint.format == "pdf"
+            ? HostCancelBox() : cancel
+        let actual = try runtime.library.sourceFingerprint(book: stored, cancel: reconcile)
         guard actual == copy.fingerprint else {
             throw HostError.invalidResult("SDK 存储原件与私有导入副本不一致")
         }
-        try cancel.commit {}
+        try reconcile.commit {}
         let deck = isDeckFormat(actual.format)
         let canonicalID: Int64
         if deck {
@@ -235,10 +238,10 @@ func importBookFile(url: URL, root: URL, runtime: AppRuntime, core: EXR2CoreBrid
         throw HostError.invalidInput("请选择普通的本地书籍文件")
     }
     let size = Int64(fileSize)
-    let limit = Int64(32 * 1024 * 1024)
+    let limit = sourceLimit(url.pathExtension)
     guard size > 0 else { throw HostError.invalidInput("文件为空") }
     guard size <= limit else {
-        throw HostError.invalidInput("\(formatDisplayName(url.pathExtension)) 文件超过 32 MiB 导入上限")
+        throw HostError.invalidInput("\(formatDisplayName(url.pathExtension)) 文件超过 \(limit / 1048576) MiB 导入上限")
     }
     let copy = try HostImportCopy(file: url, root: root.appendingPathComponent("import-staging", isDirectory: true),
                                   cancel: cancel, allowPresentations: true)

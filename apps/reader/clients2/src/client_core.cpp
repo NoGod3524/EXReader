@@ -508,10 +508,10 @@ std::string lowerAscii(std::string value) {
 
 const std::vector<FormatSpec> &supportedFormats() {
   static const std::vector<FormatSpec> specs = {
-      {Format::Pdf, "pdf", "PDF 文档", 8, true, true, false, kMaxImportBytes, {"pdf"}},
+      {Format::Pdf, "pdf", "PDF 文档", 8, true, true, false, kMaxLargeDocumentBytes, {"pdf"}},
       {Format::Epub, "epub", "EPUB 电子书", 4, false, true, true, kMaxImportBytes,
        {"epub"}},
-      {Format::Cbz, "cbz", "CBZ 漫画", 9, true, false, false, kMaxImportBytes, {"cbz"}},
+      {Format::Cbz, "cbz", "CBZ 漫画", 9, true, false, false, kMaxLargeDocumentBytes, {"cbz"}},
       {Format::Txt, "txt", "TXT 纯文本", 1, false, true, true, kMaxImportBytes, {"txt"}},
       {Format::Html, "html", "HTML 网页书", 2, false, true, false, kMaxImportBytes,
        {"html", "htm", "xhtml"}},

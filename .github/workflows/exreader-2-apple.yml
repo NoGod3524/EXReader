@@ -6,6 +6,8 @@ on:
     paths:
       - 'apps/reader/apple2/**'
       - 'apps/reader/clients2/**'
+      - 'apps/reader/large-docs2/**'
+      - 'apps/reader/original-export/src/sha256.inc'
       - 'apps/reader/portable-sync2/**'
       - 'apps/reader/store/**'
       - 'apps/reader/revisions/**'

@@ -124,6 +124,7 @@ fi
 xcrun simctl terminate "$UDID" org.exreader.reader2 >/dev/null 2>&1 || true
 cp -R "$OUTDIR/." "$DEST/phase1/"
 
+bash "$(dirname "$0")/large_fixtures.sh" "$CONTAINER/Library/Application Support/EXReader2/large-inbox"
 echo "Running $KIND phase 2..."
 xcrun simctl launch "$UDID" org.exreader.reader2 --exreader2-automation phase2 > "$DEST/logs/launch-phase2.txt"
 if ! wait_for_file "$OUTDIR/report.json" 360; then
@@ -153,6 +154,9 @@ if [ -n "$EXPECTED_SHA" ] && ! grep -Eq "\"sourceSha\"[[:space:]]*:[[:space:]]*\
   exit 1
 fi
 xcrun simctl terminate "$UDID" org.exreader.reader2 >/dev/null 2>&1 || true
+for check in large.pdf large.cbz peakRSSBytes; do
+  grep -Fq "$check" "$OUTDIR/report.json" || { echo "Missing large file evidence $check" >&2; exit 1; }
+done
 cp -R "$OUTDIR/." "$DEST/phase2/"
 
 for shot in $REQUIRED_SHOTS; do

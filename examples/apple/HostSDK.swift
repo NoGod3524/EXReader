@@ -618,6 +618,10 @@ struct HostFixedGeometry {
 final class HostFixed {
     let handle: OpaquePointer
     private let font: HostFont
+#if EXR_APPLE2_LARGE
+    private(set) var largeOwner: OpaquePointer?
+    private var largeOpenCancel: HostCancelBox?
+#endif
     private(set) var pageIDs: [String] = []
     private(set) var geometries: [HostFixedGeometry] = []
 
@@ -631,6 +635,22 @@ final class HostFixed {
         options.control = hostControl(active)
         var result: OpaquePointer?
         var error = exr_error()
+#if EXR_APPLE2_LARGE
+        if let format = try library.largeFixedFormat(bookID: bookID) {
+            defer { withExtendedLifetime((library, active)) {} }
+            var owner: OpaquePointer?
+            try hostCheck(exr2_large_open(library.handle, bookID, format, &options, &owner, &error), error)
+            guard let owner, let borrowed = exr2_large_handle(owner) else {
+                exr2_large_close(owner)
+                throw HostError.invalidResult("大文件无法打开")
+            }
+            if active.isCancelled { exr2_large_close(owner); throw HostError.cancelled }
+            handle = borrowed
+            largeOwner = owner
+            largeOpenCancel = active
+            return
+        }
+#endif
         try hostCheck(exr_library_fixed(library.handle, bookID, &options, &result, &error), error)
         guard let result else { throw HostError.invalidResult("固定版面无法打开") }
         if active.isCancelled { exr_fixed_free(result); throw HostError.cancelled }
@@ -646,11 +666,30 @@ final class HostFixed {
         }
     }
 
-    deinit { exr_fixed_free(handle) }
+    deinit {
+#if EXR_APPLE2_LARGE
+        if let largeOwner {
+            withExtendedLifetime(largeOpenCancel) { exr2_large_close(largeOwner) }
+            return
+        }
+#endif
+        exr_fixed_free(handle)
+    }
 
-    var pageCount: Int { pageIDs.count }
+    var pageCount: Int {
+#if EXR_APPLE2_LARGE
+        if largeOwner != nil { return exr_fixed_page_count(handle) }
+#endif
+        return pageIDs.count
+    }
 
     func pageID(_ page: Int) throws -> String {
+#if EXR_APPLE2_LARGE
+        if largeOwner != nil {
+            let active = HostCancelBox()
+            return try sparsePage(page, cancel: active).id
+        }
+#endif
         guard page >= 0, page < pageIDs.count else { throw HostError.invalidInput("页码越界") }
         return pageIDs[page]
     }
@@ -660,13 +699,17 @@ final class HostFixed {
     }
 
     func render(page: Int, maximumDimension: Int, cancel: HostCancelBox? = nil) throws -> HostBitmap {
-        guard page >= 0, page < geometries.count else { throw HostError.invalidInput("页码越界") }
+        guard page >= 0, page < pageCount else { throw HostError.invalidInput("页码越界") }
         guard maximumDimension > 0, maximumDimension <= 4096 else {
             throw HostError.invalidInput("固定页面尺寸须在 1...4096 像素内")
         }
         let active = cancel ?? HostCancelBox()
         try active.check()
+#if EXR_APPLE2_LARGE
+        let geometry = try largeOwner == nil ? geometries[page] : sparsePage(page, cancel: active).geometry
+#else
         let geometry = geometries[page]
+#endif
         let longest = max(geometry.width, geometry.height)
         let scale = longest > 0 ? min(1.0, Double(maximumDimension) / longest) : 1.0
         var bitmap = exr_bitmap()
@@ -676,7 +719,16 @@ final class HostFixed {
         options.channels = 4
         options.background = 0xffffffff
         options.control = hostControl(active)
+#if EXR_APPLE2_LARGE
+        if let largeOwner {
+            defer { withExtendedLifetime(active) {} }
+            try hostCheck(exr2_large_render(largeOwner, page, scale, &options.control, &bitmap, &error), error)
+        } else {
+            try hostCheck(exr_fixed_render(handle, page, scale, &options, &bitmap, &error), error)
+        }
+#else
         try hostCheck(exr_fixed_render(handle, page, scale, &options, &bitmap, &error), error)
+#endif
         try active.check()
         guard let pixels = bitmap.pixels, bitmap.width > 0, bitmap.height > 0 else {
             throw HostError.invalidResult("固定页面渲染失败")
@@ -698,7 +750,16 @@ final class HostFixedPageText {
         var text: OpaquePointer?
         var error = exr_error()
         var control = hostControl(active)
+#if EXR_APPLE2_LARGE
+        if let owner = fixed.largeOwner {
+            defer { withExtendedLifetime((fixed, active)) {} }
+            try hostCheck(exr2_large_text(owner, page, &control, &text, &error), error)
+        } else {
+            try hostCheck(exr_fixed_load_text(fixed.handle, page, &control, &text, &error), error)
+        }
+#else
         try hostCheck(exr_fixed_load_text(fixed.handle, page, &control, &text, &error), error)
+#endif
         guard let text else { throw HostError.invalidResult("页面文字无法读取") }
         if active.isCancelled { exr_fixed_text_free(text); throw HostError.cancelled }
         handle = text
@@ -794,7 +855,11 @@ final class HostImportCopy {
         guard let format = resolvedFormat else {
             throw HostError.invalidInput("不支持的格式：\(file.pathExtension)")
         }
+#if EXR_APPLE2_LARGE
+        let maximum = format == EXR_EPUB || format == EXR_PDF || format == EXR_CBZ ? 128 * 1024 * 1024 : 32 * 1024 * 1024
+#else
         let maximum = format == EXR_EPUB ? 128 * 1024 * 1024 : 32 * 1024 * 1024
+#endif
         let privateFolder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let privateURL = privateFolder.appendingPathComponent("source." + file.pathExtension.lowercased())
         folder = privateFolder
@@ -809,7 +874,7 @@ final class HostImportCopy {
             defer { try? input.close() }
             let advertised = try input.seekToEnd()
             guard advertised > 0, advertised <= UInt64(maximum) else {
-                throw HostError.invalidInput(format == EXR_EPUB ? "EPUB 文件为空或超过 128 MiB" : "文件为空或超过 32 MiB")
+                throw HostError.invalidInput(maximum > 32 * 1024 * 1024 ? "文件为空或超过 128 MiB" : "文件为空或超过 32 MiB")
             }
             try input.seek(toOffset: 0)
             guard FileManager.default.createFile(atPath: privateURL.path, contents: nil,

@@ -155,6 +155,8 @@ public final class ExReader2Activity extends Activity
     // Worker-owned SDK/book state.
     private ReflowSession reflow;
     private FixedSession fixed;
+    private boolean largeActive, largeTextAllowed, allowPageNotes = true;
+    private NativeLarge.Search largeSearch;
     private String sessionBookKey = "", sessionTitle = "", sessionFormat = "";
     private NativeLibrary.Book sessionSdkBook;
     private boolean sessionBounded;
@@ -516,7 +518,9 @@ public final class ExReader2Activity extends Activity
         });
         searchButton.setOnClickListener(v -> {
             if (current == null || pageBusy) return;
-            if (!BuildConfig.READER_SEARCH) {
+            if (largeActive && !largeTextAllowed) {
+                setReaderStatus("当前文档不提供可搜索的文字");
+            } else if (!BuildConfig.READER_SEARCH) {
                 setReaderStatus("当前构建未包含书内搜索模块");
             } else if (activeBookFormat.equals("cbz")) {
                 setReaderStatus("CBZ 漫画为图像阅读，不支持文字搜索");
@@ -1055,7 +1059,8 @@ public final class ExReader2Activity extends Activity
 
     private void showSupportedFormats() {
         StringBuilder text = new StringBuilder();
-        text.append("当前版本支持以下 11 类本地格式（单文件上限 32 MiB）：\n\n");
+        text.append("当前版本支持以下 11 类本地格式（PDF、CBZ 上限 128 MiB，其他格式上限 32 MiB）：\n\n");
+        text.append("超过 32 MiB 的 PDF、CBZ 按页读取，支持跳页和恢复进度。PDF 的搜索、选字和朗读取决于文字层和复制权限。\n\n");
         for (ExReader2Core.Spec spec : ExReader2Core.supportedFormats()) {
             text.append("· ").append(spec.label).append("（").append(spec.extensionText()).append("）");
             if (spec.fixed) text.append(" · 固定版式");
@@ -1189,7 +1194,7 @@ public final class ExReader2Activity extends Activity
                 if (spec == null) throw new IOException("不支持的书籍格式");
                 if (ready.size() <= 0) throw new IOException("所选文件为空");
                 if (ready.size() > spec.maxBytes) {
-                    throw new IOException("单文件上限为 32 MiB，当前文件约 "
+                    throw new IOException("单文件上限为 " + (spec.maxBytes >> 20) + " MiB，当前文件约 "
                             + String.format(Locale.ROOT, "%.1f", ready.size() / (1024.0 * 1024.0))
                             + " MiB，未导入");
                 }
@@ -1198,35 +1203,25 @@ public final class ExReader2Activity extends Activity
                 if (dot != 64) throw new IOException("导入暂存标识无效");
                 String sha = id.substring(0, 64);
                 if (!sha.matches("[0-9a-f]{64}")) throw new IOException("导入内容校验值无效");
-                File target = copyPrivateOriginal(ready.file(), id, sha, spec.maxBytes, task);
+                boolean large = ready.size() > NativeLarge.SMALL_LIMIT;
+                File target = large ? ready.file()
+                        : copyPrivateOriginal(ready.file(), id, sha, spec.maxBytes, task);
                 task.check();
                 int formatCode = ready.format().exrCode();
                 String path = target.getAbsolutePath();
-                if (formatCode == NativeLibrary.FORMAT_PDF) {
-                    byte[] bytes = readPrivateFile(target, spec.maxBytes);
-                    EXReader.FixedDocument document = new EXReader.Pdf(bytes, fontBytes(), 0);
-                    document.close();
-                } else if (formatCode == NativeLibrary.FORMAT_CBZ) {
-                    byte[] bytes = readPrivateFile(target, spec.maxBytes);
-                    EXReader.FixedDocument document =
-                            new EXReader.FixedDocument(EXReader.FixedFormat.CBZ, bytes);
-                    document.close();
-                } else if (formatCode == NativeLibrary.FORMAT_PPT
-                        || formatCode == NativeLibrary.FORMAT_PPTX) {
-                    byte[] bytes = readPrivateFile(target, spec.maxBytes);
-                    try (NativeFixed slides = new NativeFixed(formatCode, bytes, fontBytes(), task)) {
-                        if (slides.count() <= 0) throw new IOException("演示文稿没有可渲染的幻灯片");
-                    }
-                } else if (formatCode != NativeLibrary.FORMAT_EPUB) {
-                    EXReader.Document document = new EXReader.Document(path);
-                    document.close();
+                NativeLibrary.ImportResult imported;
+                if (large) {
+                    imported = NativeLarge.importFile(store.nativeLibrary(), path, formatCode,
+                            displayName, task);
+                } else {
+                    validateSmallFile(target, path, formatCode, task);
+                    task.check();
+                    imported = store.importFile(path, formatCode, displayName);
                 }
-                task.check();
-                NativeLibrary.ImportResult imported = store.importFile(path, formatCode, displayName);
                 BookStore.VerifiedSource verified = store.verifySource(imported.id, sha, ready.size(), task);
                 task.check();
                 task.commit(() -> {
-                    if (!prefs.edit().putString("v2_path_" + imported.id, path)
+                    if (!prefs.edit().putString("v2_path_" + imported.id, large ? null : path)
                             .putLong("v2_size_" + imported.id, ready.size()).commit()) {
                         throw new IOException("无法保存书籍路径记录");
                     }
@@ -1286,6 +1281,23 @@ public final class ExReader2Activity extends Activity
         File directory = new File(getFilesDir(), "v2-books");
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("无法创建书籍目录");
         return directory;
+    }
+
+    private void validateSmallFile(File target, String path, int formatCode, HostTask task) throws Exception {
+        if (formatCode == NativeLibrary.FORMAT_PDF) {
+            byte[] bytes = readPrivateFile(target, NativeLarge.SMALL_LIMIT);
+            new EXReader.Pdf(bytes, fontBytes(), 0).close();
+        } else if (formatCode == NativeLibrary.FORMAT_CBZ) {
+            byte[] bytes = readPrivateFile(target, NativeLarge.SMALL_LIMIT);
+            new EXReader.FixedDocument(EXReader.FixedFormat.CBZ, bytes).close();
+        } else if (formatCode == NativeLibrary.FORMAT_PPT || formatCode == NativeLibrary.FORMAT_PPTX) {
+            byte[] bytes = readPrivateFile(target, NativeLarge.SMALL_LIMIT);
+            try (NativeFixed slides = new NativeFixed(formatCode, bytes, fontBytes(), task)) {
+                if (slides.count() <= 0) throw new IOException("演示文稿没有可渲染的幻灯片");
+            }
+        } else if (formatCode != NativeLibrary.FORMAT_EPUB) {
+            new EXReader.Document(path).close();
+        }
     }
 
     private File copyPrivateOriginal(File staged, String id, String expectedSha, long maxBytes,
@@ -1431,14 +1443,16 @@ public final class ExReader2Activity extends Activity
         NativeLibrary.Book sdkBook = store.find(book.sdkId);
         if (sdkBook == null) return null;
         String path = prefs.getString("v2_path_" + sdkBook.id, null);
-        if (path == null || !new File(path).isFile()) return null;
+        boolean large = book.bytes > NativeLarge.SMALL_LIMIT && sdkBook.fixed();
+        if (!large && (path == null || !new File(path).isFile())) return null;
         ReadingPreferences defaults = readingPreferences(new ExReader2Core.Settings());
         Bitmap raw = null;
         boolean bounded = sdkBook.format == NativeLibrary.FORMAT_EPUB && store.bounded(sdkBook.id);
         if (sdkBook.fixed()) {
-            FixedSession session = new FixedSession(sdkBook.id, path, fontBytes(), sdkBook.format, task);
+            FixedSession session = new FixedSession(large ? store.nativeLibrary() : null,
+                    sdkBook.id, path, fontBytes(), sdkBook.format, task);
             try {
-                PageLoad load = session.load(0, 1.0f, task);
+                PageLoad load = session.load(0, large ? 0.45f : 1.0f, task);
                 if (load == null) return null;
                 load.accept();
                 raw = load.snapshot.bitmap;
@@ -1540,13 +1554,14 @@ public final class ExReader2Activity extends Activity
                 if (target == null) throw new IOException("书籍不在本机 SDK 书库中");
                 String path = prefs.getString("v2_path_" + target.id, null);
                 boolean bounded = target.format == NativeLibrary.FORMAT_EPUB && store.bounded(target.id);
-                if (!bounded && (path == null || !new File(path).isFile())) {
+                boolean large = selected.bytes > NativeLarge.SMALL_LIMIT && target.fixed();
+                if (!bounded && !large && (path == null || !new File(path).isFile())) {
                     throw new IOException("应用私有原件缺失，请重新导入");
                 }
                 BookStore.VerifiedSource verified = store.verifySource(target.id, selected.sha256,
                         selected.bytes, task);
                 if (!verified.key.equals(selected.key)) throw new IOException("书籍原件身份不一致");
-                if (!bounded && (new File(path).length() != verified.bytes
+                if (!bounded && !large && (new File(path).length() != verified.bytes
                         || !BookStore.syncFileHash(new File(path), task).equals(verified.sha256))) {
                     throw new IOException("书籍私有原件校验失败");
                 }
@@ -1558,10 +1573,11 @@ public final class ExReader2Activity extends Activity
                 ExReader2Core.Spec formatSpec = ExReader2Core.specForSdkCode(target.format);
                 String format = formatSpec == null ? selected.format : formatSpec.id;
                 if (target.fixed()) {
-                    candidateFixed = new FixedSession(target.id, path, fontBytes(), target.format, task);
+                    candidateFixed = new FixedSession(large ? store.nativeLibrary() : null,
+                            target.id, path, fontBytes(), target.format, task);
                     int requested = Math.max(0, (int) Math.min(Integer.MAX_VALUE, target.position));
                     long localFixedTs = prefs.getLong("v2_fixed_ts_" + target.id, 0L);
-                    if (selected.totalPages > 0 && selected.readingUpdatedAt > localFixedTs) {
+                    if (selected.totalPages > 0 && (large || selected.readingUpdatedAt > localFixedTs)) {
                         requested = Math.max(0, selected.page);
                     }
                     if (requested >= candidateFixed.pageCount()) requested = candidateFixed.pageCount() - 1;
@@ -1667,6 +1683,9 @@ public final class ExReader2Activity extends Activity
                     currentSdkBook = sdkBookFinal;
                     currentCoreBook = refreshed.books.get(bookKeyFinal);
                     currentBounded = bounded;
+                    largeActive = large;
+                    largeTextAllowed = nextFixed != null && nextFixed.largeText();
+                    allowPageNotes = nextFixed == null || nextFixed.canAnnotate();
                     currentSpread = spreadFinal;
                     currentPreferences = nextPrefs;
                     readerView.setTurnPreferences(nextPrefs.direction, nextPrefs.input);
@@ -1743,14 +1762,19 @@ public final class ExReader2Activity extends Activity
         } else {
             pageLabel.setText("第 " + (current.index + 1) + " 页");
         }
-        searchButton.setVisibility(comic ? View.GONE : View.VISIBLE);
-        actionSelect.setVisibility(comic ? View.GONE : View.VISIBLE);
+        searchButton.setVisibility(comic || (largeActive && !largeTextAllowed) ? View.GONE : View.VISIBLE);
+        actionSelect.setVisibility(comic || (largeActive && current.regionCount() == 0)
+                ? View.GONE : View.VISIBLE);
+        highlightSelection.setEnabled(allowPageNotes);
+        noteSelection.setEnabled(allowPageNotes);
         actionComic.setVisibility(comic ? View.VISIBLE : View.GONE);
         actionZoomOut.setText(fixed ? "缩小" : "A-");
         actionZoomIn.setText(fixed ? "放大" : "A+");
         actionZoomOut.setContentDescription(fixed ? "缩小页面" : "减小字号");
         actionZoomIn.setContentDescription(fixed ? "放大页面" : "增大字号");
         actionSelect.setText(readerView.isSelectMode() ? "完成" : "选字");
+        actionSpeak.setVisibility(largeActive && (!largeTextAllowed || current.text.length == 0)
+                ? View.GONE : View.VISIBLE);
         actionSpeak.setText(ttsSpeaking ? "停止朗读" : "朗读");
         actionFullscreen.setText(immersive ? "退出全屏" : "全屏");
         actionBookmark.setContentDescription("添加书签");
@@ -1857,8 +1881,12 @@ public final class ExReader2Activity extends Activity
         task.check();
         long now = System.currentTimeMillis();
         if (page.fixed) {
-            store.setPosition(page.bookId, page.index);
-            prefs.edit().putLong("v2_fixed_ts_" + page.bookId, now).apply();
+            // Updating the SDK books row can rewrite the entire CBZ blob. Keep
+            // large progress exclusively in the portable client store.
+            if (fixed == null || !fixed.large()) {
+                store.setPosition(page.bookId, page.index);
+                prefs.edit().putLong("v2_fixed_ts_" + page.bookId, now).apply();
+            }
             int total = Math.max(0, page.pageCount);
             int permille = total > 0 ? (int) Math.min(1000L, (long) (page.index + 1) * 1000L / total) : 0;
             boolean finished = total > 1 && page.index + 1 >= total;
@@ -1998,8 +2026,6 @@ public final class ExReader2Activity extends Activity
         targetPage = Math.max(0, Math.min(count - 1, targetPage));
         if (settings.comicLayout == 1) {
             probeComicWide(session, Math.min(count - 1, targetPage + 1), task);
-        } else {
-            probeComicWide(session, Math.min(count - 1, targetPage), task);
         }
         int[] spread;
         if (settings.comicLayout == 1) {
@@ -2106,6 +2132,10 @@ public final class ExReader2Activity extends Activity
     private void probeComicWide(FixedSession session, int throughPage, HostTask task) throws Exception {
         for (int page = 0; page <= throughPage; page++) {
             if (comicWideCache.containsKey(page)) continue;
+            if (session.large()) {
+                comicWideCache.put(page, session.wide(page, task));
+                continue;
+            }
             PageLoad probe = session.load(page, 0.12f, task);
             if (probe == null) {
                 comicWideCache.put(page, false);
@@ -2297,6 +2327,10 @@ public final class ExReader2Activity extends Activity
     }
 
     private void saveSelectionAnnotation(final int kind, final int color, final String noteText) {
+        if (!allowPageNotes) {
+            setReaderStatus("此 PDF 未授权添加批注");
+            return;
+        }
         if (current == null || pageBusy || worker == null) return;
         final Selection selection = readerView.getSelection();
         if (selection == null || selection.text == null || selection.text.isEmpty()) {
@@ -2457,6 +2491,10 @@ public final class ExReader2Activity extends Activity
 
     private void addPageNote() {
         if (current == null || pageBusy) return;
+        if (!allowPageNotes) {
+            setReaderStatus("此 PDF 未授权添加批注");
+            return;
+        }
         EditText input = new EditText(this);
         input.setHint("写下这一页的想法");
         input.setContentDescription("页面笔记输入");
@@ -3136,7 +3174,15 @@ public final class ExReader2Activity extends Activity
                 HostTask task = new HostTask(() -> destroyed);
                 File saved = null;
                 String reason = "";
-                if ("ppt".equals(book.format) || "pptx".equals(book.format)) {
+                if (book.bytes > NativeLarge.SMALL_LIMIT) {
+                    NativeLibrary.Book row = store.find(book.sdkId);
+                    if (row == null) throw new IOException("原件不存在");
+                    try (NativeLarge original = new NativeLarge(store.nativeLibrary(), book.sdkId,
+                            row.format, fontBytes(), task)) {
+                        if (!original.canCopy) throw new IOException("此 PDF 未授权复制原件");
+                    }
+                    saved = exportVerifiedSdkOriginal(book, directory, task);
+                } else if ("ppt".equals(book.format) || "pptx".equals(book.format)) {
                     // apps/reader/original-export currently allowlists SDK formats 1..9;
                     // export verified PPT/PPTX originals directly from the SDK source.
                     saved = exportVerifiedSdkOriginal(book, directory, task);
@@ -3182,8 +3228,10 @@ public final class ExReader2Activity extends Activity
             long copied = 0;
             try (NativeLibrary.Source source = store.nativeLibrary().source(book.sdkId);
                  FileOutputStream out = new FileOutputStream(temp)) {
-                if (source.size <= 0 || source.size > (32L << 20)) {
-                    throw new IOException("原件大小超出 32 MiB 上限");
+                long limit = "pdf".equals(book.format) || "cbz".equals(book.format)
+                        ? 128L << 20 : NativeLarge.SMALL_LIMIT;
+                if (source.size <= 0 || source.size > limit) {
+                    throw new IOException("原件大小超出格式上限");
                 }
                 if (book.bytes > 0 && source.size != book.bytes) {
                     throw new IOException("原件长度与记录不一致");
@@ -3560,8 +3608,44 @@ public final class ExReader2Activity extends Activity
 
     // ---- Search & directory --------------------------------------------------------------------
 
+    private void showLargePagePicker() {
+        int count = current.pageCount;
+        long book = activeSdkId;
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setContentDescription("大文件页码");
+        input.setHint("1 – " + count);
+        new AlertDialog.Builder(this).setTitle("跳转到指定页")
+                .setView(input).setNegativeButton("取消", null)
+                .setPositiveButton("跳转", (dialog, which) -> {
+                    if (pageBusy || current == null || activeSdkId != book) return;
+                    int number;
+                    try { number = Integer.parseInt(input.getText().toString()); }
+                    catch (NumberFormatException invalid) { number = 0; }
+                    if (number < 1 || number > count) {
+                        setReaderStatus("请输入 1 至 " + count + " 的页码");
+                        return;
+                    }
+                    final int page = number - 1;
+                    final int[][] spread = {new int[0]};
+                    runPageAction(task -> {
+                        ExReader2Core.Settings settings = snapshot.settings.copy();
+                        if ("cbz".equals(sessionFormat)) {
+                            ComicLoad comic = buildComicLoad(fixed, settings, page, book, task);
+                            spread[0] = comic.spread;
+                            return comic.load;
+                        }
+                        return fixed.load(page, settings.fixedZoomPercent / 100f, task);
+                    }, () -> sessionSpread = spread[0], "无法跳转到指定页", spread);
+                }).show();
+    }
+
     private void openDirectory() {
         if (current == null || pageBusy) return;
+        if (largeActive) {
+            showLargePagePicker();
+            return;
+        }
         if (!BuildConfig.READER_NAVIGATION) {
             setReaderStatus("当前构建未包含目录模块");
             return;
@@ -3583,6 +3667,21 @@ public final class ExReader2Activity extends Activity
                 task.check();
                 if (store == null) throw new HostTask.Cancelled();
                 NativeSearch.validate(query);
+                if (fixed != null && fixed.large()) {
+                    if (sessionSdkBook == null || sessionSdkBook.id != book || !fixed.largeText())
+                        throw new HostTask.Cancelled();
+                    if (!next) {
+                        closeSearchNative();
+                        largeSearch = fixed.startSearch(query);
+                    }
+                    if (largeSearch == null || !largeSearch.query.equals(query))
+                        throw new IOException("请重新搜索这本书");
+                    NativeSearch.Batch batch = largeSearch.next(task);
+                    if (batch.complete) closeSearchNative();
+                    task.check();
+                    done.accept(batch);
+                    return;
+                }
                 NativeSearch.Control control = new NativeSearch.Control(task, getFilesDir(), false);
                 if (!next) {
                     closeSearchNative();
@@ -3614,7 +3713,10 @@ public final class ExReader2Activity extends Activity
             try {
                 task.check();
                 if (store == null) throw new HostTask.Cancelled();
-                NativeSearch.Match match = NativeSearch.resolve(store, book, hit, fontBytes(), size, task);
+                if (sessionSdkBook == null || sessionSdkBook.id != book) throw new HostTask.Cancelled();
+                NativeSearch.Match match = fixed != null && fixed.large()
+                        ? fixed.resolve(hit, task)
+                        : NativeSearch.resolve(store, book, hit, fontBytes(), size, task);
                 task.check();
                 done.accept(match);
             } catch (Throwable error) {
@@ -3665,6 +3767,7 @@ public final class ExReader2Activity extends Activity
     }
 
     private void closeSearchNative() {
+        largeSearch = null;
         if (search != null) {
             try { search.close(); } catch (Throwable ignored) { }
             search = null;
@@ -4028,14 +4131,19 @@ public final class ExReader2Activity extends Activity
                         }
                     }
                     if (format == 0) throw new IOException("暂不支持这种书籍格式");
-                    NativeLibrary.ImportResult imported = store.importFile(
-                            cached.getAbsolutePath(), format, book.title);
+                    if (book.bytes > ExReader2Core.specForSdkCode(format).maxBytes)
+                        throw new IOException("原件大小超出格式上限");
+                    boolean large = book.bytes > NativeLarge.SMALL_LIMIT;
+                    NativeLibrary.ImportResult imported = large
+                            ? NativeLarge.importFile(store.nativeLibrary(), cached.getAbsolutePath(),
+                                    format, book.title, task)
+                            : store.importFile(cached.getAbsolutePath(), format, book.title);
                     BookStore.VerifiedSource verified = store.verifySource(imported.id, book.sha,
                             book.bytes, task);
                     final int finalFormat = format;
                     task.commit(() -> {
                         NativeSync.project(product, book.key, book.revision, sort);
-                        if (!prefs.edit().putString("v2_path_" + imported.id, cached.getAbsolutePath())
+                        if (!prefs.edit().putString("v2_path_" + imported.id, large ? null : cached.getAbsolutePath())
                                 .putLong("v2_size_" + imported.id, book.bytes).commit()) {
                             throw new IOException("接收记录保存失败，可重试");
                         }

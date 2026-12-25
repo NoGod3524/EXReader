@@ -111,6 +111,7 @@ if [ -n "$EXPECTED_SHA" ] && ! grep -Eq "\"sourceSha\"[[:space:]]*:[[:space:]]*\
 fi
 cp -R "$OUT_ROOT/automation/." "$DEST/phase1/"
 
+bash "$(dirname "$0")/large_fixtures.sh" "$OUT_ROOT/large-inbox"
 echo "Running macOS phase 2..."
 OUT_ROOT="$(run_phase phase2 0)"
 REPORT="$OUT_ROOT/automation/report.json"
@@ -132,6 +133,9 @@ if [ -n "$EXPECTED_SHA" ] && ! grep -Eq "\"sourceSha\"[[:space:]]*:[[:space:]]*\
   echo "macOS report sourceSha does not match $EXPECTED_SHA" >&2
   exit 1
 fi
+for check in large.pdf large.cbz peakRSSBytes; do
+  grep -Fq "$check" "$REPORT" || { echo "Missing large file evidence $check" >&2; exit 1; }
+done
 cp -R "$OUT_ROOT/automation/." "$DEST/phase2/"
 
 for shot in $REQUIRED_SHOTS; do

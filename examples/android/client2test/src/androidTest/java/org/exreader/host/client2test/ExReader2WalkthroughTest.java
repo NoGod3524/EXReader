@@ -464,6 +464,8 @@ public final class ExReader2WalkthroughTest {
                 shot("ppt-resume");
                 backToShelf();
             });
+            step("large_pdf", () -> largeBook("EXReader-Atlas.pdf", "pdf"));
+            step("large_cbz", () -> largeBook("EXReader-Panels.cbz", "cbz"));
         } finally {
             try {
                 if (cases.isEmpty() || !"pass".equals(cases.get(cases.size() - 1).optString("status"))) {
@@ -475,6 +477,69 @@ public final class ExReader2WalkthroughTest {
         int failed = 0;
         for (JSONObject row : cases) if (!"pass".equals(row.optString("status"))) failed++;
         assertTrue(failed + " EXReader 2.0 walkthrough cases failed", failed == 0);
+    }
+
+    private void largeBook(String name, String format) throws Exception {
+        String title = importBook(name);
+        openBook(title);
+        assertTrue("first large page missing", waitPageLabel("第 1 / 12 页", 30000));
+        if ("cbz".equals(format)) {
+            clickAction("漫画版式与裁边");
+            clickDesc("漫画单页");
+            clickText("应用");
+            waitIdTextContains("ex2_reader_status", "排版与主题已应用", 40000);
+        }
+        shot("large-" + format + "-first");
+        clickId("ex2_next_page");
+        assertTrue("large page turn failed", waitPageLabel("第 2 / 12 页", 30000));
+        if ("pdf".equals(format)) {
+            clickAction("选择文字");
+            waitIdTextContains("ex2_reader_status", "拖选文字", 8000);
+            swipeLine("Panel");
+            waitIdTextContains("ex2_selection_preview", "已选", 10000);
+            shot("large-pdf-selection");
+            clickId("ex2_selection_cancel");
+            clickDesc("书内搜索");
+            UiObject2 query = waitDesc("书内搜索词", 8000);
+            assertNotNull("large PDF search unavailable", query);
+            query.setText("Panel");
+            clickText("搜索");
+            assertNotNull("expected one result on each PDF page",
+                    waitDescTextContains("搜索状态", "12 个结果", 30000));
+            UiObject2 first = waitText("第 1 页 · Panel", 8000);
+            assertNotNull("missing first large PDF result", first);
+            first.click();
+            waitIdTextContains("ex2_reader_status", "已跳转到搜索结果", 30000);
+            assertTrue("large PDF match not resolved", waitPageLabel("第 1 / 12 页", 20000));
+            shot("large-pdf-search");
+        }
+        clickAction("打开目录");
+        UiObject2 input = waitDesc("大文件页码", 8000);
+        assertNotNull("large page picker missing", input);
+        input.setText("12");
+        clickText("跳转");
+        assertTrue("large last page missing", waitPageLabel("第 12 / 12 页", 30000));
+        shot("large-" + format + "-last");
+        String pid = device.executeShellCommand("pidof " + APP).trim();
+        assertTrue("no live reader process", pid.matches("[0-9]+"));
+        String memory = device.executeShellCommand("run-as " + APP + " cat /proc/" + pid
+                + "/status | grep -E '^Vm(HWM|RSS|Peak):'") + "\n"
+                + device.executeShellCommand("dumpsys meminfo " + APP);
+        Files.write(new File(evidenceDir, "large-" + format + "-memory.txt").toPath(),
+                memory.getBytes(StandardCharsets.UTF_8));
+        clickAction("阅读更多操作");
+        clickText("导出原件");
+        waitPicker();
+        leavePicker();
+        waitApp();
+        backToShelf();
+        device.executeShellCommand("am force-stop " + APP);
+        assertTrue("process did not stop", device.executeShellCommand("pidof " + APP).trim().isEmpty());
+        launch();
+        openBook(title);
+        assertTrue("large progress missing", waitPageLabel("第 12 / 12 页", 30000));
+        shot("large-" + format + "-resume");
+        backToShelf();
     }
 
     private void step(String name, Body body) throws Throwable {
@@ -628,6 +693,7 @@ public final class ExReader2WalkthroughTest {
 
     private void pickFileInPicker(String fileName) throws Exception {
         long deadline = SystemClock.uptimeMillis() + 30000;
+        int swipes = 0;
         while (SystemClock.uptimeMillis() < deadline) {
             UiObject2 file = device.findObject(By.textContains(fileName));
             if (file != null && file.isEnabled() && file.getVisibleBounds().width() > 0) {
@@ -643,8 +709,11 @@ public final class ExReader2WalkthroughTest {
                 throw new AssertionError("picker did not return after selecting " + fileName);
             }
             if (device.hasObject(By.textContains("Files in Download"))) {
-                device.swipe(device.getDisplayWidth() / 2, (int) (device.getDisplayHeight() * 0.78),
-                        device.getDisplayWidth() / 2, (int) (device.getDisplayHeight() * 0.25), 24);
+                boolean forward = (swipes++ / 3) % 2 == 0;
+                int x = device.getDisplayWidth() / 2;
+                int bottom = (int)(device.getDisplayHeight() * 0.78);
+                int top = (int)(device.getDisplayHeight() * 0.25);
+                device.swipe(x, forward ? bottom : top, x, forward ? top : bottom, 24);
                 SystemClock.sleep(600);
                 continue;
             }

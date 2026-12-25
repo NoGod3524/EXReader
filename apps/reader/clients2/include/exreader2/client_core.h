@@ -11,6 +11,7 @@ namespace exreader2 {
 
 inline constexpr const char *kClientVersion = "2.0.0";
 inline constexpr uint64_t kMaxImportBytes = 32ull * 1024ull * 1024ull;
+inline constexpr uint64_t kMaxLargeDocumentBytes = 128ull * 1024ull * 1024ull;
 inline constexpr size_t kMaxAnnotationNoteBytes = 16384;
 inline constexpr size_t kMaxAnnotationQuoteBytes = 2048;
 inline constexpr size_t kMaxAnnotations = 10000;

@@ -35,6 +35,13 @@ find_package(EXReader ${EXR_HOST_SDK_VERSION} EXACT CONFIG REQUIRED)
 
 add_library(exreader_host SHARED exreader_host_jni.c)
 target_link_libraries(exreader_host PRIVATE EXReader::exreader)
+if(EXR_HOST_SDK_VERSION STREQUAL "3.42.0")
+  add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../apps/reader/large-docs2"
+                   "${CMAKE_CURRENT_BINARY_DIR}/large-docs2")
+  target_link_libraries(exreader_host PRIVATE exreader2_large_docs)
+  target_compile_definitions(exreader_host PRIVATE EXR2_LARGE_DOCS=1)
+  set_target_properties(exreader_host PROPERTIES LINKER_LANGUAGE CXX)
+endif()
 if(EXR_HOST_PAGE_THEME)
   if(NOT EXR_HOST_PREFERENCES OR NOT EXR_HOST_READING OR NOT (EXReader_VERSION VERSION_EQUAL "3.41.0" OR EXReader_VERSION VERSION_EQUAL "3.42.0"))
     message(FATAL_ERROR "Page theme requires preferences, reading and installed SDK 3.41.0 or 3.42.0")

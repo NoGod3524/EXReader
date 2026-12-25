@@ -179,7 +179,8 @@ public final class ExReader2ContractTest extends Instrumentation {
         for (ExReader2Core.Spec spec : formats) {
             require(spec.id != null && !spec.id.isEmpty(), "format id");
             require(spec.sdkCode >= 1 && spec.sdkCode <= 11, "format sdkCode");
-            require(spec.maxBytes == 32L << 20, "32 MiB format limit");
+            boolean large = spec.id.equals("pdf") || spec.id.equals("cbz");
+            require(spec.maxBytes == (large ? 128L : 32L) << 20, "format limit " + spec.id);
             if (spec.id.equals("pdf")) {
                 pdf = spec.fixed && spec.searchable && !spec.pageTheme;
             } else if (spec.id.equals("epub")) {

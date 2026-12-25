@@ -50,6 +50,7 @@ final class AppModel: ObservableObject {
     @Published var selectingSyncFolder = false
     @Published var exporting = false
     @Published private(set) var exportData = Data()
+    @Published private(set) var exportFile: URL?
     @Published private(set) var exportFilename = "EXReader2-export.txt"
     @Published private(set) var exportUTType: UTType = .data
     @Published var importingFiles = false
@@ -682,7 +683,8 @@ final class AppModel: ObservableObject {
                                      tzOffsetMinutes: timezoneOffsetMinutes())
     }
 
-    func presentExport(data: Data, filename: String, type: UTType) {
+    func presentExport(data: Data, filename: String, type: UTType, file: URL? = nil) {
+        exportFile = file
         exportData = data
         exportFilename = filename
         exportUTType = type
@@ -691,6 +693,7 @@ final class AppModel: ObservableObject {
 
     func handleExportResult(_ result: Result<URL, Error>) {
         exporting = false
+        exportFile = nil
         switch result {
         case .success(let url):
             transientMessage = "已导出到 \(url.lastPathComponent)"
@@ -742,16 +745,18 @@ final class AppModel: ObservableObject {
                     try runtime.library.exportDeckOriginal(bookID: book.sdkId, expected: expected,
                                                            directory: destinationFolder, cancel: box)
                 } else {
+                    try runtime.requireOriginalExport(bookID: book.sdkId, expected: expected, cancel: box)
                     try runtime.library.exportSyncOriginal(bookID: book.sdkId, expected: expected,
                                                            directory: destinationFolder, cancel: box)
                 }
                 let url = destinationFolder.appendingPathComponent(book.sha256 + "." + book.format)
-                let data = try Data(contentsOf: url)
+                let file = book.bytes > smallSourceLimit ? url : nil
+                let data = try file == nil ? Data(contentsOf: url) : Data()
                 DispatchQueue.main.async {
                     self.busy = false
                     let filename = sanitizedFilename(book.displayTitle, fallback: "book") + "." + book.format
                     let type = UTType(filenameExtension: book.format) ?? .data
-                    self.presentExport(data: data, filename: filename, type: type)
+                    self.presentExport(data: data, filename: filename, type: type, file: file)
                     completion?(.success(()))
                 }
             } catch {
@@ -1283,6 +1288,7 @@ final class AppModel: ObservableObject {
                     for book in page {
                         let expected = HostSourceFingerprint(format: book.format, sha256: book.sha256,
                                                              bytes: book.bytes)
+                        try runtime.requireOriginalExport(bookID: book.sdkID, expected: expected, cancel: cancel)
                         try runtime.library.exportSyncOriginal(
                             bookID: book.sdkID, expected: expected,
                             directory: self.rootURL.appendingPathComponent("sync-originals", isDirectory: true),
@@ -1451,8 +1457,8 @@ final class AppModel: ObservableObject {
             do {
                 try box.check()
                 let selected = try runtime.catalog.receivedBook(key: book.id)
-                guard selected.bytes > 0, selected.bytes <= 32 * 1024 * 1024 else {
-                    throw HostError.invalidInput("云端原件超过 32 MiB 导入上限")
+                guard selected.bytes > 0, selected.bytes <= sourceLimit(selected.format) else {
+                    throw HostError.invalidInput("云端原件超过该格式导入上限")
                 }
                 let copy = try HostReceivedOriginal.prepare(selected, directory: self.rootURL,
                                                             profile: profile,

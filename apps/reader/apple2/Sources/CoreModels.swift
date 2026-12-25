@@ -394,7 +394,10 @@ struct ExportDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.data] }
     var data: Data
 
-    init(data: Data) {
+    var file: URL?
+
+    init(data: Data, file: URL? = nil) {
+        self.file = file
         self.data = data
     }
 
@@ -403,6 +406,7 @@ struct ExportDocument: FileDocument {
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
+        if let file { return try FileWrapper(url: file, options: []) }
+        return FileWrapper(regularFileWithContents: data)
     }
 }

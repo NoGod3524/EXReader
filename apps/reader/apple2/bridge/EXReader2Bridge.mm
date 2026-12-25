@@ -505,6 +505,7 @@ class ObjCDavTransport final : public psync::DavTransport {
     }
     const exreader2::Format format = exreader2::detectFormat(
         name, mimeText, bytes.empty() ? nullptr : bytes.data(), bytes.size());
+    if (format == exreader2::Format::Unknown) return @"unknown";
     return nsString(exreader2::formatId(format));
   } catch (const std::exception &) {
     return @"unknown";

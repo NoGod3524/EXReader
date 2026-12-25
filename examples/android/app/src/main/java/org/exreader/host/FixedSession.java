@@ -13,8 +13,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 
 /**
- * Fixed-page reader state. The whole fixed document is opened from the app-owned
- * copy; each page render is independent and the bitmap outlives document close.
+ * Large documents retain an SDK source. Each page bitmap outlives document close.
  */
 final class FixedSession implements AutoCloseable {
     static { System.loadLibrary("exreader_host"); }
@@ -22,6 +21,7 @@ final class FixedSession implements AutoCloseable {
     private final EXReader.FixedDocument document;
     private final NativeCbz cbz;
     private final NativeFixed slide;
+    private final NativeLarge large;
     private final int pageCount;
     private final float baseScale;
     private int index;
@@ -32,9 +32,25 @@ final class FixedSession implements AutoCloseable {
     private final double[] viewports;
 
     FixedSession(long bookId, String path, byte[] font, int format,HostTask task) throws Exception {
+        this(null, bookId, path, font, format, task);
+    }
+
+    FixedSession(NativeLibrary source, long bookId, String path, byte[] font,
+                 int format, HostTask task) throws Exception {
         this.bookId = bookId;
         imageOnly = format == NativeLibrary.FORMAT_CBZ;
         slideDeck = format == NativeLibrary.FORMAT_PPT || format == NativeLibrary.FORMAT_PPTX;
+        if (source != null) {
+            document = null;
+            cbz = null;
+            slide = null;
+            viewports = null;
+            baseScale = 1;
+            large = new NativeLarge(source, bookId, format, font, task);
+            pageCount = large.count;
+            return;
+        }
+        large = null;
         byte[] bytes = read(path);
         if (slideDeck) {
             cbz = null;
@@ -72,6 +88,17 @@ final class FixedSession implements AutoCloseable {
             throw error;
         }
     }
+    boolean large() { return large != null; }
+    boolean largeText() { return large != null && !imageOnly && large.canCopy; }
+    NativeLarge.Search startSearch(String query) { return large.new Search(query); }
+    NativeSearch.Match resolve(NativeSearch.Hit hit, HostTask task) throws IOException {
+        return large.resolve(hit, task);
+    }
+    boolean canAnnotate() { return large == null || large.canAnnotate; }
+    boolean wide(int page, HostTask task) {
+        double[] view = large.viewport(page, task);
+        return view[6] > view[7] * 1.12;
+    }
     boolean cbz(){return cbz!=null;}
     String sourceKey(){return cbz==null?null:cbz.sourceKey;}
     int rendererIdentity(){return cbz==null?0:cbz.identity();}
@@ -92,10 +119,13 @@ final class FixedSession implements AutoCloseable {
         if (page >= pageCount) page = pageCount - 1;
         final int candidateIndex = page;
         long started = System.nanoTime();
-        float scale = baseScale * zoom;
+        double[] view = large == null ? null : large.viewport(page, task);
+        float scale = view == null ? baseScale * zoom
+                : (float)Math.min(600.0 * zoom / view[6], 3072.0 / Math.max(view[6], view[7]));
         NativeCbz.Frame cbzFrame = cbz == null ? null : cbz.render(page, scale, task);
-        NativeFixed.Frame slideFrame = slide == null ? null : slide.render(page, scale, task);
-        EXReader.Bitmap nativeBitmap = (cbz == null && slide == null) ? document.render(page, scale) : null;
+        NativeFixed.Frame slideFrame = large != null ? large.render(page, scale, task)
+                : slide == null ? null : slide.render(page, scale, task);
+        EXReader.Bitmap nativeBitmap = document == null ? null : document.render(page, scale);
         task.check();
         if (nativeBitmap == null && cbzFrame == null && slideFrame == null)
             throw new IllegalStateException("No page bitmap");
@@ -104,13 +134,12 @@ final class FixedSession implements AutoCloseable {
         boolean transferred = false;
         try {
         EXReader.TextPage textPage = null;
-        if (cbzFrame == null && slideFrame == null && !imageOnly) textPage = document.text(page);
+        if (largeText()) textPage = large.text(page, task);
+        else if (document != null && !imageOnly) textPage = document.text(page);
         task.check();
-        byte[] text = slideFrame != null ? new byte[0]
-                : cbzFrame != null ? cbzFrame.text
+        byte[] text = cbzFrame != null ? cbzFrame.text
                 : textPage == null || textPage.utf8 == null ? new byte[0] : textPage.utf8;
-        int regions = slideFrame != null ? 0
-                : cbzFrame != null ? cbzFrame.meta[6] : textPage == null ? 0 : textPage.flags.length;
+        int regions = cbzFrame != null ? cbzFrame.meta[6] : textPage == null ? 0 : textPage.flags.length;
         long[] starts = new long[regions];
         long[] ends = new long[regions];
         float[][] quads = new float[regions][8];
@@ -119,11 +148,12 @@ final class FixedSession implements AutoCloseable {
             ends[i] = textPage.ranges[i * 2 + 1];
             // Public PDF text is in native source coordinates. Match the same
             // crop/rotation/y-axis viewport used by exr_fixed_render at scale 1.
-            int matrix = page * 6;
+            int matrix = view == null ? page * 6 : 0;
+            double[] transform = view == null ? viewports : view;
             for (int k = 0; k < 8; k += 2) {
                 double x=textPage.quads[i*8+k],y=textPage.quads[i*8+k+1];
-                quads[i][k]=(float)(viewports[matrix]*x+viewports[matrix+2]*y+viewports[matrix+4]);
-                quads[i][k+1]=(float)(viewports[matrix+1]*x+viewports[matrix+3]*y+viewports[matrix+5]);
+                quads[i][k]=(float)(transform[matrix]*x+transform[matrix+2]*y+transform[matrix+4]);
+                quads[i][k+1]=(float)(transform[matrix+1]*x+transform[matrix+3]*y+transform[matrix+5]);
             }
         }
         String[] lineText;
@@ -236,7 +266,8 @@ final class FixedSession implements AutoCloseable {
     public void close() {
         if (closed) return;
         closed = true;
-        if (slide != null) slide.close();
+        if (large != null) large.close();
+        else if (slide != null) slide.close();
         else if (cbz != null) cbz.close();
         else document.close();
     }

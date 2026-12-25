@@ -382,6 +382,12 @@ final class ReaderEngine {
         }
     }
 
+    var hasLargeSource: Bool { fixed?.largeOwner != nil }
+    var largePDFBytesRead: UInt64 {
+        guard let owner = fixed?.largeOwner else { return 0 }
+        return exr2_large_pdf_bytes_read(owner)
+    }
+
     var currentBookID: Int64? { book?.id }
     var searchSourceKey: String { searchSourceKeyValue }
     private var currentPath: String {
@@ -440,7 +446,10 @@ final class ReaderEngine {
                 throw HostError.invalidResult("演示文稿没有可渲染的幻灯片")
             }
             self.fixed = handle
-            var requestedPage = max(0, target.position)
+            // Large books use the persisted clients2 page even when the local
+            // timestamp equals the latest reading revision.
+            let localPage = handle.largeOwner == nil ? target.position : (coreBook?.page ?? 0)
+            var requestedPage = max(0, localPage)
             if let synced = coreBook,
                synced.totalPages > 0,
                synced.readingTimestamp > localReadingTimestamp {
@@ -564,7 +573,7 @@ final class ReaderEngine {
         guard let fixed, let book else { return nil }
         let count = fixed.pageCount
         guard count > 0 else { return nil }
-        if book.format == Int32(EXR_CBZ.rawValue) && settings.comicLayout == 1 {
+        if fixed.largeOwner == nil && book.format == Int32(EXR_CBZ.rawValue) && settings.comicLayout == 1 {
             let wide = fixed.geometries.map { geometry -> NSNumber in
                 NSNumber(value: EXR2CoreBridge.isWideComicPage(width: geometry.width, height: geometry.height))
             }
@@ -586,7 +595,7 @@ final class ReaderEngine {
         guard let book else { throw HostError.invalidInput("没有打开的书") }
         if let fixed {
             var displayPages = [page]
-            if book.format == Int32(EXR_CBZ.rawValue) && settings.comicLayout == 1 {
+            if fixed.largeOwner == nil && book.format == Int32(EXR_CBZ.rawValue) && settings.comicLayout == 1 {
                 let wide = fixed.geometries.map { geometry -> NSNumber in
                     NSNumber(value: EXR2CoreBridge.isWideComicPage(width: geometry.width, height: geometry.height))
                 }
@@ -636,7 +645,7 @@ final class ReaderEngine {
             }
             if persistProgress && settings.saveHistory {
                 try cancel.commit {
-                    try runtime.library.updatePosition(book: book, position: page)
+                    if fixed.largeOwner == nil { try runtime.library.updatePosition(book: book, position: page) }
                     self.pageText = text
                     self.pageRange = 0..<0
                 }
@@ -813,6 +822,7 @@ final class ReaderEngine {
     func addBookmarkNote(cancel: HostCancelBox) throws -> Int64 {
         try cancel.check()
         guard let book else { throw HostError.invalidInput("没有打开的书") }
+        if fixed?.largeOwner != nil { return 0 }
         let bytes = firstScalarByteLength(pageText)
         guard bytes > 0 else { return 0 }
         if fixed != nil {
@@ -843,6 +853,12 @@ final class ReaderEngine {
         guard start >= context.baseOffset, end > start,
               end - context.baseOffset <= context.text.utf8.count else {
             throw HostError.invalidInput("选文范围无效")
+        }
+        if let owner = fixed?.largeOwner {
+            guard exr2AppleCanAnnotate(owner) != 0 else {
+                throw HostError.invalidInput("PDF 权限不允许添加标注")
+            }
+            return 0 // The caller persists this selection in clients2 only.
         }
         if fixed != nil {
             return try runtime.library.addFixedNote(bookID: book.id, page: page, start: start, end: end,
@@ -1066,11 +1082,19 @@ final class ReaderEngine {
         }
         if let fixed {
             guard hit.mode == READER_SEARCH_FIXED else { throw HostError.invalidInput("搜索目标模式不匹配") }
-            let candidates = fixed.pageIDs.enumerated().filter { $0.element.utf8.elementsEqual(hit.pageID.utf8) }
-            guard candidates.count == 1, !hit.pageID.isEmpty else {
-                throw HostError.invalidInput("页面目标缺失或不唯一")
+            let selectedPage: Int
+            if fixed.largeOwner != nil {
+                guard hit.sourceKey == searchSourceKeyValue, !hit.pageID.isEmpty,
+                      try fixed.sparsePage(hit.unit, cancel: cancel).id.utf8.elementsEqual(hit.pageID.utf8)
+                else { throw HostError.invalidInput("搜索页面已变化") }
+                selectedPage = hit.unit
+            } else {
+                let candidates = fixed.pageIDs.enumerated().filter { $0.element.utf8.elementsEqual(hit.pageID.utf8) }
+                guard candidates.count == 1, !hit.pageID.isEmpty else {
+                    throw HostError.invalidInput("页面目标缺失或不唯一")
+                }
+                selectedPage = candidates[0].offset
             }
-            let selectedPage = candidates[0].offset
             let text = try fixed.text(page: selectedPage, cancel: cancel)
             let match = try hit.fixed.withInput { try text.resolve($0, pageID: hit.pageID, cancel: cancel) }
             guard match.isFound else { throw HostError.invalidInput("选文未精确匹配") }
@@ -1112,6 +1136,11 @@ final class ReaderEngine {
         if book.isSlideDeck {
             throw HostError.invalidInput("PPT/PPTX 演示文稿为固定版式渲染，不支持文字搜索")
         }
+        if let fixed, fixed.largeOwner != nil {
+            let batch = try fixed.searchLarge(bookID: book.id, source: searchSourceKeyValue,
+                                              query: query, resume: resume, cancel: cancel)
+            return (batch, searchSourceKeyValue)
+        }
         let batch = try HostSearchWorker.batch(library: runtime.library, font: runtime.font,
                                                bookID: book.id, sourceKey: searchSourceKeyValue,
                                                query: query, resume: resume, cancel: cancel)
@@ -1125,6 +1154,16 @@ final class ReaderEngine {
         if book.isSlideDeck {
             throw HostError.invalidInput("PPT/PPTX 演示文稿为固定版式渲染，不支持目录导航")
         }
+        if let fixed, fixed.largeOwner != nil {
+            let total = UInt64(fixed.pageCount)
+            guard parent == UInt64.max, first <= total else { throw HostError.invalidInput("无效页码") }
+            let end = min(total, first + 32)
+            let rows = (first..<end).map {
+                HostNavigationRow(index: $0, parent: parent, children: 0, label: "第 \($0 + 1) 页", href: "")
+            }
+            return HostNavigationPage(rows: rows, parent: parent, first: first,
+                                      next: end < total ? end : UInt64.max, total: total, pages: true)
+        }
         return try HostNavigationWorker.page(library: runtime.library, font: runtime.font,
                                              bookID: book.id, key: searchSourceKeyValue,
                                              parent: parent, first: first, cancel: cancel)
@@ -1136,6 +1175,18 @@ final class ReaderEngine {
         guard let book else { throw HostError.invalidInput("没有打开的书") }
         if book.isSlideDeck {
             throw HostError.invalidInput("PPT/PPTX 演示文稿为固定版式渲染，不支持目录导航")
+        }
+        if let fixed, fixed.largeOwner != nil {
+            guard row < UInt64(fixed.pageCount), cfi.isEmpty else { throw HostError.invalidInput("无效页码") }
+            _ = try fixed.sparsePage(Int(row), cancel: cancel)
+            var target = reader_navigation_target()
+            target.kind = READER_NAVIGATION_RESULT_PAGE.rawValue
+            target.row = row
+            target.part = row
+            let resolution = HostNavigationResolution(status: READER_NAVIGATION_OK,
+                                                       target: HostNavigationTarget(target), candidates: [])
+            return HostNavigationSelection(bookID: book.id, sourceKey: searchSourceKeyValue,
+                                           row: row, cfi: "", resolution: resolution)
         }
         return try HostNavigationWorker.resolve(library: runtime.library, font: runtime.font,
                                                 bookID: book.id, key: searchSourceKeyValue,
@@ -1246,8 +1297,7 @@ final class ReaderEngine {
         guard let book else { return }
         guard settings.saveHistory else { return }
         if let fixed {
-            _ = fixed
-            try runtime.library.updatePosition(book: book, position: page)
+            if fixed.largeOwner == nil { try runtime.library.updatePosition(book: book, position: page) }
         } else if publication != nil, let pager {
             if !preserveUnresolvedProgress {
                 let anchor = try pager.makeAnchor(start: readingOffset, end: readingOffset)
