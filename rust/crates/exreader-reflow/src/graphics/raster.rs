@@ -422,6 +422,9 @@ pub(super) fn validate_layer(mut layer: Option<&ImageLayer>, inks: Option<&Bitma
 }
 
 // Interpolation uses premultiplied components. K is an ink, never alpha.
+/// Return premultiplied byte-channel sums, intrinsic byte alpha and
+/// normalized mask opacity. Keep these units through all four subpixels
+/// to avoid rounding between interpolation, mask application and blending.
 pub(super) fn sample_layer(
     src: &Bitmap,
     layer: Option<&ImageLayer>,
@@ -431,50 +434,50 @@ pub(super) fn sample_layer(
     v: f64,
 ) -> ([f64; 4], f64, f64) {
     let axis = |v: f64, n: u32| {
-        let s = (v * f64::from(n) - if interpolate { 0.5 } else { 0. }).clamp(0., f64::from(n - 1));
+        let s =
+            (v * f64::from(n) - if interpolate { 0.5 } else { 0.0 }).clamp(0.0, f64::from(n - 1));
         let i = s as u32;
-        let f = if interpolate { s.fract() } else { 0. };
-        [(i, 1. - f), ((i + 1).min(n - 1), f)]
+        let f = if interpolate { s.fract() } else { 0.0 };
+        [(i, 1.0 - f), ((i + 1).min(n - 1), f)]
     };
-    let mut color = [0.; 4];
-    let mut alpha = 0.;
+    let mut color = [0.0; 4];
+    let mut alpha = 0.0;
     for (y, wy) in axis(v, src.height) {
         for (x, wx) in axis(u, src.width) {
-            if wx * wy == 0. {
+            if wx * wy == 0.0 {
                 continue;
             }
             let rgba = src.pixel_rgba(x, y).unwrap_or_default();
-            let a = f64::from(rgba[3]) / 255. * wx * wy;
+            let a = f64::from(rgba[3]) * (wx * wy);
             let pixel = inks
                 .and_then(|img| img.pixel_rgba(x, y))
                 .unwrap_or([rgba[0], rgba[1], rgba[2], 0]);
             for (component, value) in color.iter_mut().zip(pixel) {
-                *component += a * f64::from(value) / 255.;
+                *component += a * f64::from(value);
             }
             alpha += a;
         }
     }
-    if alpha > 0. {
-        color = color.map(|v| v / alpha);
-    }
-    let mut mask = 1.;
+    let mut mask = 1.0;
     if let Some(l) = layer
         && let Some(m) = l.mask.as_deref()
     {
-        let ([r, g, b, _], a, nested) = sample_layer(&m.bitmap, Some(m), None, m.interpolate, u, v);
-        mask = a
-            * nested
-            * if l.mask_mode == MASK_GRAY {
-                (r * 77. + g * 150. + b * 29.) / 256.
-            } else {
-                1.
-            };
+        let ([red, ..], a, nested) = sample_layer(&m.bitmap, Some(m), None, m.interpolate, u, v);
+        mask = if l.mask_mode == MASK_GRAY {
+            red / 255.0
+        } else {
+            a * nested
+        } / 255.0;
         if let Some(matte) = l.matte
-            && mask > 0.
+            && mask > 0.0
+            && alpha > 0.0
         {
             for (c, bg) in color.iter_mut().zip(matte) {
-                *c = ((*c - bg * (1. - mask)) / mask).clamp(0., 1.);
+                *c = ((*c / alpha - (1.0 - mask) * bg * 255.0) / mask).clamp(0.0, 255.0) * alpha;
             }
+        }
+        for c in &mut color {
+            *c *= mask;
         }
     }
     (color, alpha, mask)

@@ -258,29 +258,27 @@ fn is_builtin_standard_helvetica(data: &[u8]) -> bool {
 impl TextPainter {
     pub(super) fn new(settings: &InterpreterSettings, allow_fallback: bool) -> Self {
         let mut host = None;
-        let mut fallback = None;
-        if allow_fallback {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                fallback = Some(OutlineFace {
-                    data: FontSource::Static(native_fallback_bytes()),
-                    index: 0,
-                });
-            }
-            if let Some((data, index)) =
+        #[cfg(not(target_arch = "wasm32"))]
+        let fallback = allow_fallback.then(|| OutlineFace {
+            data: FontSource::Static(native_fallback_bytes()),
+            index: 0,
+        });
+        #[cfg(target_arch = "wasm32")]
+        let fallback = None;
+        if allow_fallback
+            && let Some((data, index)) =
                 (settings.font_resolver)(&FontQuery::Standard(StandardFont::Helvetica))
-                && FontRef::from_index(data.as_ref().as_ref(), index).is_ok()
-            {
-                #[cfg(not(target_arch = "wasm32"))]
-                let is_builtin = is_builtin_standard_helvetica(data.as_ref().as_ref());
-                #[cfg(target_arch = "wasm32")]
-                let is_builtin = false;
-                if !is_builtin {
-                    host = Some(OutlineFace {
-                        data: FontSource::Host(data),
-                        index,
-                    });
-                }
+            && FontRef::from_index(data.as_ref().as_ref(), index).is_ok()
+        {
+            #[cfg(not(target_arch = "wasm32"))]
+            let is_builtin = is_builtin_standard_helvetica(data.as_ref().as_ref());
+            #[cfg(target_arch = "wasm32")]
+            let is_builtin = false;
+            if !is_builtin {
+                host = Some(OutlineFace {
+                    data: FontSource::Host(data),
+                    index,
+                });
             }
         }
         Self {

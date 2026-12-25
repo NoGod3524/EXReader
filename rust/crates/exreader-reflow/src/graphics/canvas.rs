@@ -240,6 +240,8 @@ enum Source {
     Paint,
     Group,
     Image,
+    /// A sampled image whose RGB and alpha have already been quantized.
+    Texture,
 }
 
 enum Buffer {
@@ -906,7 +908,17 @@ impl<'a> Canvas<'a> {
         }
         let clip = unit(self.clip_value(x, y));
         let factor = opacity * self.state.soft.as_ref().map_or(1., |m| unit(m.at(x, y)));
-        if source == Source::Image {
+        if source == Source::Texture
+            && self
+                .layers
+                .last()
+                .is_none_or(|l| matches!(l.data, Buffer::Isolated(_)))
+        {
+            // A byte-backed canvas combines mask and clip first, then applies
+            // that coverage to the already packed source alpha.
+            let coverage = u16::from(byte(clip * factor));
+            p.alpha = unit((u16::from(byte(p.alpha)) * coverage / 255) as u8);
+        } else if source == Source::Image {
             // An isolated byte image folds opacity and the soft mask into
             // alpha before the destination clip is applied.
             let alpha = f64::from(byte(p.alpha * factor));
@@ -1582,6 +1594,18 @@ impl<'a> Canvas<'a> {
             let Some(inv) = inverse(matrix)? else {
                 return Ok(());
             };
+            // Use the SDK's order of operations at image edges. Scaling before
+            // the determinant can turn a negative coordinate into a positive
+            // one at a tap on the boundary. Keep the robust inverse for
+            // extreme scales where direct products underflow or overflow.
+            let [a, b, skew, d, tx, ty] = matrix;
+            let det = a * d - b * skew;
+            let inv = if det.is_normal() {
+                let [xx, xy, yx, yy] = [d, -b, -skew, a].map(|v| v / det);
+                [xx, xy, yx, yy, -(xx * tx + yx * ty), -(xy * tx + yy * ty)]
+            } else {
+                inv
+            };
             let space = c.group_space();
             let inks = inks.filter(|_| space == GROUP_CMYK);
             let mut r = c.clip_dirty().transformed_unit(matrix);
@@ -1597,41 +1621,62 @@ impl<'a> Canvas<'a> {
                 nested = mask.mask.as_deref();
             }
             c.charge(r.area().saturating_mul(cost))?;
+            // A knockout tracks alpha independently from object shape.
+            // Ordinary RGB images composite a quantized source pixel.
+            let source = if inks.is_none() && !c.layers.iter().any(|l| l.knockout) {
+                Source::Texture
+            } else {
+                Source::Paint
+            };
             let flags = c.state.alpha_source;
             for y in r.rows() {
                 c.check()?;
                 check_cancelled(control)?;
                 for x in r.columns() {
-                    let mut count = 0;
-                    let mut u = 0.;
-                    let mut v = 0.;
+                    // Accumulate premultiplied samples, including masks, before
+                    // converting the resulting source color to the group space.
+                    let mut color = [0.0; 4];
+                    let mut opacity = 0.0;
+                    let mut shape = 0.0;
                     for (dx, dy) in SAMPLES {
-                        let (a, b) = apply_matrix(inv, f64::from(x) + dx, f64::from(y) + dy);
-                        if (0.0..1.).contains(&a) && (0.0..1.).contains(&b) {
-                            count += 1;
-                            u += a;
-                            v += b;
+                        let (u, v) = apply_matrix(inv, f64::from(x) + dx, f64::from(y) + dy);
+                        if !(u.is_finite() && v.is_finite()) {
+                            return Err(Error::limit("Affine image sample exceeds precision"));
                         }
-                    }
-                    if count == 0 {
-                        continue;
-                    }
-                    let n = f64::from(count);
-                    let (color, intrinsic, mask) =
-                        sample_layer(src, layer, inks, interpolate, u / n, v / n);
-                    let f = n * 0.25;
-                    let shape =
-                        f * if flags & ALPHA_IMAGE_SHAPE != 0 {
-                            intrinsic
+                        if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+                            continue;
+                        }
+                        let (sample, intrinsic, mask) =
+                            sample_layer(src, layer, inks, interpolate, u, v);
+                        let weight = intrinsic * mask;
+                        for (sum, component) in color.iter_mut().zip(sample) {
+                            *sum += component;
+                        }
+                        opacity += weight;
+                        let mut area = if flags & ALPHA_IMAGE_SHAPE != 0 {
+                            intrinsic / 255.0
                         } else {
-                            1.
-                        } * if layer.is_some_and(|l| l.mask_mode == MASK_ALPHA)
+                            1.0
+                        };
+                        if layer.is_some_and(|l| l.mask_mode == MASK_ALPHA)
                             || flags & ALPHA_CONSTANT_SHAPE != 0
                         {
-                            mask
+                            area *= mask;
+                        }
+                        shape += area;
+                    }
+                    if shape == 0.0 {
+                        continue;
+                    }
+                    if opacity > 0.0 {
+                        // The RGB compositor receives straight byte colours. Native
+                        // ink groups retain all four continuous components.
+                        color = if inks.is_some() {
+                            color.map(|v| v / (255.0 * opacity))
                         } else {
-                            1.
+                            color.map(|v| unit((v / opacity + 0.5) as u8))
                         };
+                    }
                     let p = Element {
                         color: convert_source(
                             color,
@@ -1642,10 +1687,19 @@ impl<'a> Canvas<'a> {
                             },
                             space,
                         ),
-                        alpha: f * intrinsic * mask,
-                        shape,
+                        alpha: if source == Source::Texture {
+                            unit((opacity * alpha * 0.25 + 0.5) as u8)
+                        } else {
+                            opacity / (4.0 * 255.0)
+                        },
+                        shape: shape * 0.25,
                     };
-                    c.put(x, y, p, alpha, c.state.blend);
+                    let factor = if source == Source::Texture {
+                        1.0
+                    } else {
+                        alpha
+                    };
+                    c.composite(x, y, p, factor, c.state.blend, source);
                 }
             }
             Ok(())

@@ -1032,6 +1032,8 @@ enum Source {
     Group,
     /// An isolated RGB group painted as a byte image on a byte-backed surface.
     Image,
+    /// A sampled image whose RGB and alpha have already been quantized.
+    Texture,
 }
 
 enum Buffer {
@@ -1124,6 +1126,9 @@ fn validate_layer(mut layer: Option<&PdfImageLayer>, inks: Option<&Bitmap>) -> R
     Ok(())
 }
 
+/// Return premultiplied byte-channel sums, intrinsic byte alpha and
+/// normalized mask opacity. Keep these units through all four subpixels
+/// to avoid rounding between interpolation, mask application and blending.
 fn sample_layer(
     src: &Bitmap,
     layer: Option<&PdfImageLayer>,
@@ -1147,31 +1152,36 @@ fn sample_layer(
                 continue;
             }
             let rgba = src.pixel_rgba(x, y).unwrap_or_default();
-            let a = f64::from(rgba[3]) / 255.0 * wx * wy;
+            let a = f64::from(rgba[3]) * (wx * wy);
             let pixel = inks
                 .and_then(|img| img.pixel_rgba(x, y))
                 .unwrap_or([rgba[0], rgba[1], rgba[2], 0]);
             for (component, value) in color.iter_mut().zip(pixel) {
-                *component += a * f64::from(value) / 255.0;
+                *component += a * f64::from(value);
             }
             alpha += a;
         }
-    }
-    if alpha > 0.0 {
-        color = color.map(|v| v / alpha);
     }
     let mut mask = 1.0;
     if let Some(l) = layer
         && let Some(m) = l.mask.as_deref()
     {
-        let ([gray, ..], a, nested) = sample_layer(&m.bitmap, Some(m), None, m.interpolate, u, v);
-        mask = a * nested * if l.mask_mode == MASK_GRAY { gray } else { 1.0 };
+        let ([red, ..], a, nested) = sample_layer(&m.bitmap, Some(m), None, m.interpolate, u, v);
+        mask = if l.mask_mode == MASK_GRAY {
+            red / 255.0
+        } else {
+            a * nested
+        } / 255.0;
         if let Some(matte) = l.matte
             && mask > 0.0
+            && alpha > 0.0
         {
             for (c, bg) in color.iter_mut().zip(matte) {
-                *c = ((*c - bg * (1.0 - mask)) / mask).clamp(0.0, 1.0);
+                *c = ((*c / alpha - (1.0 - mask) * bg * 255.0) / mask).clamp(0.0, 255.0) * alpha;
             }
+        }
+        for c in &mut color {
+            *c *= mask;
         }
     }
     (color, alpha, mask)
@@ -1207,6 +1217,7 @@ pub struct PdfCanvas<'a> {
     pub(crate) tile_origin: Option<(u32, u32)>,
     display_text: bool,
     geometric_glyph: bool,
+    glyph_outline: bool,
     opaque_background: bool,
     bitmap: Bitmap,
     state: State,
@@ -1253,6 +1264,7 @@ impl<'a> PdfCanvas<'a> {
             tile_origin: None,
             display_text: false,
             geometric_glyph: false,
+            glyph_outline: false,
             opaque_background: config.background & 255 == 255,
             bitmap: Bitmap::filled(config.width, config.height, format, config.background)?,
             state: State::default(),
@@ -1509,7 +1521,12 @@ impl<'a> PdfCanvas<'a> {
         let pi = y as usize * self.width() as usize + x as usize;
         let clip = unit(self.clip_value(x, y, pi));
         let factor = opacity * self.state.soft.as_ref().map_or(1.0, |m| unit(m[pi]));
-        if source == Source::Image {
+        if source == Source::Texture && self.byte_backed() {
+            // A byte-backed canvas combines mask and clip first, then applies
+            // that coverage to the already packed source alpha.
+            let coverage = u16::from(byte(clip * factor));
+            p.alpha = unit((u16::from(byte(p.alpha)) * coverage / 255) as u8);
+        } else if source == Source::Image {
             // Opacity and the soft mask scale the image alpha before the clip.
             let alpha = f64::from(byte(p.alpha * factor));
             p.alpha = (alpha * clip).floor() / 255.0;
@@ -1607,6 +1624,18 @@ impl<'a> PdfCanvas<'a> {
             let Some(inv) = inverse_matrix(matrix)? else {
                 return Ok(());
             };
+            // Use the SDK's order of operations at image edges. Scaling before
+            // the determinant can turn a negative coordinate into a positive
+            // one at a tap on the boundary. Keep the robust inverse for
+            // extreme scales where direct products underflow or overflow.
+            let [a, b, skew, d, tx, ty] = matrix;
+            let det = a * d - b * skew;
+            let inv = if det.is_normal() {
+                let [xx, xy, yx, yy] = [d, -b, -skew, a].map(|v| v / det);
+                [xx, xy, yx, yy, -(xx * tx + yx * ty), -(xy * tx + yy * ty)]
+            } else {
+                inv
+            };
             let space = c.current_space();
             let inks = inks.filter(|_| space == GROUP_CMYK);
             let r = c.clipped().transformed_unit(matrix);
@@ -1621,6 +1650,13 @@ impl<'a> PdfCanvas<'a> {
                 nested = mask.mask.as_deref();
             }
             c.charge(r.area().saturating_mul(cost))?;
+            // A knockout tracks alpha independently from object shape.
+            // Ordinary RGB images composite a quantized source pixel.
+            let source = if inks.is_none() && !c.layers.iter().any(|l| l.knockout) {
+                Source::Texture
+            } else {
+                Source::Paint
+            };
             let flags = c.state.alpha_source;
             for y in r.rows() {
                 c.check()?;
@@ -1642,11 +1678,11 @@ impl<'a> PdfCanvas<'a> {
                             sample_layer(src, layer, inks, interpolate, u, v);
                         let weight = intrinsic * mask;
                         for (sum, component) in color.iter_mut().zip(sample) {
-                            *sum += component * weight;
+                            *sum += component;
                         }
                         opacity += weight;
                         let mut area = if flags & ALPHA_IMAGE_SHAPE != 0 {
-                            intrinsic
+                            intrinsic / 255.0
                         } else {
                             1.0
                         };
@@ -1661,7 +1697,13 @@ impl<'a> PdfCanvas<'a> {
                         continue;
                     }
                     if opacity > 0.0 {
-                        color = color.map(|v| v / opacity);
+                        // The RGB compositor receives straight byte colours. Native
+                        // ink groups retain all four continuous components.
+                        color = if inks.is_some() {
+                            color.map(|v| v / (255.0 * opacity))
+                        } else {
+                            color.map(|v| unit((v / opacity + 0.5) as u8))
+                        };
                     }
                     let p = Element {
                         color: convert_source(
@@ -1673,10 +1715,19 @@ impl<'a> PdfCanvas<'a> {
                             },
                             space,
                         ),
-                        alpha: opacity * 0.25,
+                        alpha: if source == Source::Texture {
+                            unit((opacity * alpha * 0.25 + 0.5) as u8)
+                        } else {
+                            opacity / (4.0 * 255.0)
+                        },
                         shape: shape * 0.25,
                     };
-                    c.put(x, y, p, alpha, c.state.blend);
+                    let factor = if source == Source::Texture {
+                        1.0
+                    } else {
+                        alpha
+                    };
+                    c.composite(x, y, p, factor, c.state.blend, source);
                 }
             }
             Ok(())
@@ -1693,18 +1744,19 @@ impl PdfDevice for PdfCanvas<'_> {
         inks: Option<([f64; 4], [f64; 4])>,
         simple: bool,
     ) -> Result<()> {
-        let [a, b, c, d, ..] = matrix;
-        if self.tile_origin.is_none()
-            || b != 0.
-            || c != 0.
-            || !(0.001..=0.016).contains(&a)
-            || !(0.001..=0.016).contains(&-d)
-            || style.flags != DRAW_FILL
+        if style.flags != DRAW_FILL
             || style.fill & 255 != 255
             || inks.is_some()
             || self.state.blend != PdfBlendMode::Normal
         {
             return self.path(path, matrix, style, inks);
+        }
+        let [a, b, c, d, ..] = matrix;
+        if b != 0. || c != 0. || !(0.001..=0.016).contains(&a) || !(0.001..=0.016).contains(&-d) {
+            self.glyph_outline = true;
+            let result = self.path(path, matrix, style, inks);
+            self.glyph_outline = false;
+            return result;
         }
         if simple {
             for pos in &mut matrix[4..] {
@@ -1965,13 +2017,7 @@ impl PdfDevice for PdfCanvas<'_> {
             } else {
                 // Coverage is only rasterized where the path can reach.
                 let near = bounds.around(path, matrix);
-                let cov = if ClipRect::from_path(path, IDENTITY).is_some() {
-                    // A rotated or sheared box still needs exact horizontal
-                    // spans, including when it bounds a transparency group.
-                    raster::scanlines_at(near, path, matrix, rule, 4)?
-                } else {
-                    raster::fill(near, path, matrix, rule)?
-                };
+                let cov = raster::fill(near, path, matrix, rule)?;
                 let mut data = vec![0; bounds.area()];
                 if near.area() > 0 {
                     for (y, row) in near.rows().zip(cov.chunks(near.width() as usize)) {
@@ -2047,8 +2093,10 @@ impl PdfDevice for PdfCanvas<'_> {
             }
             let mut fill = (style.flags & DRAW_FILL != 0)
                 .then(|| {
-                    if c.geometric_glyph {
-                        raster::scanlines(r, path, matrix, style.rule)
+                    if c.geometric_glyph || c.display_text {
+                        raster::smooth_fill(r, path, matrix, style.rule)
+                    } else if c.glyph_outline {
+                        raster::fill_glyph_outline(r, path, matrix, style.rule)
                     } else {
                         raster::fill(r, path, matrix, style.rule)
                     }
@@ -2064,7 +2112,7 @@ impl PdfDevice for PdfCanvas<'_> {
             let stroke = outline
                 .map(|p| {
                     raster::hairline(r, path, matrix, style)
-                        .map_or_else(|| raster::fill(r, &p, IDENTITY, PdfFillRule::NonZero), Ok)
+                        .map_or_else(|| raster::fill_stroke(r, &p, PdfFillRule::NonZero), Ok)
                 })
                 .transpose()?;
             let colors = [style.fill, style.stroke].map(u32::to_be_bytes);

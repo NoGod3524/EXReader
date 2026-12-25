@@ -11,6 +11,10 @@ const target = join(root, "target");
 const sdk = join(root, "wasm", "pkg");
 const bindgen = process.env.WASM_BINDGEN || "wasm-bindgen";
 const profile = process.argv.includes("--debug") ? "dev" : "wasm";
+const optimizeTransfer = process.argv.includes("--optimize-transfer");
+if (optimizeTransfer && (profile !== "wasm" || !(process.env.WASM_OPT || process.env.WASM_OPT_JS))) {
+  throw new Error("--optimize-transfer needs a production build with WASM_OPT or WASM_OPT_JS");
+}
 const env = { ...process.env, CARGO_TARGET_DIR: target, CARGO_INCREMENTAL: "0", CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || "3" };
 
 if (profile === "wasm") {
@@ -61,7 +65,15 @@ if (profile === "wasm" && (env.WASM_OPT || env.WASM_OPT_JS)) {
   // Keep the bindgen output intact until Binaryen produces a valid replacement.
   const input = join(sdk, "exreader_bg.wasm");
   const output = join(target, "wasm32-unknown-unknown", profile, "exreader_optimized.wasm");
-  const flags = [input, "-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int",
+  // Full -Oz optimizes the raw byte count but can reduce repetition helpful
+  // to Brotli. Fold common tails first and merge near-identical functions.
+  // The second round catches callers made equivalent by the first round.
+  const merge = ["--merge-similar-functions", "--duplicate-function-elimination",
+    "--remove-unused-module-elements"];
+  const passes = optimizeTransfer
+    ? ["--code-folding", "--duplicate-function-elimination", ...merge, ...merge]
+    : ["-Oz"];
+  const flags = [input, ...passes, "--enable-bulk-memory", "--enable-nontrapping-float-to-int",
     "--enable-sign-ext", "--enable-reference-types", "--enable-multivalue",
     "--strip-debug", "--strip-producers", "-o", output];
   if (env.WASM_OPT_JS) run(process.execPath, [env.WASM_OPT_JS, ...flags]);

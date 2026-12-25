@@ -150,11 +150,16 @@ pub(super) fn shape_run(face: &FontRef<'_>, text: &str) -> Vec<ShapedGlyph> {
             if gclass == 3 {
                 item.adv_x = 0.0;
             } else {
-                item.adv_x = f64::from(
+                // The annotation painter measures at 100 ppem with grid-
+                // fitted advances. Fit the base metrics before applying GPOS,
+                // whose adjustments remain fractional. Keep design units here
+                // so mark attachments and line wrapping use the same spacing.
+                let advance = f64::from(
                     metrics
                         .advance_width(GlyphId::from(item.gid))
                         .unwrap_or(0.0),
                 );
+                item.adv_x = (advance * 100.0 / upem).round() * upem / 100.0;
             }
         }
     }
@@ -1892,4 +1897,35 @@ fn lookup_kern_pair(pairs: &[u8], n_pairs: usize, key: u32) -> Option<i16> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn annotation_grid_fits_advances_before_pair_positioning() {
+        // Public exr_shape, default options with the 100 ppem size used by
+        // annotations. The widths include pair adjustments for re, ex and AV.
+        let font = include_bytes!("../../../../../bindings/assets/NotoSans-Regular.ttf");
+        let face = FontRef::from_index(font, 0).unwrap();
+        let samples: &[(&str, &[u8])] = &[
+            ("abcdef", &[56, 62, 48, 62, 56, 34]),
+            ("AVATAR", &[60, 56, 57, 49, 64, 62]),
+            ("Free text", &[52, 39, 56, 56, 26, 36, 54, 53, 36]),
+            ("2nd line", &[57, 62, 62, 26, 26, 26, 62, 56]),
+        ];
+        for &(text, expected) in samples {
+            let glyphs = shape_run(&face, text);
+            assert_eq!(glyphs.len(), expected.len(), "{text}");
+            for (glyph, &width) in glyphs.iter().zip(expected) {
+                let advance = glyph.advance_x * 100.0;
+                assert!(
+                    (advance - f64::from(width)).abs() < 1e-9,
+                    "{text} at {}: {advance} vs {width}",
+                    glyph.cluster
+                );
+            }
+        }
+    }
 }

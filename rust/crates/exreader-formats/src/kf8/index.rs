@@ -3,12 +3,12 @@
 //! Lazy KF8 directory and random access to PalmDOC record spans.
 
 use super::{
-    AssetSource, BookEntry, IndexItem, SourcePart, add_book_resource, build_kf8_navigation,
-    connect_assets, read_index, resolve_position_uri,
+    AssetSource, BookEntry, IndexItem, NavigationTarget, SourcePart, add_book_resource,
+    build_kf8_navigation, connect_assets, read_index, resolve_position_uri,
 };
 use crate::huff::{HuffDecoder, be16, be32, decode_palmdoc_limited};
 use crate::mobi::{decode_mobi_title, mobi_header_size, parse_mobi_metadata, strip_trailer};
-use crate::navigation::parse_epub_navigation;
+use crate::navigation::parse_epub_navigation_with_control;
 use crate::xml::parse_xml_chapter;
 use exreader_core::document::{
     Chapter, DocNavigation, Document, MAX_CHAPTERS, MAX_RESOURCE_BYTES, MAX_RESOURCES, NodeKind,
@@ -304,11 +304,11 @@ impl Kf8Index {
             &parts,
             &fragments,
             &refs,
-            be32(h, 244),
-            be32(h, 260),
+            h,
+            NavigationTarget::Publication,
         )?;
         if doc.has_ncx {
-            doc.navigation = parse_epub_navigation(&doc)?;
+            doc.navigation = parse_epub_navigation_with_control(&doc, control)?;
         }
         check_cancelled(control)?;
         Ok(Some(Self {
@@ -366,15 +366,11 @@ impl Kf8Index {
         Arc::clone(&self.directory)
     }
 
-    /// Authored KF8 navigation for a publication. The export NCX adds a
-    /// synthetic chapter list to guide-only books and assigns play orders.
-    /// Neither is present in the source navigation records.
+    /// Return authored entries without the intermediate NCX path or play orders.
     pub fn publication_navigation(&self) -> Vec<DocNavigation> {
-        let has_toc = be32(&self.header, 244) != u32::MAX;
         self.directory
             .navigation()
             .iter()
-            .filter(|entry| has_toc || entry.role != "toc")
             .cloned()
             .map(|mut entry| {
                 entry.base.clear();

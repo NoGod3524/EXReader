@@ -1501,15 +1501,25 @@ fn append_guide(
     Ok(())
 }
 
+// A reconstructed document needs an exportable NCX. A lazy publication
+// exposes only authored records, including when the guide fills the budget.
+#[derive(Clone, Copy)]
+enum NavigationTarget {
+    Document,
+    Publication,
+}
+
 fn build_kf8_navigation(
     doc: &mut Document,
     marks: &[SourceMark],
     parts: &[SourcePart],
     fragments: &[IndexItem],
     records: &[&[u8]],
-    first: u32,
-    guide: u32,
+    header: &[u8],
+    target: NavigationTarget,
 ) -> Result<()> {
+    let first = be32(header, 244);
+    let guide = be32(header, 260);
     if first == u32::MAX && guide == u32::MAX {
         return Ok(());
     }
@@ -1578,7 +1588,8 @@ fn build_kf8_navigation(
         "<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\"><head/><docTitle><text>Contents</text></docTitle><navMap>",
     );
     let mut depth = 0usize;
-    if first == u32::MAX {
+    let synthesize = first == u32::MAX && matches!(target, NavigationTarget::Document);
+    if synthesize {
         for (i, ch) in doc.chapters.iter().enumerate() {
             let _ = write!(
                 xml,
@@ -1618,7 +1629,7 @@ fn build_kf8_navigation(
         }
     }
     xml.push_str("</navMap>");
-    let base_count = if first == u32::MAX {
+    let base_count = if synthesize {
         doc.chapters.len()
     } else {
         table.len()
@@ -1912,8 +1923,8 @@ pub(crate) fn parse_kf8(
         &parts,
         &fragments,
         records,
-        be32(h, 244),
-        be32(h, 260),
+        h,
+        NavigationTarget::Document,
     )?;
     connect_assets(doc, records, shared, flows, None, false)?;
     let _ = std::mem::size_of::<Chapter>();

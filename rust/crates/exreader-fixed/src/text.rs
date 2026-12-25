@@ -252,6 +252,13 @@ pub(crate) fn global_font_manager() -> Result<Arc<FontManager>> {
     let entry = MANAGER.get_or_init(|| {
         let options = FontManagerOptions {
             flags: FONT_MANAGER_PLATFORM_DIRECTORIES,
+            // Match the generic families used by the Windows presentation reader.
+            #[cfg(windows)]
+            serif_families: Some("Times New Roman, Noto Serif SC, SimSun, Georgia".to_owned()),
+            #[cfg(windows)]
+            sans_serif_families: Some(
+                "Segoe UI, Arial, Noto Sans SC, Microsoft YaHei, SimHei".to_owned(),
+            ),
             ..FontManagerOptions::default()
         };
         FontManager::create(&options)
@@ -474,14 +481,15 @@ impl FontContext {
             } else {
                 let raw = std::fs::read(&info.path)
                     .map_err(|err| Error::io(format!("Cannot read font {}: {err}", info.path)))?;
+                // A collection may contribute several faces sharing a single blob.
+                if raw.len() > (128 * 1024 * 1024usize).saturating_sub(total) {
+                    return Err(Error::limit("Presentation font data exceeds 128 MiB"));
+                }
+                total += raw.len();
                 let arc = Arc::new(raw);
                 file_cache.insert(info.path.clone(), Arc::clone(&arc));
                 arc
             };
-            if bytes.len() > 128 * 1024 * 1024usize.saturating_sub(total) {
-                continue;
-            }
-            total += bytes.len();
             let local = inputs.len();
             inputs.push(FontInput {
                 data: bytes,
@@ -571,8 +579,22 @@ struct RawGlyph {
     color: u32,
     flags: u32,
     advance: f64,
+    tracking: f64,
     offset_x: f64,
     offset_y: f64,
+}
+
+impl RawGlyph {
+    /// Fit the design advance before adding synthetic weight and tracking.
+    fn fit(&mut self) {
+        let base = self.advance.round().max(0.);
+        let strength = if base > 0. && self.flags & GLYPH_BOLD != 0 {
+            ((self.size.round() * 64. - 1.).max(0.) / 24.).floor() / 64.
+        } else {
+            0.
+        };
+        self.advance = (base + strength + self.tracking).max(0.);
+    }
 }
 
 struct LineDraft {
@@ -580,24 +602,16 @@ struct LineDraft {
     forced: bool,
 }
 
-fn metrics_height(font_set: Option<&FontSet>, face: usize, size: f64) -> f64 {
+/// The fixed-page flow fits ascent and descent separately to the font grid.
+/// Leading comes from the paragraph rather than the font's line gap.
+fn metrics(font_set: Option<&FontSet>, face: usize, size: f64) -> (f64, f64) {
     if let Some(font) = font_set
-        && let Ok(metrics) = font.metrics(face)
+        && let Ok(m) = font.metrics(face)
     {
-        let h =
-            (metrics.ascent_em - metrics.descent_em + metrics.line_gap_em).max(0.5) * size as f32;
-        return f64::from(h);
+        let fitted = |em: f32| f64::from((em * size as f32).ceil());
+        return (fitted(m.ascent_em), fitted(m.descent_em.abs()));
     }
-    size * 1.2
-}
-
-fn metrics_ascent(font_set: Option<&FontSet>, face: usize, size: f64) -> f64 {
-    if let Some(font) = font_set
-        && let Ok(metrics) = font.metrics(face)
-    {
-        return f64::from(metrics.ascent_em.max(0.5)) * size;
-    }
-    size * 0.9
+    (size * 0.8, size * 0.2)
 }
 
 fn shape_piece(
@@ -643,17 +657,24 @@ fn shape_piece(
         }
         let mut options = ShapeOptions::new(scaled_size as f32);
         options.language = style.language;
+        // The outline already includes the selected face's native weight and slant.
+        let metrics = font_set.metrics(face)?;
+        let mut flags = style.flags;
+        if metrics.weight >= 600 {
+            flags &= !GLYPH_BOLD;
+        }
+        if metrics.is_italic {
+            flags &= !GLYPH_ITALIC;
+        }
+        options.style_flags = flags & (GLYPH_BOLD | GLYPH_ITALIC);
         let shaped = font_set.shape_for_layout(face, piece, &options, false)?;
         let mut last_cluster = None;
-        for glyph in shaped {
+        let mut shaped = shaped.into_iter().peekable();
+        while let Some(glyph) = shaped.next() {
             let cp = piece
                 .get(glyph.start..)
                 .and_then(|s| s.chars().next())
                 .map_or(' ' as u32, |c| c as u32);
-            let mut advance = f64::from(glyph.advance_x);
-            if style.tracking != 0.0 {
-                advance += style.tracking;
-            }
             out.push(RawGlyph {
                 cluster_start: last_cluster.replace(glyph.start) != Some(glyph.start),
                 codepoint: cp,
@@ -661,8 +682,13 @@ fn shape_piece(
                 face,
                 size: scaled_size,
                 color: style.color,
-                flags: style.flags,
-                advance,
+                flags,
+                advance: f64::from(glyph.advance_x),
+                tracking: if shaped.peek().is_some_and(|next| next.start == glyph.start) {
+                    0.
+                } else {
+                    style.tracking
+                },
                 offset_x: f64::from(glyph.offset_x),
                 offset_y: f64::from(glyph.offset_y),
             });
@@ -729,6 +755,7 @@ fn layout_paragraph(
         }
         let mut style = run.style.clone();
         style.size *= body.scale;
+        style.tracking *= body.scale;
         let mut piece_start = 0usize;
         for (idx, ch) in run.text.char_indices() {
             if matches!(ch, '\n' | '\r' | '\u{000b}') {
@@ -772,6 +799,7 @@ fn layout_paragraph(
     let bullet_style_scaled = {
         let mut style = bullet_style(paragraph);
         style.size *= body.scale;
+        style.tracking = 0.;
         style
     };
     let bullet_prefix_width = if paragraph.style.bullet.is_some() {
@@ -801,8 +829,14 @@ fn layout_paragraph(
     let line_origin = origin_x + paragraph.style.margin + text_offset;
     let max_width = (box_width - paragraph.style.margin - text_offset).max(1.0);
     let wrap = body.wrap;
+    let first_indent = if paragraph.style.bullet.is_none() {
+        paragraph.style.indent
+    } else {
+        0.
+    };
     let mut visual_lines: Vec<LineDraft> = Vec::new();
-    for line in lines {
+    for mut line in lines {
+        line.glyphs.iter_mut().for_each(RawGlyph::fit);
         if line.glyphs.is_empty() {
             visual_lines.push(LineDraft {
                 glyphs: Vec::new(),
@@ -815,7 +849,11 @@ fn layout_paragraph(
             continue;
         }
         let mut cur: Vec<RawGlyph> = Vec::new();
-        let mut cur_width = 0.0f64;
+        let mut cur_width = if visual_lines.is_empty() {
+            first_indent
+        } else {
+            0.
+        };
         let mut last_break = None;
         for glyph in line.glyphs {
             let is_space = matches!(glyph.codepoint, 32 | 9);
@@ -825,8 +863,7 @@ fn layout_paragraph(
             {
                 last_break = Some(cur.len());
             }
-            if !is_space
-                && glyph.cluster_start
+            if glyph.cluster_start
                 && !cur.is_empty()
                 && cur_width + glyph.advance > max_width + 0.001
             {
@@ -892,28 +929,33 @@ fn layout_paragraph(
             };
             (face, base_scaled.max(1.0))
         };
-        let natural_height = if draft.glyphs.is_empty() {
-            metrics_height(font_set.map(Arc::as_ref), first_face, max_size)
+        let font = font_set.map(Arc::as_ref);
+        let (ascent, descent) = if draft.glyphs.is_empty() {
+            metrics(font, first_face, max_size)
         } else {
             draft
                 .glyphs
                 .iter()
-                .map(|g| metrics_height(font_set.map(Arc::as_ref), g.face, g.size))
-                .fold(0.0, f64::max)
+                .map(|g| metrics(font, g.face, g.size))
+                .fold((0.0_f64, 0.0_f64), |(a, d), (up, down)| {
+                    (a.max(up), d.max(down))
+                })
         };
+        let natural_height = (ascent + descent).max(max_size);
         let mut advance = if paragraph.style.line_pct {
             natural_height * paragraph.style.line
         } else {
             paragraph.style.line
         };
         advance *= 1.0 - body.line_reduction;
-        let baseline = *y + metrics_ascent(font_set.map(Arc::as_ref), first_face, max_size);
+        let baseline = *y + ascent + (natural_height - ascent - descent) * 0.5;
         if first_line_baseline.is_none() {
             first_line_baseline = Some(baseline);
         }
-        let mut shift = 0.0;
+        let indent = if line_index == 0 { first_indent } else { 0. };
+        let mut shift = indent;
         if paragraph.style.align == 1 {
-            shift = (max_width - line_width) / 2.0;
+            shift = f64::midpoint(max_width - line_width, indent);
         } else if paragraph.style.align == 2 {
             shift = max_width - line_width;
         }
@@ -1047,14 +1089,6 @@ pub(crate) fn layout_body(
     })
 }
 
-fn push_rect_path(path: &mut Vec<PathSegment>, x0: f64, y0: f64, x1: f64, y1: f64) {
-    path.push(PathSegment::move_to(x0, y0));
-    path.push(PathSegment::line_to(x1, y0));
-    path.push(PathSegment::line_to(x1, y1));
-    path.push(PathSegment::line_to(x0, y1));
-    path.push(PathSegment::close());
-}
-
 fn transform_segment(segment: &PathSegment, m: [f64; 6]) -> PathSegment {
     let transform = |p: PathPoint| {
         PathPoint::new(
@@ -1101,7 +1135,7 @@ pub(crate) fn draw_text_layout(
     for batch in layout.glyphs.chunks(batch_size) {
         let mut groups: HashMap<GroupKey, (Vec<PathSegment>, Vec<PathSegment>)> = HashMap::new();
         for glyph in batch {
-            if glyph.codepoint == 32 || glyph.codepoint == 9 {
+            if matches!(glyph.codepoint, 32 | 9) && glyph.flags & GLYPH_UNDERLINE == 0 {
                 continue;
             }
             if glyph.flags & 4 != 0 {
@@ -1113,18 +1147,9 @@ pub(crate) fn draw_text_layout(
                 size_bits: glyph.size.to_bits(),
             };
             let entry = groups.entry(key).or_default();
-            if glyph.glyph == 0 {
-                push_rect_path(
-                    &mut entry.0,
-                    glyph.x + glyph.size * 0.1,
-                    glyph.baseline - glyph.size * 0.75,
-                    glyph.x + glyph.size * 0.75,
-                    glyph.baseline,
-                );
-                continue;
-            }
+            // Glyph zero is the selected face's .notdef outline.
             let path = font.glyph_outline(glyph.face, glyph.glyph)?;
-            if path.is_empty() {
+            if path.is_empty() && glyph.flags & GLYPH_UNDERLINE == 0 {
                 continue;
             }
             let mut g = Glyph {

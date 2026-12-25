@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT
+//! Page bounds must survive the PDF page-tree walk at double precision.
+use exreader_core::fixed::FixedDocument;
+use exreader_pdf::{PdfDocument, PdfOpenOptions};
+use std::fmt::Write as _;
+
+#[test]
+fn inherited_page_boxes_preserve_fractional_components() {
+    let mut pdf = String::from("%PDF-1.7\n");
+    let mut xref = String::from("xref\n0 7\n0000000000 65535 f \n");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 2 /MediaBox 6 0 R >>",
+        "<< /Type /Pages /Parent 2 0 R /Kids [4 0 R 5 0 R] /Count 2 /CropBox [901.4 823.1234567 0.1234567 0.75] >>",
+        "<< /Type /Page /Parent 3 0 R >>",
+        "<< /Type /Page /Parent 3 0 R /CropBox [1.125 1.5 289.4444444 1200] >>",
+        "[0 0 594.9876543 853.5432167]",
+    ];
+    for (i, obj) in objects.iter().enumerate() {
+        writeln!(xref, "{:010} 00000 n ", pdf.len()).unwrap();
+        writeln!(pdf, "{} 0 obj\n{obj}\nendobj", i + 1).unwrap();
+    }
+    let start = pdf.len();
+    writeln!(
+        pdf,
+        "{xref}trailer << /Root 1 0 R /Size 7 >>\nstartxref\n{start}\n%%EOF"
+    )
+    .unwrap();
+    let doc = PdfDocument::open_memory(pdf.as_bytes(), &PdfOpenOptions::default(), None).unwrap();
+    for (i, expected) in [
+        [0.123_456_7, 0.75, 594.987_654_3, 823.123_456_7],
+        [1.125, 1.5, 289.444_444_4, 853.543_216_7],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let actual = doc.page_at(i).unwrap().geometry.bounds;
+        for (a, b) in actual.into_iter().zip(expected) {
+            assert!((a - b).abs() < 1e-10, "page {i}, {a} vs {b}");
+        }
+    }
+}

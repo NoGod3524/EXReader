@@ -33,8 +33,8 @@ pub(crate) trait Backend: FixedDocument + std::any::Any {
     fn page_info(&self, index: usize, _c: Option<&Control<'_>>) -> Result<FixedPage> {
         self.page_at(index)
     }
-    fn load_legacy(&self, page: usize, c: Option<&Control<'_>>) -> Result<FixedText> {
-        self.load_text(page, c)
+    fn has_text_provider(&self) -> bool {
+        true
     }
     fn draw(
         &self,
@@ -418,12 +418,8 @@ impl Host {
     }
 }
 impl Backend for Host {
-    fn load_legacy(&self, page: usize, c: Option<&Control<'_>>) -> Result<FixedText> {
-        self.check_page(page)?;
-        if self.text.is_none() {
-            return Err(Error::format("Missing text provider"));
-        }
-        self.load_text(page, c)
+    fn has_text_provider(&self) -> bool {
+        self.text.is_some()
     }
     fn memory_size(&self) -> usize {
         size_of::<Self>()
@@ -718,6 +714,37 @@ pub unsafe extern "C" fn exr_fixed_memory_size(document: *const exr_fixed_docume
     unsafe { value(0, || Ok(get(document)?.memory_size())) }
 }
 
+/// Validate the page and provider before polling. Only the original snapshot
+/// getter classifies a missing callback as a format error.
+unsafe fn text_operation<T>(
+    document: *const exr_fixed_document,
+    page: usize,
+    control: *const exr_control,
+    legacy: bool,
+    call: impl FnOnce(&dyn Backend, Option<&Control<'_>>) -> Result<T>,
+) -> Result<T> {
+    // SAFETY: document and control are live for this synchronous operation.
+    unsafe {
+        let d = get(document)?;
+        let _active = d.gate.enter(control)?;
+        if page >= d.pages.len() {
+            return Err(Error::argument("Invalid fixed text page"));
+        }
+        if !d.backend.has_text_provider() {
+            return Err(if legacy {
+                Error::format("Fixed document has no text provider")
+            } else {
+                Error::unsupported("Fixed document has no text provider")
+            });
+        }
+        controlled(control, |c| {
+            let result = call(&*d.backend, c)?;
+            check_cancelled(c)?;
+            Ok(result)
+        })
+    }
+}
+
 const _: crate::contracts::exr_fixed_load_text = exr_fixed_load_text;
 /// # Safety
 /// Follow the pointer, ownership and callback requirements in the SDK header.
@@ -733,7 +760,9 @@ pub unsafe extern "C" fn exr_fixed_load_text(
     unsafe {
         status(error, || {
             let out = output(out)?;
-            let t = operation(document, control, |d, c| d.backend.load_legacy(page, c))?;
+            let t = text_operation(document, page, control, true, |backend, c| {
+                backend.load_text(page, c)
+            })?;
             *out = give::<exr_fixed_text>(t);
             Ok(())
         })
@@ -755,7 +784,9 @@ pub unsafe extern "C" fn exr_fixed_page_text(
     unsafe {
         status(error, || {
             let out = output(out)?;
-            let t = operation(document, control, |d, c| d.backend.page_text(page, c))?;
+            let t = text_operation(document, page, control, false, |backend, c| {
+                backend.page_text(page, c)
+            })?;
             *out = give::<exr_fixed_text>(t);
             Ok(())
         })
@@ -848,8 +879,15 @@ pub unsafe extern "C" fn exr_fixed_character_at(
             out.start = usize::MAX;
             out.end = usize::MAX;
             let ch = ch?;
-            let (r, v) = operation(document, control, |d, c| {
-                d.backend.character_at(page, x, y, c)
+            if !x.is_finite()
+                || !y.is_finite()
+                || x.abs() > Limits::MAX_COORD
+                || y.abs() > Limits::MAX_COORD
+            {
+                return Err(Error::argument("Invalid character hit input/output"));
+            }
+            let (r, v) = text_operation(document, page, control, false, |backend, c| {
+                backend.character_at(page, x, y, c)
             })?;
             *out = region_view(r);
             *ch = v.into();
@@ -882,8 +920,23 @@ pub unsafe extern "C" fn exr_document_search(
                 end_page: usize::MAX,
                 end_offset: usize::MAX,
             };
-            if let Some(m) = operation(document, control, |d, c| {
-                d.backend.search(offset, string(needle)?, c)
+            let d = get(document)?;
+            let _active = d.gate.enter(control)?;
+            if needle.is_null() || *needle == 0 {
+                return Err(Error::argument("Missing or empty search query"));
+            }
+            // Check the byte limit before cancellation or UTF-8 validation.
+            let len = (1..=Limits::MAX_QUERY)
+                .find(|&i| *needle.add(i) == 0)
+                .ok_or_else(|| Error::limit("Search query exceeds 1 MiB"))?;
+            if let Some(m) = controlled(control, |c| {
+                let query = text(needle, len, Limits::MAX_QUERY)?;
+                if !d.backend.has_text_provider() {
+                    return Err(Error::unsupported("Fixed document has no text provider"));
+                }
+                let result = d.backend.search(offset, query, c)?;
+                check_cancelled(c)?;
+                Ok(result)
             })? {
                 *out = exr_search_match {
                     start: m.start,

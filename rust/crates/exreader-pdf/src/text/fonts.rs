@@ -4,16 +4,30 @@ use super::{Array, Dict, Name, Object, Stream, TextRegion, UntypedIter};
 use exreader_core::error::{Error, Limits, Result};
 use std::collections::HashMap;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FontKind {
+    Type1,
+    TrueType,
+    Type3,
+    CidType0,
+    CidType2,
+    Other,
+}
+
 pub(crate) struct Metrics {
+    pub(super) kind: FontKind,
     pub composite: bool,
+    pub(super) identity_cid: bool,
+    pub(super) embedded: bool,
     pub unicode_codes: bool,
     pub plot_labels: bool,
     pub hidden_bytes: bool,
     pub host_name: Option<String>,
     pub index_candidate: Option<u32>,
     pub extents: [f64; 2],
-    pub type3: Option<([f64; 6], [f64; 4])>,
+    pub(super) type3_quad: Option<[f64; 8]>,
     family: String,
+    simple_widths: Option<Box<[f64; 256]>>,
     widths: Vec<(u32, u32, f64)>,
     default_width: f64,
     symbolic_latin: Option<bool>,
@@ -21,6 +35,7 @@ pub(crate) struct Metrics {
     explicit: HashMap<u32, String>,
     vertical_default: [f64; 2],
     vertical_ranges: Vec<(u32, u32, [f64; 3])>,
+    latin_bounds: Option<Box<[[f64; 2]; 94]>>,
 }
 impl Metrics {
     pub(crate) fn read(dict: &Dict<'_>) -> Result<Self> {
@@ -37,16 +52,71 @@ impl Metrics {
             .get::<Array<'_>>(b"DescendantFonts")
             .and_then(|a| a.iter::<Dict<'_>>().next());
         let font = descendant.as_ref().unwrap_or(dict);
-        let mut extents = [-200., 800.];
-        if let Some(desc) = font.get::<Dict<'_>>(b"FontDescriptor")
-            && let (Some(low), Some(high)) =
-                (desc.get::<f64>(b"Descent"), desc.get::<f64>(b"Ascent"))
-            && low <= 0.
-            && high > 0.
-            && high - low < 4096.
-        {
-            extents = [low, high];
+        let composite = descendant.is_some();
+        let subtype = font.get::<Name<'_>>(b"Subtype");
+        let kind = match subtype.as_deref() {
+            Some(b"Type1" | b"MMType1") => FontKind::Type1,
+            Some(b"TrueType") => FontKind::TrueType,
+            Some(b"Type3") => FontKind::Type3,
+            Some(b"CIDFontType0") => FontKind::CidType0,
+            Some(b"CIDFontType2") => FontKind::CidType2,
+            _ => FontKind::Other,
+        };
+        let encoding = dict.get::<Name<'_>>(b"Encoding");
+        let identity_cid =
+            composite && matches!(encoding.as_deref(), Some(b"Identity-H" | b"Identity-V"));
+        let vertical_encoding = composite
+            && (encoding.as_deref().is_some_and(|n| n.ends_with(b"-V"))
+                || dict
+                    .get::<Stream<'_>>(b"Encoding")
+                    .and_then(|s| s.dict().get::<f64>(b"WMode"))
+                    .is_some_and(|w| (0.5..=1.5).contains(&w)));
+        let descriptor = font.get::<Dict<'_>>(b"FontDescriptor");
+        let mut ascent = 800.0;
+        let mut descent = -200.0;
+        if let Some(desc) = descriptor.as_ref() {
+            let mut oversized_box = false;
+            if let Some(box_arr) = desc.get::<[f64; 4]>(b"FontBBox")
+                && box_arr.iter().all(|v| v.is_finite() && v.abs() <= 1e7)
+                && box_arr[0] <= box_arr[2]
+                && box_arr[1] <= box_arr[3]
+            {
+                let height = box_arr[3] - box_arr[1];
+                oversized_box = box_arr[2] - box_arr[0] > 2000.0
+                    && (height > 2000.0 || (composite && height >= 1500.0));
+                if box_arr[1] < box_arr[3] {
+                    ascent = box_arr[3];
+                    descent = box_arr[1];
+                }
+            }
+            let metric = |key: &[u8]| {
+                desc.get::<f64>(key)
+                    .filter(|v| v.is_finite() && v.abs() <= Limits::MAX_COORD)
+            };
+            let explicit_ascent = metric(b"Ascent");
+            let explicit_descent = metric(b"Descent");
+            let mut a = explicit_ascent.unwrap_or(ascent);
+            let mut d = explicit_descent.unwrap_or(descent);
+            // Keep the declared midline and use one em for the logical text cell
+            // only when both metrics repeat an oversized, centered font box.
+            if oversized_box
+                && (composite || kind == FontKind::TrueType)
+                && !vertical_encoding
+                && explicit_ascent == Some(ascent)
+                && explicit_descent == Some(descent)
+            {
+                let center = a.midpoint(d);
+                if center > 0.0 && center < 500.0 {
+                    a = center + 500.0;
+                    d = center - 500.0;
+                }
+            }
+            if a > d {
+                ascent = a;
+                descent = d;
+            }
         }
+        let extents = [descent, ascent];
         let mut differences = HashMap::new();
         if let Some(entries) = dict
             .get::<Dict<'_>>(b"Encoding")
@@ -193,7 +263,7 @@ impl Metrics {
                 }
             }
         }
-        let type3 = if dict.get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Type3") {
+        let type3 = if kind == FontKind::Type3 {
             dict.get::<[f64; 6]>(b"FontMatrix")
                 .zip(dict.get::<[f64; 4]>(b"FontBBox"))
         } else {
@@ -202,26 +272,135 @@ impl Metrics {
         if let Some((matrix, bbox)) = type3 {
             super::type3::supplement(dict, matrix, bbox, &differences, &mut explicit);
         }
-        let encoding = dict.get::<Name<'_>>(b"Encoding");
-        let subtype = font.get::<Name<'_>>(b"Subtype");
+        let type3_quad = type3.and_then(|(matrix, mut bbox)| {
+            if !matrix.iter().all(|v| v.is_finite()) || !bbox.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            // With a reflected vertical axis some producers list y in page order.
+            // Normalize the box only. The glyph still uses the original matrix.
+            if bbox[1] > bbox[3]
+                && matrix[0] > 0.0
+                && matrix[1] == 0.0
+                && matrix[2] == 0.0
+                && matrix[3] < 0.0
+            {
+                bbox.swap(1, 3);
+            }
+            if bbox[0] > bbox[2] || bbox[1] > bbox[3] {
+                return None;
+            }
+            let m = matrix.map(|v| v * 1000.0);
+            let xs = [bbox[0], bbox[2], bbox[2], bbox[0]];
+            let ys = [bbox[1], bbox[1], bbox[3], bbox[3]];
+            let mut quad = [0.0; 8];
+            for i in 0..4 {
+                quad[i * 2] = m[0] * xs[i] + m[2] * ys[i] + m[4];
+                quad[i * 2 + 1] = m[1] * xs[i] + m[3] * ys[i] + m[5];
+            }
+            Some(quad)
+        });
+        let simple_widths = if !composite
+            && let (Some(values), Some(first), Some(last)) = (
+                dict.get::<Array<'_>>(b"Widths"),
+                dict.get::<f64>(b"FirstChar"),
+                dict.get::<f64>(b"LastChar"),
+            )
+            && first.fract() == 0.0
+            && last.fract() == 0.0
+            && (0.0..=255.0).contains(&first)
+            && (0.0..=255.0).contains(&last)
+            && first <= last
+        {
+            let missing = descriptor
+                .as_ref()
+                .and_then(|d| d.get::<f64>(b"MissingWidth"))
+                .filter(|v| v.is_finite() && v.abs() <= 1e7)
+                .unwrap_or(0.0);
+            let mut table = Box::new([missing; 256]);
+            let start = first as usize;
+            let end = last as usize;
+            let mut valid = true;
+            for (i, w) in values.iter::<f64>().take(end - start + 1).enumerate() {
+                if !w.is_finite() || w.abs() > 1e7 {
+                    valid = false;
+                    break;
+                }
+                table[start + i] = w;
+            }
+            if valid {
+                if let Some((matrix, _)) = type3 {
+                    let scale = matrix[0] * 1000.0;
+                    for w in &mut *table {
+                        *w *= scale;
+                    }
+                }
+                Some(table)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let mapped = dict.contains_key(b"ToUnicode");
-        let descriptor = font.get::<Dict<'_>>(b"FontDescriptor");
         let embedded = descriptor.as_ref().is_some_and(|d| {
             [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
                 .iter()
                 .any(|k| d.contains_key(k))
         });
-        if mapped
-            && descendant.is_some()
-            && let Some(stream) = descriptor
+        let font_file2 = || {
+            descriptor
                 .as_ref()
                 .and_then(|d| d.get::<Stream<'_>>(b"FontFile2"))
-            && let Ok(data) = stream.decoded_data()
-            && let Some(face) = super::alternates::face(&data, &family)
+                .and_then(|s| s.decoded_data().ok())
+        };
+        if mapped
+            && composite
+            && let Some(data) = font_file2().as_deref()
+            && let Some(face) = super::alternates::face(data, &family)
         {
             explicit.extend(super::alternates::repair(dict, font, &face)?);
         }
+        let latin_bounds = if kind == FontKind::TrueType && embedded {
+            let [lo, hi] = extents;
+            let center = lo.midpoint(hi);
+            let flags = descriptor
+                .as_ref()
+                .and_then(|d| d.get::<u32>(b"Flags"))
+                .unwrap_or(0);
+            let cap_height = descriptor
+                .as_ref()
+                .and_then(|d| d.get::<f64>(b"CapHeight"))
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or_else(|| standard_cap_height(&family));
+            let win_ansi = encoding.as_deref() == Some(b"WinAnsiEncoding")
+                || dict
+                    .get::<Dict<'_>>(b"Encoding")
+                    .and_then(|e| e.get::<Name<'_>>(b"BaseEncoding"))
+                    .as_deref()
+                    == Some(b"WinAnsiEncoding")
+                || (!dict.contains_key(b"Encoding") && (flags & 4) == 0);
+            if hi - lo >= 1500.0
+                && hi > 1000.0
+                && center > 0.0
+                && center < 500.0
+                && cap_height > 0.0
+                && cap_height <= center + 500.0
+                && (flags & 4) == 0
+                && win_ansi
+                && let Some(data) = font_file2().as_deref()
+            {
+                compute_latin_bounds(data, &family, extents, &differences)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         Ok(Self {
+            kind,
+            composite,
+            identity_cid,
+            embedded,
             host_name: embedded
                 .then(|| {
                     descendant
@@ -256,19 +435,32 @@ impl Metrics {
                         && (0.0..32.).contains(v)
                 })
                 .map(|v| v as u32),
-            type3,
+            type3_quad,
             family,
+            simple_widths,
             symbolic_latin,
             widths,
             default_width: font.get::<f64>(b"DW").unwrap_or(1000.),
-            composite: descendant.is_some(),
             unicode_codes,
             extents,
             differences,
             explicit,
             vertical_default: font.get::<[f64; 2]>(b"DW2").unwrap_or([880., -1000.]),
             vertical_ranges,
+            latin_bounds,
         })
+    }
+
+    /// An explicit CID width may be used to fit ink, unlike an implicit DW.
+    pub(crate) fn declared_width(&self, code: u32) -> Option<f64> {
+        if !self.identity_cid {
+            return None;
+        }
+        let end = self.widths.partition_point(|row| row.0 <= code);
+        self.widths[..end]
+            .last()
+            .filter(|row| row.1 >= code)
+            .map(|row| row.2)
     }
 
     pub(super) fn width(&self, code: u32) -> f64 {
@@ -277,6 +469,45 @@ impl Metrics {
             .last()
             .filter(|row| row.1 >= code)
             .map_or(self.default_width, |row| row.2)
+    }
+
+    pub(super) fn advance_width(&self, code: u32, fallback: f64) -> f64 {
+        if self.composite {
+            if self.identity_cid {
+                self.width(code)
+            } else if self.widths.is_empty() {
+                self.default_width
+            } else {
+                fallback
+            }
+        } else if let Some(table) = self.simple_widths.as_deref()
+            && code <= 255
+        {
+            table[code as usize]
+        } else {
+            fallback
+        }
+    }
+
+    pub(super) fn needs_type1_bounds(&self) -> bool {
+        self.kind == FontKind::Type1
+            && self.embedded
+            && self.extents[0] < -1500.0
+            && self.extents[1] > 0.0
+            && self.extents[1] - self.extents[0] > 2000.0
+    }
+
+    pub(super) fn latin_extents(&self, code: u32, text: &str) -> Option<[f64; 2]> {
+        let table = self.latin_bounds.as_deref()?;
+        if (33..=126).contains(&code)
+            && text.len() == 1
+            && u32::from(text.as_bytes()[0]) == code
+            && !self.differences.contains_key(&code)
+        {
+            Some(table[(code - 33) as usize])
+        } else {
+            None
+        }
     }
 
     pub(crate) fn vertical(&self, code: u32, advance: f64) -> [f64; 3] {
@@ -500,4 +731,122 @@ fn symbolic_latin(dict: &Dict<'_>, family: &str) -> Option<bool> {
                 id.is_some() && windows.map_codepoint(0xf000 + code) == id
             }),
     )
+}
+
+fn standard_cap_height(name: &str) -> f64 {
+    match name {
+        "Helvetica" | "Helvetica-Bold" | "Helvetica-Oblique" | "Helvetica-BoldOblique" => 718.0,
+        "Courier" | "Courier-Bold" | "Courier-Oblique" | "Courier-BoldOblique" => 562.0,
+        "Times-Roman" => 662.0,
+        "Times-Italic" => 653.0,
+        "Times-Bold" => 676.0,
+        "Times-BoldItalic" => 669.0,
+        _ => 0.0,
+    }
+}
+
+fn compute_latin_bounds(
+    data: &[u8],
+    family: &str,
+    extents: [f64; 2],
+    differences: &HashMap<u32, String>,
+) -> Option<Box<[[f64; 2]; 94]>> {
+    use skrifa::MetadataProvider as _;
+    use skrifa::instance::{LocationRef, Size};
+    use skrifa::outline::{DrawSettings, OutlinePen};
+    use skrifa::raw::TableProvider as _;
+
+    struct YBounds {
+        min_y: f64,
+        max_y: f64,
+        has_point: bool,
+    }
+    impl YBounds {
+        fn include(&mut self, y: f32) {
+            let y = f64::from(y);
+            if self.has_point {
+                self.min_y = self.min_y.min(y);
+                self.max_y = self.max_y.max(y);
+            } else {
+                self.min_y = y;
+                self.max_y = y;
+                self.has_point = true;
+            }
+        }
+    }
+    impl OutlinePen for YBounds {
+        fn move_to(&mut self, _: f32, y: f32) {
+            self.include(y);
+        }
+        fn line_to(&mut self, _: f32, y: f32) {
+            self.include(y);
+        }
+        fn quad_to(&mut self, _: f32, cy: f32, _: f32, y: f32) {
+            self.include(cy);
+            self.include(y);
+        }
+        fn curve_to(&mut self, _: f32, cy1: f32, _: f32, cy2: f32, _: f32, y: f32) {
+            self.include(cy1);
+            self.include(cy2);
+            self.include(y);
+        }
+        fn close(&mut self) {}
+    }
+
+    let face = super::alternates::face(data, family)?;
+    let upem = f64::from(face.head().ok()?.units_per_em());
+    if upem <= 0.0 {
+        return None;
+    }
+    let scale = 1000.0 / upem;
+    let [lo, hi] = extents;
+    let center = lo.midpoint(hi);
+    let charmap = face.charmap();
+    let loca = face.loca(None).ok();
+    let glyf = face.glyf().ok();
+    let outlines = face.outline_glyphs();
+    let mut table = Box::new([extents; 94]);
+    let mut changed = false;
+    for code in 33u32..=126 {
+        if differences.contains_key(&code) {
+            continue;
+        }
+        let Some(gid) = charmap.map(code) else {
+            continue;
+        };
+        if gid.to_u32() == 0 {
+            continue;
+        }
+        let y_range = loca
+            .as_ref()
+            .zip(glyf.as_ref())
+            .and_then(|(l, g)| l.get_glyf(gid, g).ok().flatten())
+            .map(|g| (f64::from(g.y_min()) * scale, f64::from(g.y_max()) * scale))
+            .or_else(|| {
+                let outline = outlines.get(gid)?;
+                let mut pen = YBounds {
+                    min_y: 0.0,
+                    max_y: 0.0,
+                    has_point: false,
+                };
+                outline
+                    .draw(
+                        DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
+                        &mut pen,
+                    )
+                    .ok()?;
+                pen.has_point
+                    .then_some((pen.min_y * scale, pen.max_y * scale))
+            });
+        if let Some((a, b)) = y_range
+            && a < b
+            && a >= lo
+            && b <= hi
+        {
+            let half = 500.0_f64.max((center - a).max(b - center));
+            table[(code - 33) as usize] = [center - half, center + half];
+            changed = true;
+        }
+    }
+    changed.then_some(table)
 }

@@ -47,6 +47,9 @@ use super::surface::{
 };
 use crate::text::fonts::Metrics;
 
+#[path = "glyph_metrics.rs"]
+mod glyph_metrics;
+
 const MAX_FORM_DEPTH: usize = 32;
 const MAX_MASK_DEPTH: usize = 16;
 const MAX_TYPE3_DEPTH: usize = 16;
@@ -2865,6 +2868,10 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             &mut ctx,
             &mut collector,
         );
+        if collector.vertical && !collector.glyphs.is_empty() {
+            let metrics = self.vertical_metrics(font_dict, font_id)?;
+            glyph_metrics::fit_vertical(font_dict, &metrics, &mut collector, self.env.control)?;
+        }
         let substitute = if self.env.native_reader {
             self.fit_substitute(font_dict, &mut collector)?
         } else {
@@ -2914,7 +2921,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             if let Some((ref style, inks)) = style_and_inks {
                 if substitute {
                     self.device.substitute_glyph(outline, m, style, inks)?;
-                } else if self.env.native_reader && !collector.vertical && !clip_flag {
+                } else if self.env.native_reader && !clip_flag {
                     let simple = !font_dict.contains_key(b"DescendantFonts") && glyph.code < 256;
                     self.device
                         .embedded_glyph(outline, m, style, inks, simple)?;

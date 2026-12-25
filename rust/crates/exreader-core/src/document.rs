@@ -2013,40 +2013,20 @@ impl Document {
             let separator = match separators.entry(part) {
                 std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
                 std::collections::btree_map::Entry::Vacant(slot) => {
-                    match loader.load_part(part, control) {
-                        Ok(doc) => slot.insert(doc.text().is_empty().then_some(doc)),
-                        Err(err)
-                            if matches!(
-                                err.status,
-                                crate::error::Status::Cancelled
-                                    | crate::error::Status::Io
-                                    | crate::error::Status::Limit
-                            ) =>
-                        {
-                            return Err(err);
-                        }
-                        Err(_) => slot.insert(None),
-                    }
+                    // An absent anchor is harmless, but a failed part load cannot
+                    // establish whether this link points at a separator.
+                    let doc = loader.load_part(part, control)?;
+                    slot.insert(doc.text().is_empty().then_some(doc))
                 }
             };
             let Some(separator) = separator else { continue };
             if separator.locate(&target.fragment)?.state != LinkState::Found {
                 continue;
             }
-            let next = match loader.load_part(part + 1, control) {
-                Ok(doc) => doc,
-                Err(err)
-                    if matches!(
-                        err.status,
-                        crate::error::Status::Cancelled
-                            | crate::error::Status::Io
-                            | crate::error::Status::Limit
-                    ) =>
-                {
-                    return Err(err);
-                }
-                Err(_) => continue,
-            };
+            let next = loader.load_part(part + 1, control)?;
+            if next.text().is_empty() {
+                continue;
+            }
             let there = next.locate(&target.fragment)?;
             if there.state == LinkState::Found
                 && next

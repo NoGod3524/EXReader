@@ -931,12 +931,34 @@ fn has_pdf_header(data: &[u8]) -> bool {
 }
 
 fn extract_page_geometry(page: &hayro_syntax::page::Page<'_>) -> Result<PageGeometry> {
-    let media = page.media_box();
-    let crop = page.crop_box();
-    let x0 = crop.x0.max(media.x0);
-    let y0 = crop.y0.max(media.y0);
-    let x1 = crop.x1.min(media.x1);
-    let y1 = crop.y1.min(media.y1);
+    use hayro_syntax::object::Dict;
+
+    // The convenience Rect decoder reads each operand as f32. Preserve
+    // the original PDF doubles, including independently inherited boxes.
+    let mut node = page.raw().clone();
+    let mut media = None;
+    let mut crop = None;
+    for _ in 0..128 {
+        media = media.or_else(|| node.get::<[f64; 4]>(b"MediaBox"));
+        crop = crop.or_else(|| node.get::<[f64; 4]>(b"CropBox"));
+        if media.is_some() && crop.is_some() {
+            break;
+        }
+        let Some(parent) = node.get::<Dict<'_>>(b"Parent") else {
+            break;
+        };
+        node = parent;
+    }
+    let normalize = |[x, y, x2, y2]: [f64; 4]| [x.min(x2), y.min(y2), x.max(x2), y.max(y2)];
+    let media = normalize(media.unwrap_or_else(|| {
+        let fallback = page.media_box();
+        [fallback.x0, fallback.y0, fallback.x1, fallback.y1]
+    }));
+    let crop = normalize(crop.unwrap_or(media));
+    let x0 = crop[0].max(media[0]);
+    let y0 = crop[1].max(media[1]);
+    let x1 = crop[2].min(media[2]);
+    let y1 = crop[3].min(media[3]);
     if !x0.is_finite()
         || !y0.is_finite()
         || !x1.is_finite()

@@ -10,6 +10,7 @@ Run the following from `rust/`. Use a Rust toolchain compatible with the workspa
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 node wasm/build.mjs
+node wasm/tools/size.mjs
 node wasm/smoke.mjs
 node wasm/test.mjs streaming semantics cases
 node wasm/test.mjs reader
@@ -24,8 +25,14 @@ The following commands use Binaryen 123.0.0 from the public npm registry. Only t
 
 ```sh
 npm install --prefix ./target/wasm-tools --no-package-lock --no-save --ignore-scripts binaryen@123.0.0
-WASM_OPT_JS="$PWD/target/wasm-tools/node_modules/binaryen/bin/wasm-opt" node wasm/build.mjs
+export WASM_OPT_JS="$PWD/target/wasm-tools/node_modules/binaryen/bin/wasm-opt"
+node wasm/build.mjs --optimize-transfer
+node wasm/tools/size.mjs
 ```
+
+With either Binaryen setting, `--optimize-transfer` selects code folding and two rounds of function merging in place of `-Oz`. The first merge can expose equivalent callers for the second round. This option needs a production build and leaves the synchronous API, data segments and standalone module layout intact. Omit the flag to minimize the raw module with `-Oz`. Unset both Binaryen variables to build with wasm-bindgen alone.
+
+[The size diagnostic](../wasm/tools/size.mjs) validates the output and reports byte counts for the whole module, the code and data section payloads, and all remaining bytes. Pass one or more module paths to compare local builds. It uses the same gzip level and Brotli defaults as the reader test. The repeated body byte total excludes the first occurrence of each byte sequence. Different signatures and function references may prevent merging identical bodies.
 
 Release builds remap the project, user home, Cargo and rustup directories to generic names in compiler-generated paths. The driver passes these arguments through `CARGO_ENCODED_RUSTFLAGS` to the build process only, preserving inherited flags and paths containing spaces. Debug builds keep the original source paths.
 
@@ -110,15 +117,18 @@ The test driver redirects imports and fixture URLs in temporary copies under `ta
 | `node wasm/test.mjs cases` | All 29 separately callable reader checks, including the rendering comparisons |
 | `node wasm/test.mjs reader` | Original complete reader script, including both size assertions |
 
-### Current results
+### Size and compatibility
 
-With Node.js 24.19.0, both production builds passed the direct, Worker and pool smoke tests, the original streaming suite, all 16 semantic checks and all 29 independent reader cases. These include calibrated gray and default ICC spaces, invalid scan padding, reduced one-bit previews, partial Flate rows and columns, and large-image tile limits.
+The following measurements use a single wasm-bindgen 0.2.130 output compiled with Rust 1.99.0. Both optional passes use Binaryen 123.0.0. Node.js 24.19.0 measured the complete module in bytes.
 
-| Build | Wasm bytes | gzip level 9 | Brotli | npm archive |
-| --- | ---: | ---: | ---: | ---: |
-| wasm-bindgen 0.2.130 | 5,690,207 | 2,341,898 | 1,852,887 | 2,362,979 |
-| With Binaryen 123.0.0 `-Oz` | 5,228,307 | 2,404,873 | 1,909,454 | 2,424,311 |
+| Build | Raw | gzip level 9 | Brotli | Code payload | Data payload |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| wasm-bindgen | 5,590,800 | 2,315,659 | 1,843,595 | 4,003,268 | 1,567,724 |
+| Binaryen `-Oz` | 5,143,435 | 2,383,170 | 1,901,569 | 3,606,113 | 1,524,962 |
+| Driver `--optimize-transfer` | 5,400,530 | 2,309,756 | 1,837,739 | 3,814,300 | 1,567,724 |
 
-The extra pass reduces the raw module but increases both compressed sizes. It remains optional. Each local npm archive contained 13 files. Both unpacked SDKs passed the Node smoke test.
+The transfer pass removed 190,270 raw bytes and 5,856 Brotli bytes compared with wasm-bindgen alone. Repeated function body bytes fell from 73,070 to 6,055. The data section stayed the same size. The module includes 264,741 bytes across the 14 standard font programs and 250,740 bytes of precompressed CMaps. Even the smallest measured code section alone exceeds the raw size limit.
 
-The original `reader` script stops at its 2.35 MiB raw limit. Both builds also exceed the 1 MiB Brotli limit. The module retains the synchronous in-memory API, including rendering, text extraction and font resolution, without sidecar downloads.
+A second measurement after a PDF code change reduced the module from 5,591,445 to 5,401,176 raw bytes and from 1,844,661 to 1,839,086 Brotli bytes. Both variants exposed the same 31 exports and four imports. The optimized build passed direct, Worker and pool smoke tests, the streaming suite, all 16 semantic checks and all 29 independent reader cases.
+
+The original `reader` command checks a maximum raw size of 2.35 MiB and a Brotli size strictly below 1 MiB. All three builds exceed both limits. The command stops at the raw assertion. Run the independent suites above for feature coverage.

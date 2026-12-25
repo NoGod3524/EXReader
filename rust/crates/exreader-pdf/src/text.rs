@@ -15,6 +15,7 @@ use hayro_interpret::{
 use hayro_syntax::content::UntypedIter;
 use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
 pub(crate) mod alternates;
+mod cells;
 pub(crate) mod fonts;
 mod recovery;
 mod shape;
@@ -202,7 +203,9 @@ impl TextExtractDevice {
             let unicode = glyph.as_unicode();
             self.samples.push(Sample {
                 outline: match &**glyph {
-                    Glyph::Outline(g) if unicode.is_none() => Some(g.clone()),
+                    Glyph::Outline(g) if unicode.is_none() || glyph.char_code() <= 255 => {
+                        Some(g.clone())
+                    }
                     _ => None,
                 },
                 code: glyph.char_code(),
@@ -291,12 +294,13 @@ impl Trace<'_, '_> {
                         (face, self.output.spacing) = saved;
                     }
                 }
-                b"Tc" | b"Tw" | b"Ts" => {
+                b"Tc" | b"Tw" | b"Ts" | b"Tz" => {
                     if let Some(Object::Number(n)) = args.next() {
                         let value = n.as_f64();
                         match &**op.operator {
                             b"Tc" => self.output.spacing.character = value,
                             b"Tw" => self.output.spacing.word = value,
+                            b"Tz" => self.output.spacing.scale = Some(value),
                             _ => self.output.spacing.rise = value,
                         }
                     }
@@ -328,10 +332,15 @@ impl Trace<'_, '_> {
                 b"TJ" => {
                     if let Some(Object::Array(parts)) = args.next() {
                         for part in parts.iter::<Object<'_>>() {
-                            if let Object::String(text) = part {
-                                self.show(text.as_bytes(), face.as_deref())?;
+                            match part {
+                                Object::Number(n) => self.output.adjustment += n.as_f64(),
+                                Object::String(text) => {
+                                    self.show(text.as_bytes(), face.as_deref())?;
+                                }
+                                _ => {}
                             }
                         }
+                        self.output.adjustment = 0.;
                     }
                 }
                 b"Do" => {
@@ -474,7 +483,8 @@ impl Trace<'_, '_> {
             };
             bytes = &bytes[n..];
             if let Some(mut sample) = self.samples.next() {
-                if let (Some(face), Some(outline)) = (font, &sample.outline)
+                if sample.unicode.is_none()
+                    && let (Some(face), Some(outline)) = (font, &sample.outline)
                     && let Some(ch) =
                         self.resolver
                             .recover(self.settings, face, outline, self.control)?
@@ -495,6 +505,7 @@ struct Spacing {
     rise: f64,
     character: f64,
     word: f64,
+    scale: Option<f64>,
 }
 
 #[derive(Default)]
@@ -503,7 +514,9 @@ struct Projection {
     text: String,
     regions: Vec<TextRegion>,
     mcids: Vec<McidRange>,
-    pen: Option<Affine>,
+    pen: Option<(Affine, u32)>,
+    adjustment: f64,
+    ink: std::collections::HashMap<u128, [f64; 2]>,
     fragments: Vec<(u8, TextRegion)>,
     plot: Option<usize>,
     indices: Vec<usize>,
@@ -539,13 +552,14 @@ impl Projection {
     }
     fn glyph(&mut self, sample: Sample, font: Option<&Metrics>, first: bool) -> Result<()> {
         let Sample {
-            outline: _,
+            outline,
             code,
             unicode,
             mut transform,
             advance,
             flags,
         } = sample;
+        let adjustment = std::mem::take(&mut self.adjustment);
         let mut text = match unicode {
             Some(BfString::String(s)) => s,
             Some(BfString::Char(c)) => c.to_string(),
@@ -558,7 +572,18 @@ impl Projection {
         if text.is_empty() {
             return Ok(());
         }
-        let horizontal = flags == 0 && advance > 0.;
+        let advance = font.map_or(advance, |f| f.advance_width(code, advance));
+        let vertical = flags & REGION_VERTICAL != 0;
+        let [vertical_step, vx, vy] = if vertical {
+            font.map_or([-1000., advance / 2., 880.], |f| f.vertical(code, advance))
+        } else {
+            [0.; 3]
+        };
+        // Hayro moves vertical glyphs to their outline origins. Restore the
+        // writing origin before comparing consecutive advances.
+        if vertical {
+            transform *= Affine::translate((vx, vy));
+        }
         let mut gap = None;
         let spacing = self.spacing;
         let units = if spacing.size.abs() > 1e-9 {
@@ -566,24 +591,55 @@ impl Projection {
         } else {
             0.
         };
+        // The interpreter rounds Tf and Tz before applying them to the
+        // affine axes. Retain its rotation, skew and glyph stretch while
+        // restoring the scale specified by the content stream.
+        if units != 0. {
+            let size = f64::from(spacing.size as f32);
+            let scale = spacing.scale.unwrap_or(100.);
+            let rounded_scale = f64::from(scale as f32 / 100.);
+            if size.is_finite() && size != 0. && rounded_scale.is_finite() && rounded_scale != 0. {
+                let factor = spacing.size / size;
+                transform *=
+                    Affine::scale_non_uniform(factor * (scale / 100.) / rounded_scale, factor);
+            }
+        }
         let rise = units * spacing.rise;
         let word = if code == 32 && !font.is_some_and(|f| f.composite) {
             spacing.word
         } else {
             0.
         };
-        let step = advance + (spacing.character + word) * units;
+        let extra = (spacing.character + word) * units;
+        let step = if vertical {
+            (0., vertical_step + extra)
+        } else {
+            (advance + extra, 0.)
+        };
         let mut baseline = transform * Affine::translate((0., -rise));
-        if horizontal && let Some(pen) = self.pen {
+        if advance > 0.
+            && let Some((pen, previous_flags)) = self.pen
+            && flags == previous_flags
+        {
             // Measure in the previous baseline's coordinate system. Correct
             // accumulated f32 advance jitter before exposing f64 coordinates.
             let relative = (pen.inverse() * baseline).as_coeffs();
             let [a, b, _, _, dx, dy] = relative;
             if a > 0. && b.abs() <= a * 0.01 && dx.is_finite() && dy.is_finite() {
-                if dx.abs() < 0.01 && dy.abs() < 0.01 {
-                    baseline = baseline.with_translation(pen.translation());
+                // A TJ adjustment moves the next origin but still contributes
+                // to the observed gap used for semantic space insertion.
+                let offset = if vertical {
+                    (0., -adjustment)
+                } else {
+                    (-adjustment, 0.)
+                };
+                if (dx - offset.0).abs() < 0.01 && (dy - offset.1).abs() < 0.01 {
+                    let predicted = pen * Affine::translate(offset);
+                    baseline = baseline.with_translation(predicted.translation());
                     transform = baseline * Affine::translate((0., rise));
-                } else if first
+                }
+                if flags == 0
+                    && first
                     && !text.starts_with(char::is_whitespace)
                     && !self.text.ends_with(char::is_whitespace)
                 {
@@ -595,28 +651,40 @@ impl Projection {
                 }
             }
         }
-        self.pen = horizontal.then(|| baseline * Affine::translate((step, 0.)));
-        let corners = if let Some((matrix, [x0, y0, x1, y1])) = font.and_then(|f| f.type3)
-            && x1 > x0
-            && y1 > y0
-        {
-            // Type 3 geometry is in glyph space. Hayro already positions
-            // the horizontal pen in thousandths of an em.
-            transform = transform * Affine::scale(1000.) * Affine::new(matrix);
-            [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-        } else if flags & REGION_VERTICAL != 0 {
-            let advance = font.map_or(advance, |f| f.width(code));
-            let [step, vx, vy] =
-                font.map_or([-1000., advance / 2., 880.], |f| f.vertical(code, advance));
+        self.pen = (advance > 0.).then(|| (baseline * Affine::translate(step), flags));
+        let corners = if let Some(quad) = font.and_then(|f| f.type3_quad) {
+            std::array::from_fn(|i| (quad[i * 2], quad[i * 2 + 1]))
+        } else if vertical {
             let half = advance.abs() / 2.;
             [
-                (vx - half, vy),
-                (vx - half, vy + step),
-                (vx + half, vy + step),
-                (vx + half, vy),
+                (-half, 0.),
+                (-half, vertical_step),
+                (half, vertical_step),
+                (half, 0.),
             ]
         } else {
-            let [low, high] = font.map_or([-200., 800.], |f| f.extents);
+            let [low, high] = font.map_or([-200., 800.], |f| {
+                if fragment.is_some() {
+                    return f.extents;
+                }
+                if f.needs_type1_bounds()
+                    && code <= 255
+                    && let Some(glyph) = &outline
+                    && glyph.glyph_id().to_u32() != 0
+                {
+                    let key = glyph.identifier().glyph_key();
+                    if self.ink.len() < 512 || self.ink.contains_key(&key) {
+                        let [lo, hi] = *self.ink.entry(key).or_insert_with(|| {
+                            let bounds = glyph.outline().control_box();
+                            [bounds.y0, bounds.y1]
+                        });
+                        if lo < hi && lo >= f.extents[0] && hi <= f.extents[1] {
+                            return [lo, hi];
+                        }
+                    }
+                }
+                f.latin_extents(code, &text).unwrap_or(f.extents)
+            });
             [(0., low), (advance, low), (advance, high), (0., high)]
         };
         let mut quad = [0.; 8];
@@ -655,6 +723,9 @@ impl Projection {
                 if flags == 0 && font.index_candidate == Some(code) {
                     self.indices.push(self.regions.len());
                 }
+            }
+            if flags == 0 && font.is_none_or(|f| f.type3_quad.is_none()) {
+                cells::trim(&mut self.regions, &self.text, &text, &region);
             }
             self.append(&text, region)?;
         }

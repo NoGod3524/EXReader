@@ -1,258 +1,623 @@
 // SPDX-License-Identifier: MIT
 
-//! Scanline coverage for filled and stroked paths.
+//! Scanline and analytic coverage for filled and stroked paths.
 //!
-//! Match the public drawing canvas for ordinary paths. Device rectangles
-//! use exact pixel areas. For paths outside the fixed-point range, integrate
-//! horizontal spans on sixteen sample lines per pixel.
+//! Ordinary fills, strokes, clips, and large glyph outlines flatten curves in
+//! device space and integrate continuous horizontal spans across four vertical
+//! subpixel rows (`+0.125`, `+0.375`, `+0.625`, `+0.875`). Axis-aligned single
+//! (or repeated identical) rectangles compute exact pixel overlap areas. Small
+//! upright glyphs use a denser grid on the same continuous spans. Its phase
+//! and sample count are independent of the visible tile.
 
 use exreader_core::error::{Error, Limits, Result};
-use hayro_interpret::kurbo::{self, Affine, BezPath, Cap, Join, PathEl, Shape, Stroke, StrokeOpts};
+use hayro_interpret::kurbo::{
+    self, Affine, BezPath, Cap, Join, PathEl, Point, Shape, Stroke, StrokeOpts,
+};
 
 use super::surface::{Bounds, PdfFillRule, PdfLineCap, PdfLineJoin, PdfPathStyle};
 
-const LINES: u32 = 16;
-/// Flattening tolerance in device pixels.
-const TOLERANCE: f64 = 0.05;
+/// Maximum control-point distance to the chord for ordinary device paths.
+const FLATTEN_TOLERANCE: f64 = 0.125;
+/// Flattening tolerance in device pixels for curved stroke outlines.
+const STROKE_FLATTEN_TOLERANCE: f64 = 0.02;
+/// Centreline curves have already been subdivided. The stroker also
+/// uses this tolerance to omit shallow joins; preserving their normals
+/// keeps both sides of long, nearly horizontal segments parallel.
+const JOIN_TOLERANCE: f64 = 1.0e-6;
+/// Maximum De Casteljau curve subdivision depth.
+const MAX_CURVE_DEPTH: u32 = 32;
 
-struct Edge {
-    top: f64,
-    bottom: f64,
-    x: f64,
-    slope: f64,
+#[derive(Clone, Copy)]
+struct RawEdge {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+}
+
+#[derive(Clone, Copy)]
+struct ScanEdge {
+    x0: f64,
+    y0: f64,
+    dx: f64,
+    dy: f64,
+    min_y: f64,
+    max_y: f64,
     winding: i32,
 }
 
+/// Squared distance from `p` to the finite segment `start -> start + (dx, dy)`.
+#[inline]
+fn distance_squared(p: Point, start: Point, dx: f64, dy: f64, denom: f64) -> f64 {
+    let t = if denom == 0.0 {
+        0.0
+    } else {
+        ((p.x - start.x) * dx + (p.y - start.y) * dy) / denom
+    };
+    let t = t.clamp(0.0, 1.0);
+    let ex = p.x - (start.x + t * dx);
+    let ey = p.y - (start.y + t * dy);
+    ex * ex + ey * ey
+}
+
+#[inline]
+fn midpoint(a: Point, b: Point) -> Point {
+    Point::new(a.x.midpoint(b.x), a.y.midpoint(b.y))
+}
+
+#[derive(Clone, Copy)]
+enum Flatness {
+    Chord(f64),
+    Glyph,
+}
+
+/// Subdivide in the coordinate system in which flatness is measured.
+/// Fill consumers close every contour. A stroke retains open ends and the
+/// original subpath boundaries, so dash phase and caps remain independent.
+fn flatten(
+    path: &BezPath,
+    affine: Affine,
+    flatness: Flatness,
+    mut emit: impl FnMut(PathEl),
+) -> Result<()> {
+    if path.elements().len() > Limits::MAX_ITEMS {
+        return Err(Error::limit("Path segment budget exceeded"));
+    }
+    if !affine.is_finite() || !path.is_finite() {
+        return Err(Error::argument("Invalid path coordinate"));
+    }
+    let tolerance = match flatness {
+        Flatness::Chord(tolerance) => tolerance,
+        Flatness::Glyph => 1.0 / 64.0,
+    };
+    let limit = tolerance * tolerance;
+    // The outline and its pen are quantized separately. Rounding their
+    // sum instead causes the same glyph to change between placements.
+    let [xx, xy, yx, yy, tx, ty] = affine.as_coeffs();
+    // Resolve the vertical phase around the nearest baseline, so exact
+    // half-subpixel ties stay unchanged when an integer tile shift moves
+    // the pen across zero.
+    let baseline = (ty + 0.5).floor();
+    let pen_y = baseline * 64.0 - ((baseline - ty) * 64.0).round();
+    let pen_x = (tx * 64.0 + 0.5).floor();
+    let project = |point: Point| match flatness {
+        Flatness::Chord(_) => affine * point,
+        Flatness::Glyph => {
+            let x = xx * point.x + yx * point.y;
+            let y = xy * point.x + yy * point.y;
+            Point::new(
+                ((x * 64.0).round() + pen_x) / 64.0,
+                ((y * 64.0).round() + pen_y) / 64.0,
+            )
+        }
+    };
+    let mut start = Point::ZERO;
+    let mut last = Point::ZERO;
+    let mut remaining = Limits::MAX_ITEMS;
+    let mut output = |el| -> Result<()> {
+        if remaining == 0 {
+            return Err(Error::limit("Flattened path segment budget exceeded"));
+        }
+        if let PathEl::MoveTo(p) | PathEl::LineTo(p) = el
+            && !p.is_finite()
+        {
+            return Err(Error::argument("Invalid path coordinate"));
+        }
+        remaining -= 1;
+        emit(el);
+        Ok(())
+    };
+
+    let mut stack: Vec<(Point, Point, Point, u32)> = Vec::new();
+    for &el in path.elements() {
+        match el {
+            PathEl::MoveTo(p) => {
+                start = project(p);
+                last = start;
+                output(PathEl::MoveTo(start))?;
+            }
+            PathEl::LineTo(p) => {
+                last = project(p);
+                output(PathEl::LineTo(last))?;
+            }
+            PathEl::QuadTo(q, p) => {
+                let mut cur = last;
+                let mut b = project(q);
+                let mut end = project(p);
+                if !(b.is_finite() && end.is_finite()) {
+                    return Err(Error::argument("Invalid path coordinate"));
+                }
+                let mut depth = 0u32;
+                stack.clear();
+                loop {
+                    let dx = end.x - cur.x;
+                    let dy = end.y - cur.y;
+                    let denom = dx * dx + dy * dy;
+                    let flat = match flatness {
+                        Flatness::Chord(_) => distance_squared(b, cur, dx, dy, denom) <= limit,
+                        Flatness::Glyph => {
+                            // A quadratic deviates from its chord midpoint by
+                            // half the control point's displacement at t=1/2.
+                            let delta = b - midpoint(cur, end);
+                            delta.x.abs().max(delta.y.abs()) <= 0.125
+                        }
+                    };
+                    if flat {
+                        output(PathEl::LineTo(end))?;
+                        cur = end;
+                        if let Some((nb, _, nend, ndepth)) = stack.pop() {
+                            b = nb;
+                            end = nend;
+                            depth = ndepth;
+                        } else {
+                            break;
+                        }
+                    } else {
+                        if depth == MAX_CURVE_DEPTH {
+                            return Err(Error::limit("Curve subdivision depth exceeded"));
+                        }
+                        let a = midpoint(cur, b);
+                        let rb = midpoint(b, end);
+                        let mid = midpoint(a, rb);
+                        depth += 1;
+                        stack.push((rb, end, end, depth));
+                        b = a;
+                        end = mid;
+                    }
+                }
+                last = cur;
+            }
+            PathEl::CurveTo(first, second, target) => {
+                let mut cur = last;
+                let mut b = project(first);
+                let mut c = project(second);
+                let mut end = project(target);
+                if !(b.is_finite() && c.is_finite() && end.is_finite()) {
+                    return Err(Error::argument("Invalid path coordinate"));
+                }
+                let mut depth = 0u32;
+                stack.clear();
+                loop {
+                    let dx = end.x - cur.x;
+                    let dy = end.y - cur.y;
+                    let denom = dx * dx + dy * dy;
+                    if distance_squared(b, cur, dx, dy, denom) <= limit
+                        && distance_squared(c, cur, dx, dy, denom) <= limit
+                    {
+                        output(PathEl::LineTo(end))?;
+                        cur = end;
+                        if let Some((nb, nc, nend, ndepth)) = stack.pop() {
+                            b = nb;
+                            c = nc;
+                            end = nend;
+                            depth = ndepth;
+                        } else {
+                            break;
+                        }
+                    } else {
+                        if depth == MAX_CURVE_DEPTH {
+                            return Err(Error::limit("Curve subdivision depth exceeded"));
+                        }
+                        let left_first = midpoint(cur, b);
+                        let centre = midpoint(b, c);
+                        let right_second = midpoint(c, end);
+                        let right_first = midpoint(centre, right_second);
+                        let left_second = midpoint(left_first, centre);
+                        let split = midpoint(left_second, right_first);
+                        depth += 1;
+                        stack.push((right_first, right_second, end, depth));
+                        b = left_first;
+                        c = left_second;
+                        end = split;
+                    }
+                }
+                last = cur;
+            }
+            PathEl::ClosePath => {
+                output(PathEl::ClosePath)?;
+                last = start;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn flatten_edges(path: &BezPath, affine: Affine, flatness: Flatness) -> Result<Vec<RawEdge>> {
+    let mut edges = Vec::with_capacity(path.elements().len().min(Limits::MAX_ITEMS));
+    let mut start = Point::ZERO;
+    let mut last = Point::ZERO;
+    let mut line = |a: Point, b: Point| {
+        if a != b {
+            edges.push(RawEdge {
+                x0: a.x,
+                y0: a.y,
+                x1: b.x,
+                y1: b.y,
+            });
+        }
+    };
+    flatten(path, affine, flatness, |el| match el {
+        PathEl::MoveTo(p) => {
+            line(last, start);
+            start = p;
+            last = p;
+        }
+        PathEl::LineTo(p) => {
+            line(last, p);
+            last = p;
+        }
+        PathEl::ClosePath => {
+            line(last, start);
+            last = start;
+        }
+        PathEl::QuadTo(..) | PathEl::CurveTo(..) => unreachable!(),
+    })?;
+    line(last, start);
+    Ok(edges)
+}
+
+/// Check if four consecutive edges trace the exact axis-aligned box
+/// `[left, top, right, bottom]` within transform roundoff tolerance.
+fn is_axis_rectangle(edges: &[RawEdge; 4], left: f64, top: f64, right: f64, bottom: f64) -> bool {
+    let scale = left.abs().max(right.abs()).max(top.abs()).max(bottom.abs());
+    let eps = (1e-9 * scale.max(1.0)).min(1e-6);
+    let mut sides = 0u8;
+    let mut first_vertical = false;
+    let mut prev_vertical = false;
+    for i in 0..4 {
+        let edge = edges[i];
+        let next = edges[(i + 1) % 4];
+        if (edge.x1 - next.x0).abs() > eps || (edge.y1 - next.y0).abs() > eps {
+            return false;
+        }
+        let side = if (edge.x0 - edge.x1).abs() <= eps
+            && (((edge.y0 - top).abs() <= eps && (edge.y1 - bottom).abs() <= eps)
+                || ((edge.y0 - bottom).abs() <= eps && (edge.y1 - top).abs() <= eps))
+        {
+            if (edge.x0 - left).abs() <= eps {
+                1u8
+            } else if (edge.x0 - right).abs() <= eps {
+                2u8
+            } else {
+                0u8
+            }
+        } else if (edge.y0 - edge.y1).abs() <= eps
+            && (((edge.x0 - left).abs() <= eps && (edge.x1 - right).abs() <= eps)
+                || ((edge.x0 - right).abs() <= eps && (edge.x1 - left).abs() <= eps))
+        {
+            if (edge.y0 - top).abs() <= eps {
+                4u8
+            } else if (edge.y0 - bottom).abs() <= eps {
+                8u8
+            } else {
+                0u8
+            }
+        } else {
+            0u8
+        };
+        if side == 0 || (sides & side) != 0 {
+            return false;
+        }
+        let vertical = side <= 2;
+        if i > 0 && vertical == prev_vertical {
+            return false;
+        }
+        if i == 0 {
+            first_vertical = vertical;
+        }
+        prev_vertical = vertical;
+        sides |= side;
+    }
+    sides == 15 && first_vertical != prev_vertical
+}
+
+/// Identical rectangles have the same fractional edges regardless of
+/// contour count. Resolve winding before applying the area shortcut.
+fn repeated_rectangle(region: Bounds, edges: &[RawEdge], rule: PdfFillRule) -> Option<Vec<u8>> {
+    let (quads, rest) = edges.as_chunks::<4>();
+    if quads.is_empty() || !rest.is_empty() {
+        return None;
+    }
+    let mut left = f64::INFINITY;
+    let mut top = f64::INFINITY;
+    let mut right = f64::NEG_INFINITY;
+    let mut bottom = f64::NEG_INFINITY;
+    for e in edges {
+        left = left.min(e.x0).min(e.x1);
+        right = right.max(e.x0).max(e.x1);
+        top = top.min(e.y0).min(e.y1);
+        bottom = bottom.max(e.y0).max(e.y1);
+    }
+    if !(left < right && top < bottom) {
+        return Some(vec![0; region.area()]);
+    }
+    let mut winding = 0i32;
+    for quad in quads {
+        if !is_axis_rectangle(quad, left, top, right, bottom) {
+            return None;
+        }
+        let a = quad[0];
+        let b = quad[1];
+        let cross = (a.x1 - a.x0) * (b.y1 - b.y0) - (a.y1 - a.y0) * (b.x1 - b.x0);
+        winding += if cross > 0.0 { 1 } else { -1 };
+    }
+    let filled = match rule {
+        PdfFillRule::NonZero => winding != 0,
+        PdfFillRule::EvenOdd => !quads.len().is_multiple_of(2),
+    };
+    Some(if filled {
+        rect_area_mask(region, [left, top, right, bottom])
+    } else {
+        vec![0; region.area()]
+    })
+}
+
+/// Exact pixel overlap coverage for an axis-aligned rectangle `[l, t, r, b]`.
+fn rect_area_mask(region: Bounds, [left, top, right, bottom]: [f64; 4]) -> Vec<u8> {
+    let width = region.width() as usize;
+    let mut out = vec![0u8; region.area()];
+    let rx0 = f64::from(region.left());
+    let ry0 = f64::from(region.top());
+    let rx1 = rx0 + f64::from(region.width());
+    let ry1 = ry0 + f64::from(region.height());
+    let x_start = left.floor().max(rx0).min(rx1) as u32;
+    let x_end = right.ceil().max(rx0).min(rx1) as u32;
+    let y_start = top.floor().max(ry0).min(ry1) as u32;
+    let y_end = bottom.ceil().max(ry0).min(ry1) as u32;
+    if x_start >= x_end || y_start >= y_end {
+        return out;
+    }
+    for y in y_start..y_end {
+        let yf = f64::from(y);
+        let h = (bottom.min(yf + 1.0) - top.max(yf)).max(0.0);
+        let row_off = (y - region.top()) as usize * width;
+        for x in x_start..x_end {
+            let xf = f64::from(x);
+            let w = (right.min(xf + 1.0) - left.max(xf)).max(0.0);
+            out[row_off + (x - region.left()) as usize] = (w * h * 255.0 + 0.5).min(255.0) as u8;
+        }
+    }
+    out
+}
+
 /// Path coverage for `region`, one byte per pixel.
-#[allow(clippy::many_single_char_names)]
 pub(super) fn fill(
     region: Bounds,
     path: &BezPath,
     matrix: [f64; 6],
     rule: PdfFillRule,
 ) -> Result<Vec<u8>> {
-    use tiny_skia::{FillRule, Mask, PathBuilder, Transform};
+    fill_with(region, path, matrix, rule, FLATTEN_TOLERANCE, true)
+}
+
+/// Coverage for a stroked outline: preserves exact rectangle areas for single
+/// axis-aligned segments while flattening curved stroke offsets accurately.
+pub(super) fn fill_stroke(region: Bounds, path: &BezPath, rule: PdfFillRule) -> Result<Vec<u8>> {
+    fill_with(
+        region,
+        path,
+        [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        rule,
+        STROKE_FLATTEN_TOLERANCE,
+        true,
+    )
+}
+
+/// Four-subrow scanline coverage for large or rotated embedded glyph outlines.
+pub(super) fn fill_glyph_outline(
+    region: Bounds,
+    path: &BezPath,
+    matrix: [f64; 6],
+    rule: PdfFillRule,
+) -> Result<Vec<u8>> {
+    fill_with(region, path, matrix, rule, FLATTEN_TOLERANCE, false)
+}
+
+fn fill_with(
+    region: Bounds,
+    path: &BezPath,
+    matrix: [f64; 6],
+    rule: PdfFillRule,
+    tolerance: f64,
+    allow_rect_shortcut: bool,
+) -> Result<Vec<u8>> {
     if region.area() == 0 {
         return Ok(Vec::new());
+    }
+    if path.elements().is_empty() {
+        return Ok(vec![0; region.area()]);
     }
     if path.elements().len() > Limits::MAX_ITEMS {
         return Err(Error::limit("Path segment budget exceeded"));
     }
-    // Rasterize against a path-local, integer-aligned origin. Clipping the
-    // curves to a tile before Skia computes edge coverage changes the result.
-    // Bound scratch storage independently of page dimensions. Larger paths
-    // use the translation-invariant f64 scan converter directly in the tile.
     let affine = Affine::new(matrix);
     if !affine.is_finite() || !path.is_finite() {
         return Err(Error::argument("Invalid path coordinate"));
     }
-    let device = affine * path;
-    let bounds = device.control_box();
-    let (ox, oy) = (bounds.x0.floor(), bounds.y0.floor());
-    let (w, h) = (
-        (bounds.x1.ceil() - ox) as u32,
-        (bounds.y1.ceil() - oy) as u32,
-    );
-    if w == 0 || h == 0 {
-        return Ok(vec![0; region.area()]);
-    }
-    if let Some(rect) = super::surface::ClipRect::from_path(path, matrix) {
+    if allow_rect_shortcut && let Some(rect) = super::surface::ClipRect::from_path(path, matrix) {
         return Ok(rect.area_mask(region));
     }
-    if w > 1024 || h > 1024 || w * h > 65_536 {
-        return scanlines(region, path, matrix, rule);
+    let raw_edges = flatten_edges(path, affine, Flatness::Chord(tolerance))?;
+    if raw_edges.is_empty() {
+        return Ok(vec![0; region.area()]);
     }
-    let mut builder = PathBuilder::new();
-    for &el in device.elements() {
-        let xy = |p: kurbo::Point| ((p.x - ox) as f32, (p.y - oy) as f32);
-        match el {
-            PathEl::MoveTo(p) => {
-                let (x, y) = xy(p);
-                builder.move_to(x, y);
-            }
-            PathEl::LineTo(p) => {
-                let (x, y) = xy(p);
-                builder.line_to(x, y);
-            }
-            PathEl::QuadTo(q, p) => {
-                let (a, b) = xy(q);
-                let (x, y) = xy(p);
-                builder.quad_to(a, b, x, y);
-            }
-            PathEl::CurveTo(q, r, p) => {
-                let (a, b) = xy(q);
-                let (c, d) = xy(r);
-                let (x, y) = xy(p);
-                builder.cubic_to(a, b, c, d, x, y);
-            }
-            PathEl::ClosePath => builder.close(),
-        }
+    if allow_rect_shortcut && let Some(mask) = repeated_rectangle(region, &raw_edges, rule) {
+        return Ok(mask);
     }
-    let mut out = vec![0; region.area()];
-    let Some(path) = builder.finish() else {
-        return Ok(out);
-    };
-    let mut mask = Mask::new(w, h).ok_or_else(|| Error::limit("Path mask too large"))?;
-    let rule = match rule {
-        PdfFillRule::NonZero => FillRule::Winding,
-        PdfFillRule::EvenOdd => FillRule::EvenOdd,
-    };
-    mask.fill_path(&path, rule, true, Transform::identity());
-    let dx = f64::from(region.left()) - ox;
-    let dy = f64::from(region.top()) - oy;
-    let src_x = dx.max(0.) as usize;
-    let dst_x = (-dx).max(0.) as usize;
+    Ok(scanlines(region, &raw_edges, rule, 4))
+}
+
+/// Integrate horizontal spans at vertical sample centres. Edges include
+/// their low endpoint and exclude their high endpoint. This treats shared
+/// vertices consistently regardless of the clipping boundary.
+fn scanlines(region: Bounds, raw_edges: &[RawEdge], rule: PdfFillRule, lines: u32) -> Vec<u8> {
+    let step = 1.0 / f64::from(lines);
     let width = region.width() as usize;
-    let count = (w as usize)
-        .saturating_sub(src_x)
-        .min(width.saturating_sub(dst_x));
-    if count > 0 {
-        for (y, row) in out.chunks_exact_mut(width).enumerate() {
-            let sy = dy + y as f64;
-            if (0.0..f64::from(h)).contains(&sy) {
-                let start = sy as usize * w as usize + src_x;
-                row[dst_x..dst_x + count].copy_from_slice(&mask.data()[start..start + count]);
-            }
+    let height = region.height() as usize;
+    let mut out = vec![0u8; width * height];
+    let x_origin = f64::from(region.left());
+    let x_end = x_origin + f64::from(region.width());
+    let y_origin = f64::from(region.top());
+    let y_end = y_origin + f64::from(region.height());
+
+    let mut edges = Vec::with_capacity(raw_edges.len());
+    for e in raw_edges {
+        if (e.y0 - e.y1) == 0.0 {
+            continue;
         }
-    }
-    Ok(out)
-}
-
-pub(super) fn scanlines(
-    region: Bounds,
-    path: &BezPath,
-    matrix: [f64; 6],
-    rule: PdfFillRule,
-) -> Result<Vec<u8>> {
-    scanlines_at(region, path, matrix, rule, LINES)
-}
-
-pub(super) fn scanlines_at(
-    region: Bounds,
-    path: &BezPath,
-    matrix: [f64; 6],
-    rule: PdfFillRule,
-    lines: u32,
-) -> Result<Vec<u8>> {
-    let (width, height) = (region.width() as usize, region.height() as usize);
-    let mut out = vec![0; width * height];
-    if out.is_empty() || path.elements().is_empty() {
-        return Ok(out);
-    }
-    let origin = Affine::translate((-f64::from(region.left()), -f64::from(region.top())));
-    let transform = origin * Affine::new(matrix);
-    let mut edges = Vec::new();
-    let mut valid = true;
-    let limit = f64::from(region.height());
-    {
-        let mut start = kurbo::Point::ZERO;
-        let mut last = kurbo::Point::ZERO;
-        let mut line = |a: kurbo::Point, b: kurbo::Point| {
-            valid &= a.is_finite() && b.is_finite();
-            let (p, q, winding) = if a.y <= b.y { (a, b, 1) } else { (b, a, -1) };
-            if p.y >= q.y || q.y <= 0.0 || p.y >= limit {
-                return;
-            }
-            let slope = (q.x - p.x) / (q.y - p.y);
-            edges.push(Edge {
-                top: p.y,
-                bottom: q.y,
-                x: p.x,
-                slope,
-                winding,
-            });
+        let (min_y, max_y, winding) = if e.y0 < e.y1 {
+            (e.y0, e.y1, 1)
+        } else {
+            (e.y1, e.y0, -1)
         };
-        kurbo::flatten(transform * path, TOLERANCE, |el| match el {
-            PathEl::MoveTo(p) => {
-                line(last, start);
-                start = p;
-                last = p;
-            }
-            PathEl::LineTo(p) => {
-                line(last, p);
-                last = p;
-            }
-            PathEl::ClosePath => {
-                line(last, start);
-                last = start;
-            }
-            PathEl::QuadTo(..) | PathEl::CurveTo(..) => {}
+        if max_y <= y_origin || min_y >= y_end {
+            continue;
+        }
+        edges.push(ScanEdge {
+            x0: e.x0,
+            y0: e.y0,
+            dx: e.x1 - e.x0,
+            dy: e.y1 - e.y0,
+            min_y,
+            max_y,
+            winding,
         });
-        line(last, start);
     }
-    if !valid {
-        return Err(Error::argument("Invalid path coordinate"));
+    if edges.is_empty() {
+        return out;
     }
-    if edges.len() > Limits::MAX_ITEMS {
-        return Err(Error::limit("Path segment budget exceeded"));
-    }
-    edges.sort_unstable_by(|a, b| a.top.total_cmp(&b.top));
+    edges.sort_unstable_by(|a, b| a.min_y.total_cmp(&b.min_y));
 
-    let mut next = 0;
+    let mut next = 0usize;
     let mut active: Vec<usize> = Vec::new();
     let mut crossings: Vec<(f64, i32)> = Vec::new();
-    // Difference buffers: whole-pixel runs and fractional corrections.
-    let mut runs = vec![0f64; width + 2];
-    let extent = f64::from(region.width());
+    let mut row_cov = vec![0.0f32; width];
+
     for y in 0..height {
-        let row_end = y as f64 + 1.0;
-        while next < edges.len() && edges[next].top < row_end {
-            active.push(next);
+        let y_abs = y_origin + y as f64;
+        let row_end = y_abs + 1.0;
+        let drop_y = y_abs + 0.5 * step;
+        active.retain(|&i| edges[i].max_y > drop_y);
+        while next < edges.len() && edges[next].min_y < row_end {
+            if edges[next].max_y > drop_y {
+                active.push(next);
+            }
             next += 1;
         }
-        active.retain(|&i| edges[i].bottom > y as f64);
         if active.is_empty() {
             continue;
         }
-        runs.fill(0.0);
         let mut touched = false;
-        for line in 0..lines {
-            let at = y as f64 + (f64::from(line) + 0.5) / f64::from(lines);
+        for sample in 0..lines {
+            let scan = y_abs + (f64::from(sample) + 0.5) * step;
             crossings.clear();
             for &i in &active {
                 let e = &edges[i];
-                if e.top <= at && at < e.bottom {
-                    crossings.push((e.x + (at - e.top) * e.slope, e.winding));
+                if scan >= e.min_y && scan < e.max_y {
+                    let cx = if e.dx == 0.0 {
+                        e.x0
+                    } else {
+                        e.x0 + (scan - e.y0) / e.dy * e.dx
+                    };
+                    crossings.push((cx, e.winding));
                 }
             }
+            if crossings.len() < 2 {
+                continue;
+            }
             crossings.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-            let mut winding = 0;
-            for pair in crossings.windows(2) {
-                winding += pair[0].1;
+            let mut at = 0usize;
+            let mut prev_x = 0.0f64;
+            let mut winding = 0i32;
+            while at < crossings.len() {
+                let cur_x = crossings[at].0;
                 let inside = match rule {
                     PdfFillRule::NonZero => winding != 0,
-                    PdfFillRule::EvenOdd => winding % 2 != 0,
+                    PdfFillRule::EvenOdd => (winding & 1) != 0,
                 };
-                let (l, r) = (pair[0].0.clamp(0.0, extent), pair[1].0.clamp(0.0, extent));
-                if inside && r > l {
-                    span(&mut runs, l, r);
-                    touched = true;
+                if inside {
+                    let l = prev_x.max(x_origin);
+                    let r = cur_x.min(x_end);
+                    if r > l {
+                        if !touched {
+                            row_cov.fill(0.0);
+                            touched = true;
+                        }
+                        let lx = l - x_origin;
+                        let rx = r - x_origin;
+                        let first = lx.floor() as usize;
+                        let last = rx.ceil() as usize - 1;
+                        if first == last {
+                            row_cov[first] += (r - l) as f32;
+                        } else {
+                            row_cov[first] += (x_origin + (first + 1) as f64 - l) as f32;
+                            for c in &mut row_cov[first + 1..last] {
+                                *c += 1.0;
+                            }
+                            row_cov[last] += (r - (x_origin + last as f64)) as f32;
+                        }
+                    }
                 }
+                let mut delta = 0i32;
+                while at < crossings.len() && crossings[at].0.total_cmp(&cur_x).is_eq() {
+                    delta += match rule {
+                        PdfFillRule::NonZero => crossings[at].1,
+                        PdfFillRule::EvenOdd => 1,
+                    };
+                    at += 1;
+                }
+                winding = match rule {
+                    PdfFillRule::NonZero => winding + delta,
+                    PdfFillRule::EvenOdd => (winding + delta) & 1,
+                };
+                prev_x = cur_x;
             }
         }
         if touched {
-            let mut sum = 0.0;
-            for (value, delta) in out[y * width..(y + 1) * width].iter_mut().zip(&runs) {
-                sum += delta;
-                *value = (sum * 255.0 / f64::from(lines) + 1e-9)
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
+            let row_out = &mut out[y * width..(y + 1) * width];
+            for (dst, &cov) in row_out.iter_mut().zip(&row_cov) {
+                if cov > 0.0 {
+                    *dst = (f64::from(cov * 255.0) * step).round() as u8;
+                }
             }
         }
     }
-    Ok(out)
+    out
 }
 
-/// Add the exact horizontal coverage of `l..r` to a difference buffer.
-fn span(runs: &mut [f64], l: f64, r: f64) {
-    let mut edge = |x: f64, sign: f64| {
-        let i = x as usize;
-        let covered = 1.0 - (x - i as f64);
-        runs[i] += sign * covered;
-        runs[i + 1] += sign * (1.0 - covered);
-    };
-    edge(l, 1.0);
-    edge(r, -1.0);
+/// Smooth glyph masks resolve fractional positions on a 1/64-pixel grid.
+/// Never pick the sampling density from a clipped glyph's height.
+pub(super) fn smooth_fill(
+    region: Bounds,
+    path: &BezPath,
+    matrix: [f64; 6],
+    rule: PdfFillRule,
+) -> Result<Vec<u8>> {
+    if region.area() == 0 {
+        return Ok(Vec::new());
+    }
+    let edges = flatten_edges(path, Affine::new(matrix), Flatness::Glyph)?;
+    Ok(scanlines(region, &edges, rule, 64))
 }
 
 /// Outline of a stroked and dashed path in device space.
@@ -274,9 +639,18 @@ pub(crate) fn stroke_outline(
     if !pen.is_finite() || pen.determinant().abs() < 1e-12 {
         return Ok(BezPath::new());
     }
-    let local = pen.inverse() * Affine::new(matrix) * path;
     let [a, b, c, d, ..] = pen.as_coeffs();
-    let scale = a.hypot(b).max(c.hypot(d));
+    let (sx, sy) = (a.hypot(b), c.hypot(d));
+    let scale = sx.max(sy);
+    // Dash lengths are measured along the flattened centreline in pen
+    // space. Bound device-space deviation even under anisotropic scaling.
+    let mut local = BezPath::new();
+    flatten(
+        path,
+        pen.inverse() * Affine::new(matrix),
+        Flatness::Chord(FLATTEN_TOLERANCE / (sx + sy).max(1.0)),
+        |el| local.push(el),
+    )?;
     let mut stroke = Stroke::new(if is_hairline(matrix, style) {
         1.0 / scale
     } else {
@@ -314,7 +688,12 @@ pub(crate) fn stroke_outline(
             stroke = stroke.with_dashes(style.dash_phase, dashes);
         }
     }
-    let outline = kurbo::stroke(local, &stroke, &StrokeOpts::default(), TOLERANCE / scale);
+    let outline = kurbo::stroke(
+        local,
+        &stroke,
+        &StrokeOpts::default(),
+        JOIN_TOLERANCE / scale,
+    );
     Ok(pen * outline)
 }
 
@@ -442,5 +821,37 @@ mod tests {
         assert_eq!(&c[8..16], [255, 255, 0, 0, 255, 255, 0, 0]);
         assert_eq!(&c[16..24], [255, 255, 0, 0, 255, 255, 0, 0]);
         assert!(c[..8].iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    fn smooth_fill_handles_curves_and_overlapping_contours() {
+        let region = Bounds::full(16, 16);
+        let circle = kurbo::Circle::new((8.0, 8.0), 4.2).to_path(0.01);
+        let a = smooth_fill(
+            region,
+            &circle,
+            [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            PdfFillRule::NonZero,
+        )
+        .unwrap();
+        let area: f64 = a.iter().map(|&v| f64::from(v) / 255.0).sum();
+        let expected = std::f64::consts::PI * 4.2 * 4.2;
+        assert!(
+            (area - expected).abs() < 0.7,
+            "circle smooth area={area}, expected={expected}"
+        );
+
+        // Two overlapping same-winding rectangles inside pixel (2, 2) must cover
+        // their union (0.75 of pixel), not their clamped sum (1.0).
+        let mut overlap = kurbo::Rect::new(2.0, 2.0, 2.5, 3.0).to_path(0.1);
+        overlap.extend(kurbo::Rect::new(2.25, 2.0, 2.75, 3.0).to_path(0.1));
+        let ov = smooth_fill(
+            region,
+            &overlap,
+            [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            PdfFillRule::NonZero,
+        )
+        .unwrap();
+        assert_eq!(ov[2 * 16 + 2], 191);
     }
 }

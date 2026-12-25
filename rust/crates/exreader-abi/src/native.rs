@@ -98,6 +98,11 @@ impl Backend for PdfSourceDocument<'static> {
     }
 }
 impl Backend for FixedDocumentKind {
+    fn has_text_provider(&self) -> bool {
+        // Slide drawing exposes no SDK text callback. Comics have one that
+        // returns an empty owned snapshot, which the legacy API preserves.
+        matches!(self, Self::Cbz(_))
+    }
     fn memory_size(&self) -> usize {
         size_of::<Self>() + self.title().len()
     }
