@@ -599,15 +599,16 @@ void App::open(const fs::path &path,const wstring &password,bool comicOnly){
     cancelTranslation(true);
     if(tab==Tab::Search)endSearch();
     setPopup(Popup::None);
+    // A deferred resize belongs to the old document. Dispatching it after
+    // Worker::open would interrupt the load and discard its completion event.
+    if(hwnd)KillTimer(hwnd,8);
+    relayoutQueued=false;
     busy=true;opening=std::move(full);lastError.clear();infoTip.clear();
     wrongPass=!password.empty();failedCode=EXR_OK;
     auto fmt=formatOf(opening,comicOnly);
     FlowParams fp{};
-    if(fmt && !isFixed(fmt->kind)){
-        activeFlow=settings.styleFor(opening);
-        typoScopeBook=activeFlow.perBook;
-        fp=currentFlowParams(activeFlow);
-    }
+    // Commit the candidate's style only in opened(), after successful loading.
+    if(fmt && !isFixed(fmt->kind))fp=currentFlowParams(settings.styleFor(opening));
     generation=worker->open(opening,password,fp,comicOnly);
     redraw();
 }
@@ -676,6 +677,8 @@ void App::opened(shared_ptr<Book> b){
                              statsFormatLabel(doc->path),doc->total(),current,nowStats);
     syncStatsTimer();
     if(hwnd)DragAcceptFiles(hwnd,TRUE);
+    // A resize during I/O used the previous view. Apply the latest geometry now.
+    if(flowDoc() && !currentFlowParams().sameLayout(doc->flowParams))scheduleRelayout(false,true);
     redraw();
 }
 void App::closeBook(){
@@ -734,6 +737,10 @@ void App::collect(){
             break;
         case Event::Failed:
             busy=false;failedCode=r.code;
+            // The previous document survived. Its pending or in-flight layout
+            // was superseded by open, even if the worker already computed it.
+            if(flowDoc() && (reflowing || !currentFlowParams().sameVisual(doc->flowParams)))
+                scheduleRelayout(false,true);
             if(r.code==EXR_PASSWORD){reveal=false;setPopup(Popup::Password);}
             else{
                 wrongPass=false;

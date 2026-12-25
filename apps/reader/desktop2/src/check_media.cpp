@@ -614,8 +614,23 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
     EnhanceStore& es = enhanceStore;
     bool savedEnh = es.settings.enabled;
 
+    // An unsuccessful open leaves the previous document visible. A non-null doc
+    // by itself is therefore not proof that a fixture loaded or its work completed.
+    auto requireDocument = [&](const fs::path &expected, const string &label, int pagesExpected = 0) {
+        const bool settled = settle(30000);
+        const auto *type = formatOf(expected);
+        const bool ready = settled && !busy && failedCode == EXR_OK && doc && type &&
+            doc->path == fs::absolute(expected).lexically_normal() && doc->kind == type->kind &&
+            doc->total() > 0 && (!pagesExpected || doc->total() == pagesExpected);
+        if (!ready) log << "Media precondition: " << label << " settled=" << settled
+                        << " busy=" << busy << " reflowing=" << reflowing << " queued=" << relayoutQueued
+                        << " error=" << int(failedCode) << " kind=" << (doc ? int(doc->kind) : -1)
+                        << " pages=" << (doc ? doc->total() : 0) << std::endl;
+        return check(ready, label);
+    };
+    if (fixtures.empty()) log << "SKIP media fixture checks: no --fixtures directory supplied" << std::endl;
     open(scanPdf);
-    if (check(settle(30000) && doc && doc->total() == 2, "open generated scanned PDF")) {
+    if (requireDocument(scanPdf, "open generated scanned PDF", 2)) {
         enhanceStore.settings = enhanceDefaults(false);
         enhanceShowOriginal = false;
         syncEnhanceToWorker();
@@ -727,7 +742,7 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
     {
         u64 guideHashBefore = hashFileMedia(guide);
         open(guide);
-        if (settle(30000) && doc) {
+        if (requireDocument(guide, "open guide for enhancement overlays", 6)) {
             jump(2, false);
             settle(15000);
             enhanceStore.settings = enhancePresetComic();
@@ -756,9 +771,9 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
             check(hashFileMedia(guide) == guideHashBefore, "guide PDF remains read-only with enhancement active");
         }
     }
-    if (fs::exists(fixtures / L"comic.cbz")) {
+    if (!fixtures.empty()) {
         open(fixtures / L"comic.cbz");
-        if (settle(30000) && doc) {
+        if (requireDocument(fixtures / L"comic.cbz", "open fixture for CBZ enhancement")) {
             enhanceStore.settings = enhancePresetComic();
             enhanceShowOriginal = false;
             syncEnhanceToWorker();
@@ -786,7 +801,7 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
     // 3. Read aloud integration tests.
     // ------------------------------------------------------------------
     open(guide);
-    if (check(settle(30000) && doc && doc->total() == 6, "open guide PDF for read-aloud tests")) {
+    if (requireDocument(guide, "open guide PDF for read-aloud tests", 6)) {
         jump(2, false);
         settle(15000);
         doAction(Action::SpeechOpen);
@@ -941,7 +956,7 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
 
         // Image-only scan page explanation + flow text speech.
         open(scanPdf);
-        if (settle(30000) && doc) {
+        if (requireDocument(scanPdf, "open image-only scan for speech", 2)) {
             jump(0, false);
             settle(10000);
             doAction(Action::SpeechStartPage);
@@ -956,9 +971,9 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
                   speechSentences.empty(), "image-only page explains that no text layer is available");
             shot(out / L"08-speech-no-text.png");
         }
-        if (fs::exists(fixtures / L"sample.txt")) {
+        if (!fixtures.empty()) {
             open(fixtures / L"sample.txt");
-            if (settle(30000) && doc) {
+            if (requireDocument(fixtures / L"sample.txt", "open fixture for TXT speech")) {
                 // Flow text current page text is extracted on demand.
                 doAction(Action::SpeechStartPage);
                 deadline = GetTickCount64() + 8000;
@@ -975,9 +990,9 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
                 doAction(Action::SpeechStop);
             }
         }
-        if (fs::exists(fixtures / L"sample.epub")) {
+        if (!fixtures.empty()) {
             open(fixtures / L"sample.epub");
-            if (settle(30000) && doc) {
+            if (requireDocument(fixtures / L"sample.epub", "open fixture for EPUB speech")) {
                 doAction(Action::SpeechStartPage);
                 deadline = GetTickCount64() + 8000;
                 while (GetTickCount64() < deadline) {
@@ -994,7 +1009,7 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
 
         // Document change stops speech and cancels pending page loads.
         open(guide);
-        if (settle(30000) && doc) {
+        if (requireDocument(guide, "open guide for speech interruption", 6)) {
             jump(2, false);
             settle(15000);
             doAction(Action::SpeechStartBook);
@@ -1004,18 +1019,18 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
             check(speechPhase == SpeechPhase::Idle && speechSentences.empty() && speechActiveUtt == 0 &&
                   speechWantPage == -1 && speechAwaitPage == -1,
                   "document change stops speech and cancels pending text tasks");
-            settle(20000);
+            requireDocument(scanPdf, "document change completes after stopping speech", 2);
             Sleep(60);
             collectSpeech();
             check(speechPhase == SpeechPhase::Idle, "no stale speech events resume after document change");
         }
 
         // PDF permission flags: restricted fixture must block speech extraction.
-        if (fs::exists(fixtures / L"pdf-crypto" / L"r6-empty.pdf")) {
+        if (!fixtures.empty()) {
             fs::path restricted = fixtures / L"pdf-crypto" / L"r6-empty.pdf";
             u64 before = hashFileMedia(restricted);
             open(restricted);
-            if (settle(25000) && doc) {
+            if (requireDocument(restricted, "open restricted PDF for speech and translation permissions")) {
                 if (!doc->canSpeak) {
                     int beforeUtt = int(speechUtt);
                     doAction(Action::SpeechStartPage);
@@ -1046,7 +1061,7 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
     // 4. Translation integration: offline + loopback online transport.
     // ------------------------------------------------------------------
     open(guide);
-    if (check(settle(30000) && doc && doc->total() == 6, "open guide PDF for translation tests")) {
+    if (requireDocument(guide, "open guide PDF for translation tests", 6)) {
         jump(2, false);
         settle(15000);
         wstring phrase = L"阅读让我们看见不同的风景";
@@ -1245,7 +1260,7 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
             check(reached && !translateBusy && hasWide(translateStatus, L"取消") &&
                   translateResult.empty() && translateError.empty() && cancelMs < 500,
                   "cancel button immediately cancels pending UI response");
-            if (translateWorker) check(translateWorker->waitIdle(3000), "cancelled transport worker settles");
+            check(translateWorker && translateWorker->waitIdle(3000), "cancelled transport worker settles");
             collectTranslate();
             Sleep(30);
             collectTranslate();
@@ -1316,7 +1331,7 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
                    hasSync == expectSync && hasSpeech == expectSpeech &&
                    hasTranslate == expectTranslate && hasEnhance == expectEnhance;
         };
-        if (doc) {
+        if (requireDocument(guide, "guide remains active for fixed toolbar checks", 6)) {
             bool fixedToolbarOk = true;
             for (int w : {862, 900, 939, 940, 979, 980, 1019, 1020, 1059, 1060,
                           1089, 1090, 1139, 1140, 1189, 1190, 1199, 1200, 1250, 1336})
@@ -1328,9 +1343,9 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
         }
 
         // Flow-text offline translation (TXT).
-        if (fs::exists(fixtures / L"sample.txt")) {
+        if (!fixtures.empty()) {
             open(fixtures / L"sample.txt");
-            if (settle(30000) && doc) {
+            if (requireDocument(fixtures / L"sample.txt", "open fixture for TXT offline translation")) {
                 selectAll();
                 translateMode = 0;
                 translateStore.config.sourceLang = 0;
@@ -1351,9 +1366,9 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
     }
 
     // Flow toolbar integration after media additions.
-    if (fs::exists(fixtures / L"sample.txt")) {
+    if (!fixtures.empty()) {
         open(fixtures / L"sample.txt");
-        if (settle(30000) && doc) {
+        if (requireDocument(fixtures / L"sample.txt", "open fixture for responsive flow toolbar")) {
             bool flowToolbarOk = true;
             for (int w : {862, 899, 900, 939, 940, 999, 1000, 1059, 1060,
                           1119, 1120, 1189, 1190, 1250, 1336}) {
@@ -1386,11 +1401,10 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
     // ------------------------------------------------------------------
     // 5. Flow document enhancement is not applicable, and cleanup/restore.
     // ------------------------------------------------------------------
-    if (fs::exists(fixtures / L"sample.txt")) {
-        open(fixtures / L"sample.txt");
-        if (settle(30000) && doc) {
+    if (!fixtures.empty()) {
+        const auto txt = fixtures / L"sample.txt";
+        if (requireDocument(txt, "TXT remains active after responsive toolbar reflow")) {
             EnhanceSettings before = enhanceStore.settings;
-            u64 fxBefore = enhanceFx;
             doAction(Action::EnhanceOpen);
             doAction(Action::EnhancePreset, 0);
             check(enhanceFx == 0 && effectiveEnhance().enabled == false &&
@@ -1401,7 +1415,36 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
                   "enhancement panel explains fixed-layout scope on flow text");
             shot(out / L"08-enhance-flow-na.png");
             doAction(Action::Cancel);
-            (void)fxBefore;
+
+            // Reproduce the toolbar race: queue a resize, reopen the same book
+            // before the debounce fires, then resize while the new load is busy.
+            resize(810, 620, 1.f);
+            const auto old = doc;
+            const bool queued = relayoutQueued && reflowing;
+            open(txt);
+            check(queued && busy && !relayoutQueued,
+                  "opening a book disarms the previous document's deferred resize");
+            resize(1024, 712, 1.f);
+            if (requireDocument(txt, "same-path reopen completes despite queued and concurrent resize")) {
+                check(doc != old && currentFlowParams().sameLayout(doc->flowParams),
+                      "new TXT session uses latest geometry after resize during open");
+
+                // A failed candidate must not steal the old document's style or
+                // leave the worker on an obsolete layout after cancellation.
+                auto previous = activeFlow;
+                previous.fontSize = previous.fontSize < 24.f ? 28.f : 17.f;
+                applyFlowStyle(previous, false, true);
+                const bool submitted = reflowing && !relayoutQueued;
+                open(workDir / L"absent-candidate.epub");
+                resize(862, 620, 1.f);
+                const bool recovered = settle(30000);
+                check(submitted && recovered && !busy && !reflowing && !relayoutQueued &&
+                      failedCode == EXR_IO && doc && doc->path == fs::absolute(txt).lexically_normal() &&
+                      doc->kind == EXR_TXT && activeFlow == previous &&
+                      currentFlowParams().sameVisual(doc->flowParams) && texts.contains(current) &&
+                      texts.at(current).text && !texts.at(current).text->plain.empty(),
+                      "failed open recovers prior TXT style, text and latest viewport after in-flight reflow");
+            }
         }
     }
 

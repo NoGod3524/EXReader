@@ -7,10 +7,7 @@ namespace desk {
 bool App::settle(unsigned ms){
     auto deadline=GetTickCount64()+ms;
     do{
-        if(relayoutQueued && flowDoc()){
-            relayoutQueued=false;
-            relayoutToken=worker->relayout(currentFlowParams(),currentTextPos(),flowMarks,false);
-        }
+        if(relayoutQueued)scheduleRelayout(false,true);
         collectSpeech();collectTranslate();
         collect();paint();
         if(!busy && !reflowing && !relayoutQueued && !searching &&

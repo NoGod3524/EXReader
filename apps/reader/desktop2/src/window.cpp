@@ -985,11 +985,7 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
             break;
         case 8:
             KillTimer(hwnd,8);
-            if(flowDoc() && relayoutQueued){
-                relayoutQueued=false;
-                relayoutToken=worker->relayout(currentFlowParams(),currentTextPos(),flowMarks,false);
-                redraw();
-            }
+            if(relayoutQueued)scheduleRelayout(false,true);
             break;
         case 9:
             KillTimer(hwnd,9);
