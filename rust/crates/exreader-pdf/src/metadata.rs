@@ -8,6 +8,7 @@ use hayro_syntax::Pdf;
 use hayro_syntax::object::{DateTime, Dict, Stream};
 use roxmltree::{Document as XmlDoc, Node, ParsingOptions};
 
+use crate::edit::{EditDocument, PdfKind};
 use crate::encoding::decode_pdf_text_string;
 
 const INFO_KEYS: [(&[u8], &str); 8] = [
@@ -35,7 +36,47 @@ pub fn read_metadata(
 ) -> Result<Vec<MetadataEntry>> {
     let xref = pdf.xref();
     let mut entries = Vec::new();
-    if raw_info.is_empty() {
+    let total_steps = INFO_KEYS.len() as u64;
+    if let Ok(mut doc) = EditDocument::open_unencrypted(pdf.data().as_ref()) {
+        if let Some(raw_info_ref) = doc.trailer().get(b"Info").cloned() {
+            let resolved_info = match doc.resolve(&raw_info_ref) {
+                Ok(val) => Some(val),
+                Err(err) if is_missing_object_error(&err) => None,
+                Err(err) => return Err(err),
+            };
+            if let Some(info_val) = resolved_info
+                && !info_val.is_null()
+            {
+                let Some(info_dict) = info_val.as_dict().cloned() else {
+                    return Err(Error::format("PDF Info is not a dictionary"));
+                };
+                for (i, &(pdf_key, uri_key)) in INFO_KEYS.iter().enumerate() {
+                    poll_control(control, Stage::Read, i as u64, total_steps)?;
+                    let Some(raw_val) = info_dict.get(pdf_key).cloned() else {
+                        continue;
+                    };
+                    let val = match doc.resolve(&raw_val) {
+                        Ok(val) => val,
+                        Err(err) if is_missing_object_error(&err) => continue,
+                        Err(err) => return Err(err),
+                    };
+                    if val.is_null() {
+                        continue;
+                    }
+                    let PdfKind::String(bytes) = val.kind else {
+                        return Err(Error::format("PDF Info entry is not a text string"));
+                    };
+                    let value = decode_pdf_text_string(&bytes)?;
+                    entries.push(MetadataEntry::new(uri_key, value));
+                }
+            } else {
+                poll_control(control, Stage::Read, 0, total_steps)?;
+            }
+        } else {
+            poll_control(control, Stage::Read, 0, total_steps)?;
+        }
+    } else if raw_info.is_empty() {
+        poll_control(control, Stage::Read, 0, total_steps)?;
         let meta = pdf.metadata();
         let pairs: [(&Option<Box<[u8]>>, &str); 6] = [
             (&meta.title, "http://purl.org/dc/terms/title"),
@@ -66,7 +107,7 @@ pub fn read_metadata(
         }
     } else {
         for (i, &(pdf_key, uri_key)) in INFO_KEYS.iter().enumerate() {
-            poll_control(control, Stage::Read, i as u64, INFO_KEYS.len() as u64)?;
+            poll_control(control, Stage::Read, i as u64, total_steps)?;
             if let Some((_, raw)) = raw_info.iter().find(|(k, _)| k.as_slice() == pdf_key) {
                 let value = decode_pdf_text_string(raw)?;
                 entries.push(MetadataEntry::new(uri_key, value));
@@ -95,6 +136,7 @@ pub fn read_metadata(
         }
     }
 
+    poll_control(control, Stage::Read, total_steps, total_steps)?;
     Ok(entries)
 }
 
@@ -209,32 +251,53 @@ pub fn parse_xmp(data: &[u8], control: Option<&Control<'_>>) -> Result<Vec<Metad
                 }
                 Some(c) if c.tag_name().namespace() == Some(RDF_NS) => match c.tag_name().name() {
                     "Seq" | "Bag" => {
-                        for li in c.children().filter(|n| {
-                            n.is_element()
-                                && n.tag_name().namespace() == Some(RDF_NS)
-                                && n.tag_name().name() == "li"
-                        }) {
+                        if has_non_whitespace_text_child(c) {
+                            return Err(Error::format("Mixed text in XMP container"));
+                        }
+                        let mut values = Vec::new();
+                        let mut structured = false;
+                        for li in c.children().filter(Node::is_element) {
+                            if li.tag_name().namespace() != Some(RDF_NS)
+                                || li.tag_name().name() != "li"
+                            {
+                                structured = true;
+                                break;
+                            }
                             if li.attribute((RDF_NS, "resource")).is_some()
                                 || li.attribute((RDF_NS, "parseType")).is_some()
+                                || li.children().any(|n| n.is_element())
                             {
-                                continue;
+                                structured = true;
+                                break;
                             }
-                            let val = collect_text(li)?;
-                            push_entry(&mut entries, &mut bytes_used, key.clone(), val)?;
+                            values.push(collect_text(li)?);
+                        }
+                        if !structured {
+                            for val in values {
+                                push_entry(&mut entries, &mut bytes_used, key.clone(), val)?;
+                            }
                         }
                     }
                     "Alt" => {
+                        if has_non_whitespace_text_child(c) {
+                            return Err(Error::format("Mixed text in XMP container"));
+                        }
                         let mut chosen: Option<String> = None;
                         let mut saw_x_default = false;
-                        for li in c.children().filter(|n| {
-                            n.is_element()
-                                && n.tag_name().namespace() == Some(RDF_NS)
-                                && n.tag_name().name() == "li"
-                        }) {
+                        let mut structured = false;
+                        for li in c.children().filter(Node::is_element) {
+                            if li.tag_name().namespace() != Some(RDF_NS)
+                                || li.tag_name().name() != "li"
+                            {
+                                structured = true;
+                                break;
+                            }
                             if li.attribute((RDF_NS, "resource")).is_some()
                                 || li.attribute((RDF_NS, "parseType")).is_some()
+                                || li.children().any(|n| n.is_element())
                             {
-                                continue;
+                                structured = true;
+                                break;
                             }
                             let is_default = li.attribute((XML_NS, "lang")) == Some("x-default");
                             if is_default && saw_x_default {
@@ -248,7 +311,7 @@ pub fn parse_xmp(data: &[u8], control: Option<&Control<'_>>) -> Result<Vec<Metad
                                 chosen = Some(val);
                             }
                         }
-                        if let Some(val) = chosen {
+                        if !structured && let Some(val) = chosen {
                             push_entry(&mut entries, &mut bytes_used, key, val)?;
                         }
                     }
@@ -260,6 +323,19 @@ pub fn parse_xmp(data: &[u8], control: Option<&Control<'_>>) -> Result<Vec<Metad
     }
 
     Ok(entries)
+}
+
+fn is_missing_object_error(err: &Error) -> bool {
+    err.message.starts_with("Missing PDF object ")
+}
+
+fn has_non_whitespace_text_child(node: Node<'_, '_>) -> bool {
+    node.children().any(|child| {
+        child.is_text()
+            && child
+                .text()
+                .is_some_and(|text| text.chars().any(|c| !c.is_ascii_whitespace()))
+    })
 }
 
 fn normalize_xmp_key(ns: &str, local: &str) -> Result<String> {
@@ -306,4 +382,82 @@ fn push_entry(
     *bytes_used += cost;
     entries.push(MetadataEntry::new(key, value));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exreader_core::error::Status;
+    use std::cell::{Cell, RefCell};
+    use std::sync::Arc;
+
+    fn minimal_pdf() -> Pdf {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"%PDF-1.7\n");
+        let o1 = out.len();
+        out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        let o2 = out.len();
+        out.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
+        let o3 = out.len();
+        out.extend_from_slice(
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n",
+        );
+        let xref = out.len();
+        out.extend_from_slice(
+            format!(
+                "xref\n0 4\n0000000000 65535 f \n{o1:010} 00000 n \n{o2:010} 00000 n \n{o3:010} 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        Pdf::new(Arc::new(out)).expect("valid minimal PDF")
+    }
+
+    #[test]
+    fn read_metadata_reports_completion_and_cancels_on_final_poll() {
+        let pdf = minimal_pdf();
+        let raw_info = vec![(b"Title".to_vec(), b"Sample".to_vec())];
+
+        let stopped = Cell::new(false);
+        let events = RefCell::new(Vec::new());
+        let cancel_cb = || stopped.get();
+        let progress_cb = |stage: Stage, done: u64, total: u64| {
+            events.borrow_mut().push((stage, done, total));
+            if done > 0 && done == total {
+                stopped.set(true);
+            }
+        };
+        let control = Control {
+            cancelled: Some(&cancel_cb),
+            progress: Some(&progress_cb),
+        };
+
+        let err = read_metadata(&pdf, &raw_info, Some(&control))
+            .expect_err("completion callback cancellation must fail with Cancelled");
+        assert_eq!(err.status, Status::Cancelled);
+        let recorded = events.borrow();
+        assert_eq!(
+            recorded.last(),
+            Some(&(Stage::Read, INFO_KEYS.len() as u64, INFO_KEYS.len() as u64))
+        );
+    }
+
+    #[test]
+    fn read_metadata_empty_info_reports_completion_and_cancels() {
+        let pdf = minimal_pdf();
+        let stopped = Cell::new(false);
+        let cancel_cb = || stopped.get();
+        let progress_cb = |_stage: Stage, done: u64, total: u64| {
+            if done > 0 && done == total {
+                stopped.set(true);
+            }
+        };
+        let control = Control {
+            cancelled: Some(&cancel_cb),
+            progress: Some(&progress_cb),
+        };
+
+        let err = read_metadata(&pdf, &[], Some(&control))
+            .expect_err("empty raw_info path must also poll completion");
+        assert_eq!(err.status, Status::Cancelled);
+    }
 }

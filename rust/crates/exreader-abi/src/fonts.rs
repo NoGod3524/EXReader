@@ -285,6 +285,7 @@ pub unsafe extern "C" fn exr_font_cache_stats_get(
     unsafe {
         status(error, || {
             let out = sized_output(out)?;
+            out.struct_size = size_of::<exr_font_cache_stats>();
             let x = get(font)?.cache_stats();
             *out = exr_font_cache_stats {
                 struct_size: size_of::<exr_font_cache_stats>(),
@@ -529,6 +530,9 @@ pub unsafe extern "C" fn exr_text_analyze(
     unsafe {
         status(error, || {
             let out = output(boundaries)?;
+            if text.is_null() {
+                return Err(Error::argument("Text pointer is null"));
+            }
             *out = owned_slice(text_analyze(crate::support::text(
                 text,
                 size,
@@ -554,6 +558,9 @@ pub unsafe extern "C" fn exr_bidi_analyze(
     unsafe {
         status(error, || {
             let out = output(out)?;
+            if text.is_null() {
+                return Err(Error::argument("Text pointer is null"));
+            }
             let b = BidiAnalysis::analyze(
                 crate::support::text(text, size, Limits::MAX_TEXT)?,
                 read_direction(direction)?,

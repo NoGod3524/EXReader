@@ -108,6 +108,15 @@ fn emit(node: Node<'_, '_>, target: Option<Node<'_, '_>>, out: &mut String) {
         {
             continue;
         }
+        if matches!(attr.name(), "opacity" | "fill-opacity" | "stroke-opacity") {
+            let v = attr.value().trim();
+            let normalized = v.strip_suffix('%').map_or_else(
+                || v.to_owned(),
+                |n| format!("{}", n.parse::<f64>().unwrap_or(100.0) / 100.0),
+            );
+            let _ = write!(out, " {}=\"{normalized}\"", attr.name());
+            continue;
+        }
         let value = attr.value().replace('"', "&quot;");
         let _ = write!(out, " {}=\"{value}\"", attr.name());
     }

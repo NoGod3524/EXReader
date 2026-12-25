@@ -323,6 +323,93 @@ fn colr_v1_solid_gradients_transforms_and_composites() {
     }
 }
 
+fn be(data: &[u8], at: usize, len: usize) -> usize {
+    data[at..at + len]
+        .iter()
+        .fold(0, |value, &b| value << 8 | usize::from(b))
+}
+/// Position of the COLR v1 root paint of `glyph`.
+fn root_paint(data: &[u8], glyph: usize) -> usize {
+    let tables = be(data, 4, 2);
+    let colr = (0..tables)
+        .map(|i| 12 + 16 * i)
+        .find(|&at| &data[at..at + 4] == b"COLR")
+        .map(|at| be(data, at + 8, 4))
+        .unwrap();
+    let list = colr + be(data, colr + 14, 4);
+    (0..be(data, list, 4))
+        .map(|i| list + 4 + 6 * i)
+        .find(|&at| be(data, at, 2) == glyph)
+        .map(|at| list + be(data, at + 2, 4))
+        .unwrap()
+}
+/// Follow the 24-bit offset after the format byte of a paint.
+fn child(data: &[u8], paint: usize) -> usize {
+    paint + be(data, paint + 1, 3)
+}
+#[test]
+fn colr_v1_damaged_paint_graphs() {
+    let original = bytes("colrv1.ttf");
+    let status = |id: u32, edit: &dyn Fn(&mut Vec<u8>)| {
+        let mut data = original.clone();
+        edit(&mut data);
+        let font = Arc::new(FontSet::create(&[FontInput::from_vec(data, 0)]).unwrap());
+        render(&font, glyph(id)).map(|_| ()).map_err(|e| e.status)
+    };
+    // PaintGlyph (format 10) wraps a PaintLinearGradient (format 4) with
+    // three stops of six bytes each, after an extend byte and a stop count.
+    let line = child(&original, child(&original, root_paint(&original, 12)));
+    assert_eq!(be(&original, line + 1, 2), 3);
+    assert_eq!(status(12, &|_| {}), Ok(()));
+    let stop = |index: usize| line + 3 + 6 * index;
+    assert_eq!(
+        status(12, &|d| d[stop(0)..stop(0) + 2]
+            .copy_from_slice(&[0x7f, 0xff])),
+        Err(Status::Font),
+        "offset above one"
+    );
+    assert_eq!(
+        status(12, &|d| d[stop(0)..stop(0) + 2]
+            .copy_from_slice(&[0xc0, 0x00])),
+        Err(Status::Font),
+        "negative offset"
+    );
+    assert_eq!(
+        status(12, &|d| d[stop(2)..stop(2) + 2]
+            .copy_from_slice(&[0x00, 0x00])),
+        Err(Status::Font),
+        "descending offsets"
+    );
+    assert_eq!(
+        status(12, &|d| d[line + 1..line + 3].fill(0)),
+        Err(Status::Font),
+        "no stops"
+    );
+    assert_eq!(
+        status(12, &|d| d[line] = 9),
+        Err(Status::Font),
+        "unknown extend mode"
+    );
+    assert_eq!(status(46, &|_| {}), Err(Status::Limit), "stop count");
+    let solid = root_paint(&original, 7);
+    assert_eq!(
+        status(7, &|d| d[solid + 1..solid + 4].fill(0xff)),
+        Err(Status::Font),
+        "child outside the table"
+    );
+    assert_eq!(
+        status(7, &|d| d[solid + 1..solid + 4].fill(0)),
+        Err(Status::Font),
+        "paint that contains itself"
+    );
+    let composite = root_paint(&original, 32);
+    assert_eq!(
+        status(32, &|d| d[composite + 4] = 0xff),
+        Err(Status::Unsupported),
+        "unknown composite mode"
+    );
+}
+
 #[test]
 fn owned_outlines_and_cancelled_queries() {
     let stop = || true;

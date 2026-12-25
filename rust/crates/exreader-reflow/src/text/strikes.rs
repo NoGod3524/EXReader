@@ -76,11 +76,16 @@ pub(super) fn sbix(
             return Err(invalid());
         }
         let mut id = glyph;
-        for depth in 0..=32 {
+        let mut seen = Vec::new();
+        for depth in 0..=16 {
             check_cancelled(control)?;
-            if id >= n || depth == 32 {
+            if depth == 16 {
+                return Err(Error::limit("sbix duplicate depth exceeds 16"));
+            }
+            if id >= n || seen.contains(&id) {
                 return Err(invalid());
             }
+            seen.push(id);
             let a = long(strike, 4 + id * 4)?;
             let b = long(strike, 8 + id * 4)?;
             if a < 8 + n * 4 || a > b || b > strike.len() {
@@ -92,6 +97,9 @@ pub(super) fn sbix(
             let payload = &strike[a..b];
             let tag = range(payload, 4, 4)?;
             if tag == b"dupe" {
+                if payload.len() != 10 {
+                    return Err(invalid());
+                }
                 id = word(payload, 8)?;
                 continue;
             }
@@ -107,24 +115,91 @@ pub(super) fn sbix(
     };
     let bitmap = decode(&data[8..], &data[4..8])?;
     let loc = LocationRef::default();
-    let bounds = font
-        .glyph_metrics(Size::new(pixels), loc)
-        .bounds(GlyphId::new(glyph as u32))
-        .unwrap_or_default();
-    let scale = pixels / best as f32;
-    let dx = f32::from((word(data, 0)? as u16).cast_signed());
-    let dy = f32::from((word(data, 2)? as u16).cast_signed());
+    let upem = f64::from(font.head().map_err(|_| invalid())?.units_per_em().max(1));
+    let (origin_x_min, origin_y_min) = outline_min_origin(font, GlyphId::new(glyph as u32), loc)?;
+    let scale = f64::from(pixels) / best as f64;
+    let dx = f64::from((word(data, 0)? as u16).cast_signed());
+    let dy = f64::from((word(data, 2)? as u16).cast_signed());
+    let origin_left = origin_x_min * f64::from(pixels) / upem;
+    let origin_bottom = origin_y_min * f64::from(pixels) / upem;
+    let left = (origin_left + dx * scale) as f32;
+    let top = (-origin_bottom - (dy + f64::from(bitmap.height)) * scale) as f32;
+    if left.abs() > 1e7 || top.abs() > 1e7 {
+        return Err(Error::limit("Scaled font bitmap origin exceeds limits"));
+    }
     Ok(Some(GlyphImage {
-        left: bounds.x_min + dx * scale,
-        top: -bounds.y_min - (dy + bitmap.height as f32) * scale,
+        left,
+        top,
         bitmap,
-        scale,
+        scale: scale as f32,
         flags: if flags & 2 != 0 {
             GLYPH_IMAGE_OUTLINE_OVERLAY
         } else {
             0
         },
     }))
+}
+
+struct MinOriginPen {
+    has_points: bool,
+    min_x: f64,
+    min_y: f64,
+}
+
+impl MinOriginPen {
+    fn visit(&mut self, x: f32, y: f32) {
+        let (x, y) = (f64::from(x), f64::from(y));
+        if self.has_points {
+            self.min_x = self.min_x.min(x);
+            self.min_y = self.min_y.min(y);
+        } else {
+            self.has_points = true;
+            self.min_x = x;
+            self.min_y = y;
+        }
+    }
+}
+
+impl OutlinePen for MinOriginPen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.visit(x, y);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.visit(x, y);
+    }
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        self.visit(cx0, cy0);
+        self.visit(x, y);
+    }
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.visit(cx0, cy0);
+        self.visit(cx1, cy1);
+        self.visit(x, y);
+    }
+    fn close(&mut self) {}
+}
+
+fn outline_min_origin(
+    font: &SkrifaFontRef<'_>,
+    gid: GlyphId,
+    loc: LocationRef<'_>,
+) -> Result<(f64, f64)> {
+    let Some(outline) = font.outline_glyphs().get(gid) else {
+        return Ok((0.0, 0.0));
+    };
+    let mut pen = MinOriginPen {
+        has_points: false,
+        min_x: 0.0,
+        min_y: 0.0,
+    };
+    outline
+        .draw(DrawSettings::unhinted(Size::unscaled(), loc), &mut pen)
+        .map_err(|_| invalid())?;
+    if pen.has_points {
+        Ok((pen.min_x, pen.min_y))
+    } else {
+        Ok((0.0, 0.0))
+    }
 }
 
 struct Record<'a> {

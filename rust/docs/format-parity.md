@@ -58,11 +58,10 @@ cargo build --locked -p exreader-abi
   - `test_publication_index` (all 7 scenarios), `test_text_index` (343 checks)
 - **Targeted C ABI probes passing for format sub-contracts**:
   - All `test_kf8` format/error-classification cases (`kf8-bad-*`, `kf8-limit-font`, `kf8-legacy-exth`, `kf8-encoding-guide`, `kf8-guide-budget`, `kf8-limit-guide`, `kf8-encoding-title-invalid/nul`, `kf8-limit-title`, `fdst_zero_extent`) pass.
-  - All `test_metadata` `exr_metadata_read_xmp` checks pass.
+  - `test_metadata` passes in full (865 checks): XMP parsing, PDF Info and XMP metadata, and cancellation of `exr_fixed_load_metadata` from its final progress callback.
   - `test_lazy` `ownership_on_failure`, `metadata_boundaries`, `session_boundaries`, `callback_boundaries`, and `many_parts` (38,307 checks) pass.
 
 ### Remaining discrepancies outside the formats layer
 
 - `test_kf8` fails at `svg_case` line 249 (`n==1 && glyphs[0].font_index==1`) because `exreader-reflow/src/layout.rs` emits an extra zero-length glyph (`start == end`) for the `<img>` node alongside the expected text glyph (`glyph[0]` itself has `font_index == 1` and `color == 0x123456ff`).
 - `test_lazy` fails at `host_cache` line 149 (`line-height:1000px` not returning `EXR_LIMIT` from reflow layout) and at `indexed_epub` line 88 (`glyphs[i].start < glyphs[i].end`) due to the same zero-length image glyph in `exreader-reflow/src/layout.rs`.
-- `test_metadata` fails at `pdf_metadata` line 104 (`exr_fixed_load_metadata` progress cancellation) because `exreader-pdf/src/metadata.rs` polls `0..INFO_KEYS.len()` without a final `done == total` completion poll.

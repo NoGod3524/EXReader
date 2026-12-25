@@ -18,11 +18,17 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::TableProvider as _;
 use skrifa::{FontRef as SkrifaFontRef, GlyphId, MetadataProvider, Tag};
+mod context;
+mod gpos_y;
 mod linebreak;
 mod strikes;
 mod variation;
+mod woff;
+use icu_properties::props::{BidiClass as IcuBidiClass, BidiMirroringGlyph, BidiPairedBracketType};
+use icu_properties::{CodePointMapData, CodePointMapDataBorrowed};
 use icu_segmenter::GraphemeClusterSegmenter;
-use unicode_bidi::{BidiInfo, Level};
+use unicode_bidi::data_source::BidiMatchedOpeningBracket;
+use unicode_bidi::{BidiClass, BidiDataSource, BidiInfo, Level};
 use unicode_normalization::UnicodeNormalization;
 fn grapheme_indices(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut start = 0;
@@ -149,6 +155,71 @@ pub struct BidiAnalysis {
     base_levels: Vec<u32>,
 }
 
+struct IcuBidiData {
+    classes: CodePointMapDataBorrowed<'static, IcuBidiClass>,
+    mirrors: CodePointMapDataBorrowed<'static, BidiMirroringGlyph>,
+}
+
+impl IcuBidiData {
+    fn new() -> Self {
+        Self {
+            classes: CodePointMapData::<IcuBidiClass>::new(),
+            mirrors: CodePointMapData::<BidiMirroringGlyph>::new(),
+        }
+    }
+
+    fn class(&self, c: char) -> BidiClass {
+        match self.classes.get(c) {
+            IcuBidiClass::LeftToRight => BidiClass::L,
+            IcuBidiClass::RightToLeft => BidiClass::R,
+            IcuBidiClass::EuropeanNumber => BidiClass::EN,
+            IcuBidiClass::EuropeanSeparator => BidiClass::ES,
+            IcuBidiClass::EuropeanTerminator => BidiClass::ET,
+            IcuBidiClass::ArabicNumber => BidiClass::AN,
+            IcuBidiClass::CommonSeparator => BidiClass::CS,
+            IcuBidiClass::ParagraphSeparator => BidiClass::B,
+            IcuBidiClass::SegmentSeparator => BidiClass::S,
+            IcuBidiClass::WhiteSpace => BidiClass::WS,
+            IcuBidiClass::LeftToRightEmbedding => BidiClass::LRE,
+            IcuBidiClass::LeftToRightOverride => BidiClass::LRO,
+            IcuBidiClass::ArabicLetter => BidiClass::AL,
+            IcuBidiClass::RightToLeftEmbedding => BidiClass::RLE,
+            IcuBidiClass::RightToLeftOverride => BidiClass::RLO,
+            IcuBidiClass::PopDirectionalFormat => BidiClass::PDF,
+            IcuBidiClass::NonspacingMark => BidiClass::NSM,
+            IcuBidiClass::BoundaryNeutral => BidiClass::BN,
+            IcuBidiClass::FirstStrongIsolate => BidiClass::FSI,
+            IcuBidiClass::LeftToRightIsolate => BidiClass::LRI,
+            IcuBidiClass::RightToLeftIsolate => BidiClass::RLI,
+            IcuBidiClass::PopDirectionalIsolate => BidiClass::PDI,
+            // `OtherNeutral`, and any class added by a later Unicode version.
+            _ => BidiClass::ON,
+        }
+    }
+}
+
+impl BidiDataSource for IcuBidiData {
+    fn bidi_class(&self, c: char) -> BidiClass {
+        self.class(c)
+    }
+
+    fn bidi_matched_opening_bracket(&self, c: char) -> Option<BidiMatchedOpeningBracket> {
+        let info = self.mirrors.get(c);
+        let normalize = |ch: char| if ch == '\u{2329}' { '\u{3008}' } else { ch };
+        match info.paired_bracket_type {
+            BidiPairedBracketType::Open => Some(BidiMatchedOpeningBracket {
+                opening: normalize(c),
+                is_open: true,
+            }),
+            BidiPairedBracketType::Close => Some(BidiMatchedOpeningBracket {
+                opening: normalize(info.mirroring_glyph?),
+                is_open: false,
+            }),
+            _ => None,
+        }
+    }
+}
+
 impl BidiAnalysis {
     /// Analyze UTF-8 text using Unicode Bidirectional Algorithm (UAX #9).
     pub fn analyze(text: &str, direction: Direction) -> Result<Self> {
@@ -162,13 +233,14 @@ impl BidiAnalysis {
             Direction::Ltr => Some(Level::ltr()),
             Direction::Rtl => Some(Level::rtl()),
         };
-        let info = BidiInfo::new(text, default_level);
+        let data = IcuBidiData::new();
+        let info = BidiInfo::new_with_data_source(&data, text, default_level);
         let mut scalars = Vec::with_capacity(scalar_count);
         let mut base_levels = Vec::with_capacity(scalar_count);
         let mut paragraph = 0usize;
         for (start, ch) in text.char_indices() {
             let cp = ch as u32;
-            let level = if is_bidi_x9_control(cp) {
+            let level = if is_bidi_x9_control(&data, cp) {
                 u32::MAX
             } else {
                 u32::from(
@@ -203,7 +275,7 @@ impl BidiAnalysis {
             if scalar.level == u32::MAX {
                 continue;
             }
-            match unicode_bidi::bidi_class(char::from_u32(scalar.codepoint).unwrap_or_default()) {
+            match data.class(char::from_u32(scalar.codepoint).unwrap_or_default()) {
                 B | S => {
                     trailing = true;
                     scalar.level = base;
@@ -247,16 +319,13 @@ impl BidiAnalysis {
             return Ok(order);
         }
         // Apply L1 at the requested line boundary without modifying the paragraph.
+        let data = IcuBidiData::new();
         let mut tail = end;
         for &i in order.iter().rev() {
             let ch = char::from_u32(self.scalars[i].codepoint).unwrap_or_default();
             if !matches!(
-                unicode_bidi::bidi_class(ch),
-                unicode_bidi::BidiClass::WS
-                    | unicode_bidi::BidiClass::LRI
-                    | unicode_bidi::BidiClass::RLI
-                    | unicode_bidi::BidiClass::FSI
-                    | unicode_bidi::BidiClass::PDI
+                data.class(ch),
+                BidiClass::WS | BidiClass::LRI | BidiClass::RLI | BidiClass::FSI | BidiClass::PDI
             ) {
                 break;
             }
@@ -307,20 +376,19 @@ impl BidiAnalysis {
     }
 }
 
-fn is_bidi_x9_control(cp: u32) -> bool {
+fn is_bidi_x9_control(data: &IcuBidiData, cp: u32) -> bool {
     use unicode_bidi::BidiClass::{BN, LRE, LRO, PDF, RLE, RLO};
-    char::from_u32(cp).is_some_and(|c| {
-        matches!(
-            unicode_bidi::bidi_class(c),
-            LRE | RLE | LRO | RLO | PDF | BN
-        )
-    })
+    char::from_u32(cp).is_some_and(|c| matches!(data.class(c), LRE | RLE | LRO | RLO | PDF | BN))
 }
 
 /// Return the Unicode `Bidi_Mirroring_Glyph` for `codepoint` (`exr_bidi_mirror`).
 pub fn bidi_mirror(codepoint: u32) -> u32 {
     char::from_u32(codepoint)
-        .and_then(unicode_bidi_mirroring::get_mirrored)
+        .and_then(|ch| {
+            CodePointMapData::<BidiMirroringGlyph>::new()
+                .get(ch)
+                .mirroring_glyph
+        })
         .map_or(codepoint, u32::from)
 }
 
@@ -724,14 +792,25 @@ pub struct FaceMetrics {
 #[derive(Clone)]
 struct FontFace {
     input: FontInput,
+    shaping_data: Option<Arc<Vec<u8>>>,
     glyph_only: bool,
     valid_shaping_tables: bool,
+    has_gpos_y_advance: bool,
+    space_glyph: u32,
     axes: Vec<FontAxis>,
     norm_coords: Vec<i16>,
     var_settings: Vec<(Tag, f32)>,
     metrics: FaceMetrics,
     family: String,
     is_color: bool,
+}
+
+impl FontFace {
+    fn shaping_bytes(&self) -> &[u8] {
+        self.shaping_data
+            .as_deref()
+            .map_or(self.input.data.as_slice(), Vec::as_slice)
+    }
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -901,15 +980,35 @@ impl FontSet {
         }
 
         let mut faces = Vec::with_capacity(inputs.len());
+        let mut unpacked_budget = byte_budget;
         for (idx, input) in inputs.iter().enumerate() {
-            let font_ref =
-                SkrifaFontRef::from_index(input.data.as_slice(), input.collection_index())
-                    .map_err(|e| {
-                        Error::new(
+            let normalized_input =
+                if let Some(sfnt) = woff::decode_woff1(input.data.as_slice(), unpacked_budget)? {
+                    if input.collection_index() != 0 {
+                        return Err(Error::new(
                             exreader_core::error::Status::Font,
-                            format!("Invalid font face {idx}: {e}"),
-                        )
-                    })?;
+                            "WOFF 1.0 does not support collection face indices",
+                        ));
+                    }
+                    unpacked_budget = unpacked_budget.saturating_sub(sfnt.len());
+                    FontInput {
+                        data: Arc::new(sfnt),
+                        face_index: input.face_index,
+                    }
+                } else {
+                    unpacked_budget = unpacked_budget.saturating_sub(input.data.len());
+                    input.clone()
+                };
+            let font_ref = SkrifaFontRef::from_index(
+                normalized_input.data.as_slice(),
+                normalized_input.collection_index(),
+            )
+            .map_err(|e| {
+                Error::new(
+                    exreader_core::error::Status::Font,
+                    format!("Invalid font face {idx}: {e}"),
+                )
+            })?;
             if font_ref.glyf().is_err()
                 && font_ref.cff().is_err()
                 && font_ref.cff2().is_err()
@@ -1032,11 +1131,31 @@ impl FontSet {
                 || font_ref.cbdt().is_ok()
                 || font_ref.sbix().is_ok()
                 || font_ref.svg().is_ok();
+            let valid_shaping_tables = validate_layout_tables(&font_ref)
+                && variation::validate(&font_ref, axes.len()).is_some();
+            let has_gpos_y_advance = gpos_y::table_has_y_advance(&font_ref);
+            let space_glyph = font_ref
+                .charmap()
+                .map(' ')
+                .map_or(0, skrifa::GlyphId::to_u32);
+            let shaping_data = if valid_shaping_tables {
+                let source = normalized_input.data.as_slice();
+                let face_index = normalized_input.collection_index();
+                let varied =
+                    variation::normalize_feature_variations(source, face_index, &norm_coords);
+                context::normalize_queried_contexts(varied.as_deref().unwrap_or(source), face_index)
+                    .or(varied)
+                    .map(Arc::new)
+            } else {
+                None
+            };
             faces.push(FontFace {
-                input: input.clone(),
+                input: normalized_input,
+                shaping_data,
                 glyph_only: !has_unicode_cmap,
-                valid_shaping_tables: validate_layout_tables(&font_ref)
-                    && variation::validate(&font_ref, axes.len()).is_some(),
+                valid_shaping_tables,
+                has_gpos_y_advance,
+                space_glyph,
                 axes,
                 norm_coords,
                 var_settings,
@@ -1278,22 +1397,35 @@ impl FontSet {
             SkrifaFontRef::from_index(face.input.data.as_slice(), face.input.collection_index())
                 .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
         let gid = GlyphId::new(glyph);
-        if let Some(cg) = font_ref
-            .color_glyphs()
-            .get_with_format(gid, ColorGlyphFormat::ColrV1)
+        if let Ok(colr) = font_ref.colr()
+            && colr.version() >= 1
         {
-            let coords = font_ref.axes().location(face.var_settings.iter().copied());
-            let clip_box = cg
-                .bounding_box(&coords, Size::new(1_000.0))
-                .map(|b| [b.x_min, b.y_min, b.x_max, b.y_max]);
-            let variable = font_ref
-                .colr()
-                .is_ok_and(|c| c.item_variation_store().is_some());
-            return Ok(FontColorInfo {
-                kind: FontColorKind::ColrV1,
-                variable,
-                clip_box,
-            });
+            match colr.v1_base_glyph(gid) {
+                Err(_) => {
+                    return Err(Error::new(
+                        exreader_core::error::Status::Font,
+                        "Malformed COLR v1 paint graph",
+                    ));
+                }
+                Ok(Some(_)) => {
+                    if let Some(cg) = font_ref
+                        .color_glyphs()
+                        .get_with_format(gid, ColorGlyphFormat::ColrV1)
+                    {
+                        let coords = font_ref.axes().location(face.var_settings.iter().copied());
+                        let clip_box = cg
+                            .bounding_box(&coords, Size::new(1_000.0))
+                            .map(|b| [b.x_min, b.y_min, b.x_max, b.y_max]);
+                        let variable = colr.item_variation_store().is_some();
+                        return Ok(FontColorInfo {
+                            kind: FontColorKind::ColrV1,
+                            variable,
+                            clip_box,
+                        });
+                    }
+                }
+                Ok(None) => {}
+            }
         }
         if font_ref
             .color_glyphs()
@@ -1703,11 +1835,11 @@ impl FontSet {
                 "Damaged OpenType shaping table",
             ));
         }
-        let hb_font = harfrust::FontRef::from_index(
-            face.input.data.as_slice(),
-            face.input.collection_index(),
-        )
-        .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
+        let shaping_bytes = face.shaping_bytes();
+        let hb_font = harfrust::FontRef::from_index(shaping_bytes, face.input.collection_index())
+            .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
+        let sk_font = SkrifaFontRef::from_index(shaping_bytes, face.input.collection_index())
+            .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
         let shaper_data = ShaperData::new(&hb_font);
         let vars: Vec<harfrust::Variation> = face
             .var_settings
@@ -1763,10 +1895,25 @@ impl FontSet {
             buffer.guess_segment_properties();
             if vertical {
                 buffer.set_direction(harfrust::Direction::TopToBottom);
-            } else if buffer.script() == harfrust::script::LATIN {
-                // The SDK consumes logical-order Latin pairs even inside
-                // right-to-left runs. Reordering is a separate BiDi step.
-                buffer.set_direction(harfrust::Direction::LeftToRight);
+            } else if buffer.script() == harfrust::script::LATIN
+                && buffer.direction() == harfrust::Direction::RightToLeft
+            {
+                let script_tag = if options.script != 0 {
+                    options.script
+                } else {
+                    ot_tag(b'l', b'a', b't', b'n')
+                };
+                // The SDK keeps logical-order Latin pairs inside RTL runs,
+                // except when an active GPOS cursive lookup connects visually.
+                if !gpos_y::has_active_cursive(
+                    &sk_font,
+                    script_tag,
+                    options.language,
+                    options.features,
+                    &face.norm_coords,
+                ) {
+                    buffer.set_direction(harfrust::Direction::LeftToRight);
+                }
             }
 
             buffer
@@ -1838,6 +1985,11 @@ impl FontSet {
 
         let buffer = make_buffer();
         let rtl = buffer.direction() == harfrust::Direction::RightToLeft;
+        let resolved_script_tag = if options.script != 0 {
+            options.script
+        } else {
+            u32::from_be_bytes(buffer.script().tag().into_bytes())
+        };
         // The SDK reports signed vertical GPOS adjustments in y-up units.
         // Isolate the vkrn contribution so glyph metrics, marks, substitutions
         // and other positioning do not change sign.
@@ -1903,7 +2055,8 @@ impl FontSet {
         if is_rtl_out {
             glyphs.reverse();
         }
-        // Compute tight cluster end byte offsets in logical order.
+        // Compute tight cluster end byte offsets in logical order, then align
+        // each shaped cluster to enclosing UAX #29 grapheme cluster boundaries.
         for i in (0..glyphs.len()).rev() {
             if i + 1 < glyphs.len() {
                 if glyphs[i + 1].start == glyphs[i].start {
@@ -1913,6 +2066,23 @@ impl FontSet {
                 }
             }
         }
+        snap_clusters_to_graphemes(utf8, &mut glyphs);
+
+        mark_controls(utf8, &sk_font, face.space_glyph, &mut glyphs);
+        if is_rtl_out {
+            adjust_rtl_mark_offsets(&sk_font, &mut glyphs);
+        }
+        if !vertical && face.has_gpos_y_advance {
+            gpos_y::apply_horizontal_y_advance(
+                &sk_font,
+                resolved_script_tag,
+                options.language,
+                options.features,
+                &face.norm_coords,
+                scale,
+                &mut glyphs,
+            );
+        }
 
         poll_control(
             options.control,
@@ -1920,7 +2090,6 @@ impl FontSet {
             utf8.len() as u64,
             utf8.len() as u64,
         )?;
-        mark_controls(utf8, &mut glyphs);
         if let Some(key) = cache_key
             && let Ok(mut caches) = self.caches.lock()
         {
@@ -1977,31 +2146,105 @@ fn is_selector(ch: char) -> bool {
     matches!(ch as u32, 0xfe00..=0xfe0f | 0x000e_0100..=0x000e_01ef)
 }
 
-fn mark_controls(utf8: &str, glyphs: &mut [ShapedGlyph]) {
+/// Align shaped glyph `[start, end)` ranges to enclosing UAX #29 extended
+/// grapheme cluster boundaries so combining marks and joiners (e.g. ZWNJ/ZWJ)
+/// share their owning grapheme span even when HarfRust keeps them separate.
+fn snap_clusters_to_graphemes(utf8: &str, glyphs: &mut [ShapedGlyph]) {
+    if glyphs.is_empty() || utf8.is_empty() {
+        return;
+    }
+    let mut edges: Vec<usize> = GraphemeClusterSegmenter::new().segment_str(utf8).collect();
+    if edges.first().copied() != Some(0) {
+        edges.insert(0, 0);
+    }
+    if edges.last().copied() != Some(utf8.len()) {
+        edges.push(utf8.len());
+    }
+    for g in glyphs {
+        let s_idx = edges.partition_point(|&e| e <= g.start).saturating_sub(1);
+        g.start = edges[s_idx];
+        let e_idx = edges.partition_point(|&e| e < g.end);
+        g.end = edges.get(e_idx).copied().unwrap_or(utf8.len());
+        if g.end <= g.start && s_idx + 1 < edges.len() {
+            g.end = edges[s_idx + 1];
+        }
+    }
+}
+
+fn mark_controls(
+    utf8: &str,
+    font: &SkrifaFontRef<'_>,
+    space_glyph: u32,
+    glyphs: &mut [ShapedGlyph],
+) {
     let ignorable =
         icu_properties::CodePointSetData::new::<icu_properties::props::DefaultIgnorableCodePoint>();
     let hidden =
         |c: char| c.is_control() || ignorable.contains(c) || matches!(c, '\u{2028}' | '\u{2029}');
+    let cmap = font.charmap();
     for cluster in glyphs.chunk_by_mut(|a, b| a.start == b.start) {
         let first = cluster[0];
         let source = &utf8[first.start..first.end];
         if !source.chars().any(hidden) {
             continue;
         }
-        let only_controls = source.chars().all(hidden);
-        let mut chars = source.chars();
-        for glyph in cluster {
-            // Joined emoji and other ligatures can consume a format character
-            // without leaving a separate glyph for it.
-            if only_controls
-                || (chars.next().is_some_and(hidden)
-                    && glyph.advance_x == 0.
-                    && glyph.advance_y == 0.)
-            {
+        if source.chars().all(hidden) {
+            for glyph in cluster {
                 glyph.flags = (glyph.flags & !GLYPH_MISSING) | GLYPH_HIDDEN;
                 glyph.advance_x = 0.;
                 glyph.advance_y = 0.;
             }
+            continue;
+        }
+        // Mixed cluster (e.g. Arabic/Indic base + ZWJ/ZWNJ): HarfRust replaces
+        // surviving default-ignorable scalars with a zero-advance space glyph
+        // (or zero-advance mapped control glyph).
+        let has_literal_space = source.contains(' ');
+        let mut hidden_gids = Vec::new();
+        for ch in source.chars().filter(|&c| hidden(c)) {
+            if let Some(gid) = cmap.map(ch) {
+                hidden_gids.push(gid.to_u32());
+            }
+        }
+        for glyph in cluster {
+            if glyph.advance_x == 0.
+                && glyph.advance_y == 0.
+                && glyph.offset_x == 0.
+                && glyph.offset_y == 0.
+                && (glyph.glyph == 0
+                    || (!has_literal_space && space_glyph != 0 && glyph.glyph == space_glyph)
+                    || hidden_gids.contains(&glyph.glyph))
+            {
+                glyph.flags = (glyph.flags & !GLYPH_MISSING) | GLYPH_HIDDEN;
+            }
+        }
+    }
+}
+
+/// Convert visual-order RTL mark offsets (relative to base origin in HarfRust's
+/// visual output `[..., mark, base, ...]`) to logical-pen offsets (relative to
+/// the pen after the base's advance in EXReader's logical output `[base, mark]`).
+fn adjust_rtl_mark_offsets(font: &SkrifaFontRef<'_>, glyphs: &mut [ShapedGlyph]) {
+    let gdef_classes = font
+        .gdef()
+        .ok()
+        .and_then(|g| g.glyph_class_def().transpose().ok().flatten());
+    for cluster in glyphs.chunk_by_mut(|a, b| a.start == b.start) {
+        let mut prior_advance_x = 0.0f32;
+        for glyph in cluster {
+            if (glyph.flags & GLYPH_HIDDEN) != 0 {
+                continue;
+            }
+            let is_gdef_mark = gdef_classes.as_ref().is_some_and(|cd| {
+                u16::try_from(glyph.glyph).is_ok_and(|id| cd.get(skrifa::GlyphId16::new(id)) == 3)
+            });
+            if prior_advance_x != 0.0
+                && glyph.advance_x == 0.0
+                && (is_gdef_mark || glyph.offset_x != 0.0 || glyph.offset_y != 0.0)
+            {
+                glyph.offset_x -= prior_advance_x;
+            }
+            prior_advance_x += glyph.advance_x;
         }
     }
 }

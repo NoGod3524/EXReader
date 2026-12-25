@@ -9,6 +9,8 @@ use skrifa::color::{Brush, ColorPainter, CompositeMode, Extend, PaintError, Tran
 use skrifa::raw::{TableProvider, types::BoundingBox};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
+mod validate;
+
 fn invalid() -> Error {
     Error::new(Status::Font, "Malformed COLR paint graph")
 }
@@ -288,14 +290,20 @@ impl Recorder<'_> {
         if stops.is_empty() {
             return Err(invalid());
         }
-        let stops = stops
-            .iter()
-            .map(|s| Ok((f64::from(s.offset), self.color(s.palette_index, s.alpha)?)))
-            .collect::<Result<_>>()?;
+        let mut previous = -1.0f64;
+        let mut parsed_stops = Vec::with_capacity(stops.len());
+        for s in stops {
+            let offset = f64::from(s.offset);
+            if !(0.0..=1.0).contains(&offset) || offset < previous {
+                return Err(invalid());
+            }
+            previous = offset;
+            parsed_stops.push((offset, self.color(s.palette_index, s.alpha)?));
+        }
         Ok(Ramp {
             kind,
             extend,
-            stops,
+            stops: parsed_stops,
         })
     }
 }
@@ -438,6 +446,7 @@ pub(super) fn render(
         .copied()
         .map(skrifa::raw::types::F2Dot14::from_bits)
         .collect::<Vec<_>>();
+    validate::graph(&face, GlyphId::new(g.glyph), &coords, control)?;
     let result = glyph.paint(skrifa::instance::LocationRef::new(&coords), &mut painter);
     if let Some(e) = painter.error {
         return Err(e);
