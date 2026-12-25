@@ -193,7 +193,7 @@ void App::openBookItem(u64 id){
     auto *it=library.find(id);
     if(!it)return;
     focusedBookId=id;
-    open(it->path);
+    open(it->path,{},it->comicZip);
 }
 
 void App::applyImport(const vector<fs::path> &files,int skipped,bool capped){
@@ -240,12 +240,12 @@ void App::importFilesDialog(){
     if(FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(dialog.GetAddressOf())))){
         notice(L"无法打开文件选择器。");return;
     }
-    wstring all;
+    wstring all=L"*.7z;*.cb7";
     for(const auto &type:formats){if(!all.empty())all+=L";";all+=L"*";all+=type.ext;}
     COMDLG_FILTERSPEC types[]={{L"所有支持的文档",all.c_str()},{L"PDF 文档",L"*.pdf"},
         {L"电子书",L"*.epub;*.fb2;*.fbz;*.mobi;*.azw;*.azw3;*.prc;*.kf8;*.zip"},
         {L"Office 文档",L"*.docx;*.ppt;*.pptx"},{L"文字与网页",L"*.txt;*.rtf;*.html;*.htm;*.xhtml"},
-        {L"漫画",L"*.cbz"}};
+        {L"漫画",L"*.cbz;*.7z;*.cb7"}};
     dialog->SetTitle(L"导入文档到书库（可多选）");
     dialog->SetFileTypes(UINT(std::size(types)),types);
     FILEOPENDIALOGOPTIONS opts{};
@@ -398,9 +398,9 @@ void App::paintBookCard(int idx,const LibraryItem &item,Rect card,bool focused){
             coverQueue.push_back({item.id,{}, {},0,0,false,false,art});
     }else if(!bm && !item.missing){
         if(!item.coverAttempted){
-            coverQueue.push_back({item.id,item.path,item.coverHash,item.size,item.stamp,true,false});
+            coverQueue.push_back({item.id,item.path,item.coverHash,item.size,item.stamp,true,false,{},item.comicZip});
         }else if(!item.coverFailed && !item.coverHash.empty()){
-            coverQueue.push_back({item.id,item.path,item.coverHash,item.size,item.stamp,false,false});
+            coverQueue.push_back({item.id,item.path,item.coverHash,item.size,item.stamp,false,false,{},item.comicZip});
         }
     }
 
@@ -734,6 +734,8 @@ void App::paintLibraryPopup(){
             {Icon::External,L"在资源管理器中显示",L"",Action::LibBookReveal,idx,!it.missing},
             {Icon::Trash,L"从书库移除…",L"Delete",Action::LibBookRemove,idx},
         };
+        if(folded(it.path.extension().wstring())==L".zip")
+            rows.insert(rows.begin()+1,{Icon::DualPage,L"按图片 ZIP 打开",L"",Action::LibBookOpen,-1,!it.missing});
         drawMenu(rows,256,popupAt.x,popupAt.y);
         return;
     }
@@ -853,6 +855,7 @@ bool App::handleLibraryAction(Action a,int arg,Popup prev){
         libQuery.search.clear();setEntry(Edit::LibSearch,L"");refreshLibraryView(true);redraw();return true;
     case Action::LibBookOpen:
         if(validIdx(arg))openBookItem(library.items[arg].id);
+        else if(arg==-1)if(auto it=library.find(menuBookId))open(it->path,{},true);
         return true;
     case Action::LibBookMenu:
         if(validIdx(arg)){

@@ -19,6 +19,7 @@
 118 ICON "../file-icons/ico/azw.ico"
 119 ICON "../file-icons/ico/azw3.ico"
 120 ICON "../file-icons/ico/kf8.ico"
+121 ICON "../file-icons/ico/7z.ico"
 1 RT_MANIFEST "src/app.manifest"
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION 2,0,0,0

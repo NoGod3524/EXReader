@@ -43,8 +43,11 @@ void App::menuRow(Rect r,Icon icon,const wstring &s,const wstring &hint,Action a
     if(enable && highlight(r))d.fill(r,c.hover,6);
     auto fg=enable?c.ink:c.hint;
     d.symbol(icon,r.l+20,r.cy(),17,fg);
-    d.text(s,{r.l+39,r.t,r.r-14,r.b},13,fg,500);
-    d.text(hint,r.pad(12,0),12,c.muted,400,Align::Right);
+    // Keep shortcut and label in disjoint clipped columns, including scaled displays.
+    float shortcutLeft=r.r-12-std::ceil(d.measure(hint,12,400))-3;
+    float labelRight=hint.empty()?r.r-14:shortcutLeft-12;
+    d.text(s,{r.l+39,r.t,labelRight,r.b},13,fg,500);
+    d.text(hint,{shortcutLeft,r.t,r.r-12,r.b},12,c.muted,400,Align::Right);
     addHit(r,a,{},arg,enable);
 }
 void App::home(){
@@ -749,7 +752,7 @@ void App::hotkeys(Rect r){
     column(left,r.l+26.f);
     column(right,r.l+26.f+colW+gap);
     d.fill(box(r.cx(),rowsY,1,rows*rowH-4.f),c.border);
-    d.text(L"F1 打开本表 · Esc 关闭 · 窄窗口工具栏会自动收起多余按钮",
+    d.text(L"Ctrl + Shift + O 打开图片 ZIP、CBZ、7Z、CB7（Copy / LZMA / LZMA2 / Delta，无加密） · Esc 关闭",
            box(r.l+16,r.b-24,r.width()-32,18),10.8f,c.muted,400,Align::Center);
 }
 void App::paintPopup(){
@@ -777,10 +780,11 @@ void App::paintPopup(){
     auto &c=colors;
     hits.clear();
     if(popup==Popup::More || popup==Popup::Zoom || popup==Popup::Text){
-        float width=popup==Popup::More?244:215;
+        float width=min(W-16,popup==Popup::More?294.f:popup==Popup::Text?270.f:215.f);
         struct Row {Icon icon;wstring label,key;Action action;int arg=0;bool enable=true;};
         vector<Row> choices;
         if(popup==Popup::More){
+            choices.push_back({Icon::DualPage,L"打开漫画压缩包…",L"Ctrl+Shift+O",Action::OpenComic});
             if(doc){
                 choices.push_back({Icon::Home,L"返回首页",L"Ctrl + W",Action::Home});
                 choices.push_back({Icon::Info,L"文档信息",L"Ctrl + D",Action::Properties});

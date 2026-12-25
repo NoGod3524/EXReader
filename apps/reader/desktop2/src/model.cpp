@@ -335,6 +335,11 @@ void Settings::load(){
                 if(r.path.is_absolute() && supported(r.path))
                     records.push_back(std::move(r));
             }
+            // Optional bitmap after legacy records. Only explicit image-ZIP opens set it.
+            u64 zipMask=0;
+            if(stream.read(reinterpret_cast<char*>(&zipMask),sizeof(zipMask)))
+                for(size_t i=0;i<records.size() && i<64;++i)
+                    records[i].comicZip=(zipMask&(1ull<<i)) && folded(records[i].path.extension().wstring())==L".zip";
             dark=(flags&1u)!=0;sidebar=(flags&2u)!=0;
             const bool savedRemember=(flags&4u)!=0;
             // EXReader 1.1.1 used this same stateVersion but only stored the
@@ -367,6 +372,9 @@ bool Settings::save()const{
                 put(s,r.ratio);put(s,r.pan);put(s,int(r.zoom));put(s,r.size);put(s,r.stamp);
                 put(s,unsigned(r.marks.size()));for(int p:r.marks)put(s,p);
             }
+            u64 zipMask=0;
+            for(unsigned i=0;i<count && i<64;++i)if(items[i].comicZip)zipMask|=1ull<<i;
+            if(zipMask)put(s,zipMask);
             s.close();
             if(!s){DeleteFileW(temp.c_str());return false;}
         }
@@ -564,10 +572,13 @@ void App::stepFlowFontSize(int delta){
     next.fontSize=clamp(next.fontSize+float(delta),12.f,34.f);
     if(std::fabs(next.fontSize-activeFlow.fontSize)>.01f)applyFlowStyle(next,true,false);
 }
-void App::open(const fs::path &path,const wstring &password){
+void App::open(const fs::path &path,const wstring &password,bool comicOnly){
     if(busy || path.empty())return;
     std::error_code ec;
     auto full=fs::absolute(path,ec).lexically_normal();
+    if(comicOnly && (!formatOf(full,true) || formatOf(full,true)->kind!=EXR_CBZ)){
+        notice(L"请选择无加密的 CBZ、7Z、CB7 或图片 ZIP。");return;
+    }
     if(ec || !supported(full)){
         notice(L"请选择支持的文档、电子书或漫画。");return;
     }
@@ -578,14 +589,14 @@ void App::open(const fs::path &path,const wstring &password){
     setPopup(Popup::None);
     busy=true;opening=std::move(full);lastError.clear();infoTip.clear();
     wrongPass=!password.empty();failedCode=EXR_OK;
-    auto fmt=formatOf(opening);
+    auto fmt=formatOf(opening,comicOnly);
     FlowParams fp{};
     if(fmt && !isFixed(fmt->kind)){
         activeFlow=settings.styleFor(opening);
         typoScopeBook=activeFlow.perBook;
         fp=currentFlowParams(activeFlow);
     }
-    generation=worker->open(opening,password,fp);
+    generation=worker->open(opening,password,fp,comicOnly);
     redraw();
 }
 void App::opened(shared_ptr<Book> b){
@@ -599,6 +610,11 @@ void App::opened(shared_ptr<Book> b){
         record=settings.items[found];record.pages=doc->total();
         record.page=clamp(record.page,0,doc->total()-1);
         record.marks.erase(record.marks.lower_bound(doc->total()),record.marks.end());
+    }
+    record.comicZip=doc->kind==EXR_CBZ && folded(doc->path.extension().wstring())==L".zip";
+    if(int i=library.indexByPath(doc->path);i>=0 && library.items[i].comicZip!=record.comicZip){
+        auto &it=library.items[i];it.comicZip=record.comicZip;
+        library.invalidateCover(it.id);coverCache.erase(it.id);queueLibSave();
     }
     if(flowDoc()){
         activeFlow=settings.styleFor(doc->path);
@@ -708,6 +724,13 @@ void App::collect(){
             else{
                 wrongPass=false;
                 lastError=messageFor(r.code);
+                auto ext=folded(opening.extension().wstring());
+                if(ext==L".7z" || ext==L".cb7"){
+                    if(r.code==EXR_UNSUPPORTED)lastError=L"仅支持无加密的 Copy / LZMA / LZMA2 / Delta 漫画。";
+                    if(r.code==EXR_LIMIT)lastError=L"漫画超出解码预算。请减小固实块或分卷保存为独立图册。";
+                    if(r.code==EXR_FORMAT)lastError=L"请检查 7Z 是否完整，且只包含支持的图片。";
+                }else if(ext==L".zip" && (r.code==EXR_FORMAT || r.code==EXR_UNSUPPORTED))
+                    lastError=L"常规打开仅支持 FB2 包。纯图片 ZIP 请按 Ctrl + Shift + O，且不要加密。";
                 notice(L"无法打开文件。"+lastError,4600);
             }
             break;

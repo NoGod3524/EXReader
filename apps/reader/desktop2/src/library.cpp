@@ -308,7 +308,7 @@ CoverResult extractCover(const CoverRequest &req,const fs::path &coversDir,
     if(!req.extract){
         res.ok=false;res.attempted=false;return res;
     }
-    const auto *fmt=formatOf(req.path);
+    const auto *fmt=formatOf(req.path,req.comicZip);
     if(!fmt){res.ok=false;return res;}
     auto ctrl=makeControl(stop);
     if(isFixed(fmt->kind)){
@@ -318,6 +318,9 @@ CoverResult extractCover(const CoverRequest &req,const fs::path &coversDir,
             if(!reader.open(req.path)){res.missing=true;return res;}
         }else{
             if(!readFileChunked(req.path,size,stamp,mem,128ull*1024*1024,stop))return res;
+            if(fmt->kind==EXR_CBZ && prepareComic(req.path,mem,ctrl)!=EXR_OK){
+                res.attempted=!stop.load();return res;
+            }
         }
         if(stop.load(std::memory_order_relaxed)){res.attempted=false;return res;}
         if(!fonts)fonts=createFallbackFont();
@@ -963,6 +966,7 @@ void Library::load(){
             it.metaEdited=(flags&8)!=0;
             it.locked=(flags&16)!=0;
             it.coverSparse=(flags&32)!=0;
+            it.comicZip=(flags&256)!=0 && folded(it.path.extension().wstring())==L".zip";
             unsigned mode=(flags>>6)&3u;
             it.coverMode=mode<=2?CoverMode(mode):CoverMode::Auto;
             it.page=max(0,readValue<int>(s));
@@ -1021,7 +1025,7 @@ bool Library::save()const{
                 for(size_t t=0;t<min(it.tags.size(),maxTagsPerItem);++t)putStr(s,it.tags[t]);
                 unsigned flags=(it.favorite?1u:0u)|(it.coverAttempted?2u:0u)|(it.coverFailed?4u:0u)|
                                (it.metaEdited?8u:0u)|(it.locked?16u:0u)|(it.coverSparse?32u:0u)|
-                               ((unsigned(it.coverMode)&3u)<<6);
+                               ((unsigned(it.coverMode)&3u)<<6)|(it.comicZip?256u:0u);
                 put(s,flags);
                 put(s,it.page);put(s,it.pages);
                 put(s,it.size);put(s,it.stamp);

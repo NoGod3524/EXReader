@@ -28,7 +28,7 @@ enum class Edit { Page, Search, Password, LibSearch, MetaTitle, MetaAuthor, Meta
                   SyncPath, SyncUrl, SyncUser, SyncPass,
                   TransUrl, TransKey };
 enum class Action {
-    None,Home,Open,Guide,Close,SwitchTheme,Keys,More,About,Recent,Remove,Clear,SaveHistory,
+    None,Home,Open,OpenComic,Guide,Close,SwitchTheme,Keys,More,About,Recent,Remove,Clear,SaveHistory,
     Sidebar,Prev,Next,Page,ZoomIn,ZoomOut,ZoomList,ZoomValue,FitWidth,FitPage,Rotate,
     Bookmark,Hand,Fullscreen,Properties,Search,SearchInput,SearchClear,SearchExit,PrevMatch,NextMatch,
     PickMatch,PickTab,PickPage,DropMark,Restore,Copy,SelectAll,Confirm,Cancel,Password,Reveal,Retry,
@@ -76,6 +76,7 @@ struct Record {
     Zoom zoom=Zoom::Page;
     u64 size=0,stamp=0;
     std::set<int> marks;
+    bool comicZip=false;
 };
 struct FlowBookState {
     TextPos pos;
@@ -459,7 +460,7 @@ class App {
     void checkMedia(const fs::path &out,const fs::path &fixtures,std::ostream &log,const std::function<void(bool,const string&)> &check);
     void checkNativeMedia(const fs::path &out,const std::function<void(bool,const string&)> &check);
     void resetDisplay();
-    void open(const fs::path &path,const wstring &password={});
+    void open(const fs::path &path,const wstring &password={},bool comicOnly=false);
     void opened(shared_ptr<Book> b);
     void closeBook();
     void collect();
@@ -504,7 +505,7 @@ class App {
     bool chooseWord(Point at);
     void setPopup(Popup p);
     void notice(const wstring &text,unsigned ms=2500);
-    void selectFile();
+    void selectFile(bool comicOnly=false);
     void enterFull();
     void toggleTheme();
     void clearFocus();

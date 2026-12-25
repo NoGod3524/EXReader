@@ -123,25 +123,26 @@ void App::buildWindowTitle(){
                       : L"EXReader 桌面阅读器 "+wstring(desktopVersion);
     SetWindowTextW(hwnd,title.c_str());
 }
-void App::selectFile(){
-    if(testing || !hwnd || busy)return;
-    if(quietNative){
+void App::selectFile(bool comicOnly){
+    if(busy || (!testing && !hwnd))return;
+    if(quietNative || testing){
         fs::path chosen;chosen.swap(testChoice);
-        if(!chosen.empty())open(chosen);
+        if(!chosen.empty())open(chosen,{},comicOnly);
         return;
     }
     ComPtr<IFileOpenDialog> dialog;
     if(FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(dialog.GetAddressOf())))){
         notice(L"无法打开文件选择器，请将文件拖到窗口。");return;
     }
-    wstring all;
+    wstring all=L"*.7z;*.cb7";
     for(const auto &type:formats){if(!all.empty())all+=L";";all+=L"*";all+=type.ext;}
     COMDLG_FILTERSPEC types[]={{L"所有支持的文档",all.c_str()},{L"PDF 文档",L"*.pdf"},
         {L"电子书",L"*.epub;*.fb2;*.fbz;*.mobi;*.azw;*.azw3;*.prc;*.kf8;*.zip"},
         {L"Office 文档",L"*.docx;*.ppt;*.pptx"},{L"文字与网页",L"*.txt;*.rtf;*.html;*.htm;*.xhtml"},
-        {L"漫画",L"*.cbz"}};
-    dialog->SetTitle(L"打开文档");
-    dialog->SetFileTypes(UINT(std::size(types)),types);
+        {L"漫画",L"*.cbz;*.7z;*.cb7"}};
+    COMDLG_FILTERSPEC comics[]={{L"漫画压缩包（无加密）",L"*.cbz;*.7z;*.cb7;*.zip"}};
+    dialog->SetTitle(comicOnly?L"打开漫画 · 图片 ZIP / CBZ / 7Z / CB7":L"打开文档");
+    dialog->SetFileTypes(comicOnly?1:UINT(std::size(types)),comicOnly?comics:types);
     FILEOPENDIALOGOPTIONS opts{};
     dialog->GetOptions(&opts);
     dialog->SetOptions(opts|FOS_DONTADDTORECENT|FOS_FORCEFILESYSTEM|FOS_FILEMUSTEXIST|FOS_PATHMUSTEXIST);
@@ -150,7 +151,7 @@ void App::selectFile(){
     if(FAILED(dialog->GetResult(item.GetAddressOf())))return;
     PWSTR path=nullptr;
     if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))){
-        auto p=fs::path(path);CoTaskMemFree(path);open(p);
+        auto p=fs::path(path);CoTaskMemFree(path);open(p,{},comicOnly);
     }
 }
 void App::drop(HDROP files){
@@ -464,12 +465,13 @@ void App::doAction(Action a,int arg){
     case Action::None:break;
     case Action::Home:case Action::Close:closeBook();break;
     case Action::Open:selectFile();break;
+    case Action::OpenComic:selectFile(true);break;
     case Action::Guide:open(guide);break;
     case Action::SwitchTheme:toggleTheme();break;
     case Action::Keys:setPopup(Popup::Keys);break;
     case Action::More:setPopup(Popup::More);break;
     case Action::About:setPopup(Popup::About);break;
-    case Action::Recent:if(validItem(arg,settings.items.size()))open(settings.items[arg].path);break;
+    case Action::Recent:if(validItem(arg,settings.items.size()))open(settings.items[arg].path,{},settings.items[arg].comicZip);break;
     case Action::Remove:markedForDeletion=arg;setPopup(Popup::Forget);break;
     case Action::Clear:markedForDeletion=-1;setPopup(Popup::Clear);break;
     case Action::SaveHistory:
@@ -642,7 +644,7 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
     if(edit!=-1 && vk==VK_RETURN){commitEdit(edit,shift);return true;}
     if(edit!=-1 && vk==VK_TAB){clearFocus();redraw();return true;}
     if(edit!=-1 && !(ctrl && (vk=='G'||vk=='F'||vk=='O'||vk=='W'||vk=='T')) && vk!=VK_F3 && vk!=VK_F11)return false;
-    if(ctrl && vk=='O'){doAction(Action::Open);return true;}
+    if(ctrl && vk=='O'){doAction(shift?Action::OpenComic:Action::Open);return true;}
     if(statsKey(vk,ctrl,shift,alt,edit))return true;
     if(syncKey(vk,ctrl,shift,alt,edit))return true;
     if(mediaKey(vk,ctrl,shift,alt,edit))return true;

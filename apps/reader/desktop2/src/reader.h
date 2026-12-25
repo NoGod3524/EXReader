@@ -78,11 +78,17 @@ inline constexpr Format formats[]={
     {L".azw3",EXR_MOBI,119},
     {L".kf8",EXR_MOBI,120},
 };
-inline const Format* formatOf(const fs::path &path){
+// Archive adapters use the fixed CBZ renderer. The original SDK format table stays independent.
+inline constexpr Format comicArchives[]={{L".7z",EXR_CBZ,121},{L".cb7",EXR_CBZ,107}};
+inline constexpr Format comicZipFormat{L".zip",EXR_CBZ,115};
+inline const Format* formatOf(const fs::path &path,bool comicZip=false){
     const auto ext=folded(path.extension().wstring());
+    if(comicZip && ext==L".zip")return &comicZipFormat;
+    for(const auto &item:comicArchives)if(ext==item.ext)return &item;
     for(const auto &item:formats)if(ext==item.ext)return &item;
     return nullptr;
 }
+exr_status prepareComic(const fs::path &path,vector<uchar> &bytes,exr_control control);
 inline bool supported(const fs::path &path){return formatOf(path)!=nullptr;}
 inline bool isFixed(exr_format f){
     return f==EXR_PDF || f==EXR_CBZ || f==EXR_PPT || f==EXR_PPTX;
@@ -198,6 +204,7 @@ class Worker {
         string password;
         u64 generation;
         FlowParams flow;
+        bool comicZip=false;
     };
     struct RelayoutRequest {
         FlowParams flow;
@@ -230,7 +237,7 @@ public:
     Worker(const Worker&)=delete;
     Worker &operator=(const Worker&)=delete;
     ~Worker();
-    u64 open(const fs::path &path,const wstring &password=L"",const FlowParams &flow={});
+    u64 open(const fs::path &path,const wstring &password=L"",const FlowParams &flow={},bool comicZip=false);
     u64 relayout(const FlowParams &flow,TextPos anchor,vector<FlowBookmark> bookmarks,bool colorOnly=false);
     void request(vector<Key> jobs);
     void search(const wstring &text,u64 token);

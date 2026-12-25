@@ -63,15 +63,56 @@ bool writeCbz(const fs::path &dest, const vector<std::pair<string, vector<uchar>
     return bool(f);
 }
 
-// Encode premultiplied BGRA Pixels to PNG bytes using WIC (Windows native, no external libs).
-vector<uchar> encodePng(const Pixels &px) {
+// Standard 7Z signature, independent Copy folders, UTF-16 names and header CRCs.
+bool writeSeven(const fs::path &path,const vector<std::pair<wstring,vector<uchar>>> &pages,
+                unsigned declared=0,bool encrypted=false,bool lzma2=false){
+    auto count=uchar(pages.size());
+    vector<uchar> header{1,4,6,0,count,9},body,names{0};
+    auto number=[&](unsigned value){header.push_back(0xff);putU32(header,value);putU32(header,0);};
+    for(const auto &[name,data]:pages){
+        if(lzma2){
+            // LZMA2 uncompressed chunk with dictionary reset and stream terminator.
+            if(data.empty() || data.size()>65536)return false;
+            number(unsigned(data.size()+4));
+            body.insert(body.end(),{1,uchar((data.size()-1)>>8),uchar(data.size()-1)});
+            body.insert(body.end(),data.begin(),data.end());body.push_back(0);
+        }else{
+            number(unsigned(data.size()));body.insert(body.end(),data.begin(),data.end());
+        }
+        for(auto ch:name)putU16(names,ch);
+        putU16(names,0);
+    }
+    header.insert(header.end(),{0,7,11,count,0});
+    for(size_t i=0;i<pages.size();++i){
+        if(encrypted)header.insert(header.end(),{1,4,6,0xf1,7,1});
+        else if(lzma2)header.insert(header.end(),{1,0x21,0x21,1,0});
+        else header.insert(header.end(),{1,1,0});
+    }
+    header.push_back(12);
+    for(const auto &page:pages)number(declared?declared:unsigned(page.second.size()));
+    header.insert(header.end(),{0,0,5,count,17});
+    number(unsigned(names.size()));header.insert(header.end(),names.begin(),names.end());
+    header.insert(header.end(),{0,0});
+    vector<uchar> signature{'7','z',0xbc,0xaf,0x27,0x1c,0,4},start;
+    putU32(start,unsigned(body.size()));putU32(start,0);
+    putU32(start,unsigned(header.size()));putU32(start,0);
+    putU32(start,crc32(header.data(),header.size()));
+    putU32(signature,crc32(start.data(),start.size()));
+    std::ofstream file(path,std::ios::binary);
+    for(auto bytes:{&signature,&start,&body,&header})
+        file.write(reinterpret_cast<const char*>(bytes->data()),std::streamsize(bytes->size()));
+    return bool(file);
+}
+
+// Encode synthetic images using Windows WIC, with no external utilities.
+vector<uchar> encodeImage(const Pixels &px,bool jpeg=false) {
     ComPtr<IWICImagingFactory> wic;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(wic.GetAddressOf())))) return {};
     ComPtr<IStream> mem;
     if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, mem.GetAddressOf()))) return {};
     ComPtr<IWICBitmapEncoder> enc;
-    if (FAILED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, enc.GetAddressOf()))) return {};
+    if (FAILED(wic->CreateEncoder(jpeg?GUID_ContainerFormatJpeg:GUID_ContainerFormatPng, nullptr, enc.GetAddressOf()))) return {};
     if (FAILED(enc->Initialize(mem.Get(), WICBitmapEncoderNoCache))) return {};
     ComPtr<IWICBitmapFrameEncode> frame;
     ComPtr<IPropertyBag2> bag;
@@ -81,7 +122,12 @@ vector<uchar> encodePng(const Pixels &px) {
     WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
     if (FAILED(frame->SetPixelFormat(&fmt))) return {};
     vector<uchar> copy = px.bytes;
-    if (FAILED(frame->WritePixels(px.height, px.width * 4, UINT(copy.size()), copy.data()))) return {};
+    if(jpeg){
+        ComPtr<IWICBitmap> source;
+        if(FAILED(wic->CreateBitmapFromMemory(px.width,px.height,GUID_WICPixelFormat32bppBGRA,
+                    px.width*4,UINT(copy.size()),copy.data(),&source)) ||
+           FAILED(frame->WriteSource(source.Get(),nullptr)))return {};
+    }else if (FAILED(frame->WritePixels(px.height, px.width * 4, UINT(copy.size()), copy.data()))) return {};
     if (FAILED(frame->Commit()) || FAILED(enc->Commit())) return {};
     STATSTG st{};
     if (FAILED(mem->Stat(&st, STATFLAG_NONAME))) return {};
@@ -288,7 +334,7 @@ void App::checkComic(const fs::path &out, const fs::path &fixtures, std::ostream
         fillRectPx(p, 80, 100, 340, 160, 0x457b9d);
         fillRectPx(p, 80, 190, 280, 218, 0xd65239);
         fillRectPx(p, 80, 232, 320, 248, 0x1d3557);
-        comicPages.emplace_back("01_cover.png", encodePng(p));
+        comicPages.emplace_back("01_cover.png", encodeImage(p));
     }
     {
         // Page 2: generous white margin + 1-bar marker
@@ -298,7 +344,7 @@ void App::checkComic(const fs::path &out, const fs::path &fixtures, std::ostream
         fillRectPx(p, 92, 304, 204, 488, 0xe9c46a);
         fillRectPx(p, 222, 304, 328, 488, 0x264653);
         fillRectPx(p, 196, 130, 224, 260, 0xffffff); // "1" bar
-        comicPages.emplace_back("02_white_margin.png", encodePng(p));
+        comicPages.emplace_back("02_white_margin.png", encodeImage(p));
     }
     {
         // Page 3: generous dark border + 2-bar marker
@@ -308,7 +354,7 @@ void App::checkComic(const fs::path &out, const fs::path &fixtures, std::ostream
         fillRectPx(p, 88, 314, 332, 492, 0xf4a261);
         fillRectPx(p, 168, 130, 194, 266, 0xffffff); // "2" bars
         fillRectPx(p, 222, 130, 248, 266, 0xffffff);
-        comicPages.emplace_back("03_dark_margin.png", encodePng(p));
+        comicPages.emplace_back("03_dark_margin.png", encodeImage(p));
     }
     {
         // Page 4: panoramic double-page landscape spread (840x520)
@@ -317,7 +363,7 @@ void App::checkComic(const fs::path &out, const fs::path &fixtures, std::ostream
         fillRectPx(p, 44, 44, 410, 476, 0x3d405b);
         fillRectPx(p, 430, 44, 796, 476, 0xe07a5f);
         fillRectPx(p, 320, 160, 520, 360, 0xf2cc8f); // spans center seam!
-        comicPages.emplace_back("04_panoramic.png", encodePng(p));
+        comicPages.emplace_back("04_panoramic.png", encodeImage(p));
     }
     {
         // Page 5: white margins + near-edge ink line on left edge
@@ -325,7 +371,7 @@ void App::checkComic(const fs::path &out, const fs::path &fixtures, std::ostream
         drawPanelFrame(p, 58, 76, 362, 524, 5, 0x2b2d42, 0xfdfdfd);
         fillRectPx(p, 86, 108, 334, 492, 0x8d99ae);
         fillRectPx(p, 6, 200, 10, 380, 0xd62828); // red ink mark near left edge
-        comicPages.emplace_back("05_edge_ink.png", encodePng(p));
+        comicPages.emplace_back("05_edge_ink.png", encodeImage(p));
     }
     {
         // Page 6: portrait page with dark borders
@@ -333,7 +379,7 @@ void App::checkComic(const fs::path &out, const fs::path &fixtures, std::ostream
         drawPanelFrame(p, 54, 70, 366, 530, 6, 0xf6bd60, 0xf7ede2);
         fillRectPx(p, 84, 104, 336, 300, 0x84a59d);
         fillRectPx(p, 84, 320, 336, 496, 0xf28482);
-        comicPages.emplace_back("06_dark_page.png", encodePng(p));
+        comicPages.emplace_back("06_dark_page.png", encodeImage(p));
     }
     {
         // Page 7: odd final page
@@ -341,7 +387,7 @@ void App::checkComic(const fs::path &out, const fs::path &fixtures, std::ostream
         drawPanelFrame(p, 28, 36, 392, 564, 5, 0xd65239, 0xfffaf0);
         fillRectPx(p, 80, 180, 340, 420, 0x264653);
         fillRectPx(p, 130, 230, 290, 370, 0xe9c46a);
-        comicPages.emplace_back("07_odd_final.png", encodePng(p));
+        comicPages.emplace_back("07_odd_final.png", encodeImage(p));
     }
     auto cbzPath = comicDir / L"漫画测试.cbz";
     check(writeCbz(cbzPath, comicPages), "generate 7-page Chinese CBZ fixture with margins, dark borders, panoramic & edge ink");
@@ -363,7 +409,7 @@ void App::checkComic(const fs::path &out, const fs::path &fixtures, std::ostream
             drawPanelFrame(p, 58, 90 + k * 420, 342, 410 + k * 420, 4, 0x1a1d22, 0xfffaf0);
             fillRectPx(p, 80, 120 + k * 420, 320, 360 + k * 420, (k % 2 == 0) ? 0x457b9d : 0xf4a261);
         }
-        webtoonPages.emplace_back("strip_" + std::to_string(idx + 1) + ".png", encodePng(p));
+        webtoonPages.emplace_back("strip_" + std::to_string(idx + 1) + ".png", encodeImage(p));
     }
     auto webtoonPath = comicDir / L"webtoon.cbz";
     check(writeCbz(webtoonPath, webtoonPages), "generate long vertical webtoon CBZ fixture (400x1800 x2)");
@@ -383,6 +429,132 @@ void App::checkComic(const fs::path &out, const fs::path &fixtures, std::ostream
     }
     auto scanPdfPath = comicDir / L"scanned-margin.pdf";
     check(writeScannedPdf(scanPdfPath, scanImgs), "generate 2-page scanned PDF fixture with white and dark borders");
+
+    // Archive adapters share the real fixed-document worker, not a test decoder.
+    {
+        auto state=out/L"archive-state";
+        auto seven=comicDir/L"图册.7z",cb7=comicDir/L"画集.CB7",zip=comicDir/L"图片.zip";
+        auto art=makeSolid(275,431,0x16736c);
+        drawPanelFrame(art,16,16,259,241,4,0x102f35,0xffe5b1);
+        for(int y=35;y<185;++y)for(int x=80;x<220;++x)
+            if((x-150)*(x-150)+(y-110)*(y-110)<62*62)
+                fillRectPx(art,x,y,x+1,y+1,0xe65e3c);
+        for(int x=20;x<255;++x){
+            int ridge=155+int(18*std::sin(x*.042)+.21*(x-145));
+            fillRectPx(art,x,ridge,x+1,237,0x16736c);
+            fillRectPx(art,x,209-int(17*std::sin(x*.034)),x+1,237,0x102f35);
+        }
+        drawPanelFrame(art,16,252,121,415,4,0x102f35,0xefd07b);
+        drawPanelFrame(art,132,252,259,415,4,0x102f35,0x102f35);
+        for(int y=0;y<6;++y){
+            fillRectPx(art,20,270+y*21,117-y*10,279+y*21,0xe65e3c);
+            fillRectPx(art,145+y*9,270+y*21,246,279+y*21,0xffe5b1);
+        }
+        auto jpeg=encodeImage(art,true);
+        auto jpgPath=comicDir/L"封面.jpg";
+        {std::ofstream f(jpgPath,std::ios::binary);f.write(reinterpret_cast<const char*>(jpeg.data()),jpeg.size());}
+        Pixels decoded;
+        check(!jpeg.empty() && readCoverImage(jpgPath,decoded) && decoded.width==275 && decoded.height==431 &&
+              decoded.bytes[1]>95 && decoded.bytes[2]<40,"cover picker decodes real WIC JPEG pixels");
+        vector<std::pair<wstring,vector<uchar>>> members={{L"卷/10.png",comicPages[3].second},
+            {L"卷/2.jpg",jpeg},{L"卷/1.png",comicPages[0].second}};
+        check(writeSeven(seven,members) && writeSeven(cb7,members,0,false,true) &&
+              writeCbz(zip,{{"10.png",comicPages[3].second},{"2.jpg",jpeg},{"1.png",comicPages[0].second}}),
+              "generate genuine 7Z, CB7 and image ZIP fixtures");
+        check(std::size(comicArchives)==2 && supported(seven) && supported(cb7) &&
+              formatOf(zip)->kind==EXR_FB2 && formatOf(zip,true)->kind==EXR_CBZ,
+              "archive adapter extensions preserve generic FB2 ZIP routing");
+        App app(state,true);app.init(nullptr);app.resize(1072,740,1);
+        app.settings.remember=true;app.settings.sidebar=false;
+        auto id=app.library.addOrFind(zip);
+        app.library.addOrFind(seven);app.library.addOrFind(cb7);
+        app.open(seven);
+        check(app.settle() && app.doc && app.doc->path==seven && app.doc->kind==EXR_CBZ &&
+              app.doc->bytes==fs::file_size(seven) && app.doc->total()==3 &&
+              app.doc->pages[1].width<app.doc->pages[1].height && app.doc->pages[2].width>app.doc->pages[2].height,
+              "SDK opens real Unicode 7Z in natural 1, 2, 10 order with original archive identity");
+        app.key(VK_RIGHT,false,false,false);app.settle();
+        auto shot=out/"11-archive-seven.png";app.shot(shot);
+        Pixels rendered;size_t teal=0,coral=0;
+        if(readCoverImage(shot,rendered))for(size_t p=0;p+3<rendered.bytes.size();p+=4){
+            if(rendered.bytes[p]>90 && rendered.bytes[p]<130 && rendered.bytes[p+1]>95 &&
+               rendered.bytes[p+1]<135 && rendered.bytes[p+2]<40)++teal;
+            if(rendered.bytes[p]>40 && rendered.bytes[p]<80 && rendered.bytes[p+1]>75 &&
+               rendered.bytes[p+1]<115 && rendered.bytes[p+2]>210)++coral;
+        }
+        check(app.current==1 && teal>10000 && coral>10000,"7Z next page renders nonblank JPEG through tiled reader");
+        app.key('B',true,false,false);app.closeBook();
+        app.open(cb7);
+        check(app.settle() && app.doc && app.doc->path==cb7 && app.doc->total()==3,
+              "uppercase CB7 with LZMA2 literal chunks opens via normal document action");
+        auto retained=app.doc;
+        auto reject=[&](const fs::path &path,bool explicitZip,const string &label){
+            app.open(path,{},explicitZip);
+            check(app.settle() && app.failedCode!=EXR_OK && app.doc && app.doc==retained,label);
+        };
+        reject(zip,false,"generic image ZIP rejected without closing previous comic");
+        auto bad=comicDir/L"invalid.7z";
+        writeSeven(bad,{{L"../page.png",comicPages[0].second}});
+        reject(bad,false,"7Z rejects traversal without writing members");
+        writeSeven(bad,{{L"page.png",comicPages[0].second},{L"info.txt",{'x'}}});
+        reject(bad,false,"mixed 7Z is not a comic");
+        writeSeven(bad,{{L"page.png",{'x'}}},33*1024*1024);
+        reject(bad,false,"7Z declared oversized page rejected before extraction");
+        writeSeven(bad,{{L"page.png",{'x'}}},0,true);
+        reject(bad,false,"encrypted 7Z coder rejected without password prompt");
+        writeSeven(bad,{{L"page.png",{'x'}}});
+        reject(bad,false,"corrupt 7Z image leaves reading session intact");
+        auto mixed=comicDir/L"mixed.zip";
+        writeCbz(mixed,{{"page.png",comicPages[0].second},{"notes.txt",{'x'}}});
+        reject(mixed,true,"explicit image ZIP rejects mixed content");
+        app.doAction(Action::More);app.shot(out/"11-archive-menu.png");
+        check(std::any_of(app.hits.begin(),app.hits.end(),[](auto &h){
+            return h.act==Action::OpenComic && h.enabled;
+        }),"reader overflow menu exposes comic archive action");
+        auto menuCount=app.hits.size();
+        app.toggleTheme();app.resize(1170,750,1.5f);
+        app.shot(out/"11-archive-menu-narrow.png");
+        bool fits=app.hits.size()==menuCount && app.popupRect.b<=app.H-7 && app.popupRect.r<=app.W-7;
+        for(auto &h:app.hits){
+            auto r=h.rect;
+            fits=fits && r.t>=app.popupRect.t && r.b<=app.popupRect.b && r.height()>=19 &&
+                app.hit({r.cx(),r.cy()}).act==h.act;
+        }
+        check(fits && !app.hits.empty() && app.hits.back().act==Action::About &&
+              app.d.measure(L"阅读统计与热力图",13,500)+app.d.measure(L"Ctrl + Shift + S",12,400)+79
+                  <=app.popupRect.width(),
+              "150 percent narrow menu fits label, shortcut gutter and all commands through About");
+        if(!app.hits.empty()){
+            auto last=app.hits.back().rect;
+            app.press({last.cx(),last.cy()},1,false);app.release({last.cx(),last.cy()},1);
+        }
+        check(app.popup==Popup::About,"last overflow command opens from short high-DPI menu");
+        app.key(VK_ESCAPE,false,false,false);
+        app.toggleTheme();app.resize(1072,740,1);
+        app.testChoice=zip;
+        check(app.key('O',true,true,false) && app.settle() && app.doc && app.doc->path==zip &&
+              app.doc->total()==3 && app.record.comicZip && app.library.find(id)->comicZip,
+              "Ctrl+Shift+O image ZIP picker commits comic mode only after successful open");
+        app.key(VK_RIGHT,false,false,false);app.settle();app.key('B',true,false,false);
+        app.shot(out/"11-archive-zip.png");app.closeBook();
+        app.homeView=HomeView::Library;app.refreshLibraryView(true);
+        check(app.settleLibrary() && app.coverCache.size()==3 && app.coverCache[id].bitmap,
+              "archive shelf renders covers for ZIP, 7Z and CB7");
+        app.shot(out/"11-archive-shelf.png");app.saveLibrary();
+        App reopened(state,true);reopened.init(nullptr);reopened.resize(1072,740,1);
+        auto recent=reopened.settings.index(zip);
+        reopened.doAction(Action::Recent,recent);
+        check(recent>=0 && reopened.settle() && reopened.doc && reopened.doc->path==zip &&
+              reopened.current==1 && reopened.record.marks.contains(1),
+              "recent image ZIP restores page and bookmark after restart");
+        reopened.open(seven);
+        check(reopened.settle() && reopened.doc && reopened.doc->path==seven &&
+              reopened.current==1 && reopened.record.marks.contains(1),
+              "7Z restores original-path bookmark and progress");
+        reopened.openBookItem(id);
+        check(reopened.settle() && reopened.doc && reopened.doc->path==zip && reopened.doc->kind==EXR_CBZ,
+              "library restores explicit image ZIP mode independently of generic open");
+    }
 
     // 4. Interactive end-to-end tests in isolated App state.
     auto comicState = out / L"comic-state";

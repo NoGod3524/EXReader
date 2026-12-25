@@ -321,8 +321,8 @@ public:
         if(pdf)exr_fixed_free(pdf);
         if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);
     }
-    exr_status load(const fs::path &path,const string &password,exr_font *fonts,const FlowParams &flowParams,exr_control ctrl){
-        const auto *format=formatOf(path);
+    exr_status load(const fs::path &path,const string &password,exr_font *fonts,const FlowParams &flowParams,exr_control ctrl,bool comicZip){
+        const auto *format=formatOf(path,comicZip);
         if(!format)return EXR_ARGUMENT;
         book->kind=format->kind;
         file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
@@ -347,6 +347,10 @@ public:
                 if(st!=EXR_OK || !got)return EXR_IO;
                 at+=got;
             }
+        }
+        if(b.kind==EXR_CBZ){
+            auto status=prepareComic(path,inputBytes,ctrl);
+            if(status!=EXR_OK)return status;
         }
         if(!isFixed(b.kind)){
             flow=std::make_unique<FlowDocument>();
@@ -546,10 +550,10 @@ void Worker::wake(){
     cv.notify_all();
     if(window)PostMessageW(window,ReadyMessage,0,0);
 }
-u64 Worker::open(const fs::path &path,const wstring &pass,const FlowParams &flow){
+u64 Worker::open(const fs::path &path,const wstring &pass,const FlowParams &flow,bool comicZip){
     std::lock_guard hold(gate);
     if(next && !next->password.empty())SecureZeroMemory(next->password.data(),next->password.size());
-    next=OpenRequest{path,utf8(pass),++generation,flow};
+    next=OpenRequest{path,utf8(pass),++generation,flow,comicZip};
     nextRelayout.reset();
     query={};desired.clear();results.clear();
     interrupt=true;
@@ -645,7 +649,7 @@ void Worker::run(){
                     if(!fonts)fonts=std::make_unique<FontCatalog>();
                     candidate=std::make_unique<Document>();
                     auto f=fonts->get(opening->flow.style.cjkFont,opening->flow.style.latinFont);
-                    r.code=candidate->load(opening->path,opening->password,f,opening->flow,ctrl);
+                    r.code=candidate->load(opening->path,opening->password,f,opening->flow,ctrl,opening->comicZip);
                     if(r.code==EXR_OK){r.event=Event::Opened;r.book=candidate->book;}
                 }
             }else if(relayoutReq){

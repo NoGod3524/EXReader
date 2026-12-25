@@ -25,6 +25,7 @@ struct LibraryItem {
     u64 size=0,stamp=0;
     u64 addedAt=0,lastOpened=0;
     wstring coverHash;
+    bool comicZip=false;
     bool coverAttempted=false;
     bool coverFailed=false;
     bool coverSparse=false;
@@ -131,6 +132,7 @@ struct CoverRequest {
     bool extract=true; // false means only decode existing disk PNG
     bool force=false;
     wstring artwork{};
+    bool comicZip=false;
     auto operator<=>(const CoverRequest &)const=default;
 };
 
