@@ -37,6 +37,7 @@ pub const LINK_URI: &str = "exr:uri";
 
 /// Positioned UTF-8 text span with a four-corner native-page quad (`exr_text_region`).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[repr(C)]
 pub struct TextRegion {
     /// Inclusive UTF-8 byte start offset in [`FixedText`].
     pub start: usize,
@@ -75,9 +76,16 @@ pub struct ReadingItem {
 /// Immutable validated fixed-page text snapshot (`exr_fixed_text`).
 #[derive(Debug, Clone)]
 pub struct FixedText {
-    text: String,
-    regions: Vec<TextRegion>,
-    mcids: Vec<McidRange>,
+    // One immutable buffer serves both sized Rust views and C views with
+    // a spare final NUL. Embedded NULs are ordinary text bytes.
+    terminated: Box<str>,
+    regions: Box<[TextRegion]>,
+    index: Option<Box<SnapshotIndex>>,
+}
+
+#[derive(Debug, Clone)]
+struct SnapshotIndex {
+    mcids: Box<[McidRange]>,
     ordered: bool,
 }
 
@@ -85,10 +93,9 @@ impl FixedText {
     /// Create an empty text snapshot.
     pub fn empty() -> Self {
         Self {
-            text: String::new(),
-            regions: Vec::new(),
-            mcids: Vec::new(),
-            ordered: true,
+            terminated: "\0".into(),
+            regions: Box::default(),
+            index: None,
         }
     }
 
@@ -155,22 +162,43 @@ impl FixedText {
         }
 
         check_cancelled(control)?;
+        // Ordered text without marked-content references needs no index.
+        let index = if ordered && mcids.is_empty() {
+            None
+        } else {
+            let used = base_overhead + count * size_of::<TextRegion>();
+            if size_of::<SnapshotIndex>() > Limits::MAX_FIXED_TEXT_SNAPSHOT_BYTES - used {
+                return Err(Error::limit("Fixed text index exceeds byte budget"));
+            }
+            Some(Box::new(SnapshotIndex {
+                mcids: mcids.into_boxed_slice(),
+                ordered,
+            }))
+        };
+        let mut terminated = text;
+        terminated.reserve_exact(1);
+        terminated.push('\0');
         Ok(Self {
-            text,
-            regions,
-            mcids,
-            ordered,
+            terminated: terminated.into_boxed_str(),
+            regions: regions.into_boxed_slice(),
+            index,
         })
     }
 
     /// Borrow the page's extracted UTF-8 text (may contain embedded `\0`).
     pub fn as_str(&self) -> &str {
-        &self.text
+        &self.terminated[..self.terminated.len() - 1]
     }
 
     /// Borrow the page's extracted UTF-8 bytes.
     pub fn as_bytes(&self) -> &[u8] {
-        self.text.as_bytes()
+        self.as_str().as_bytes()
+    }
+
+    /// Borrow the text including one additional NUL byte after the sized range.
+    /// Embedded NULs may also occur inside the text.
+    pub fn as_bytes_with_nul(&self) -> &[u8] {
+        self.terminated.as_bytes()
     }
 
     /// Borrow the positioned glyph/ligature/run regions in provider order.
@@ -180,16 +208,17 @@ impl FixedText {
 
     /// Borrow optional marked-content byte ranges.
     pub fn mcids(&self) -> &[McidRange] {
-        &self.mcids
+        self.index.as_ref().map_or(&[], |i| &i.mcids)
     }
 
     /// Approximate owned memory size matching `exr_fixed_text_memory_size`.
     pub fn memory_size(&self) -> usize {
         size_of::<Self>()
-            + self.text.len()
-            + 1
-            + self.regions.len() * size_of::<TextRegion>()
-            + self.mcids.len() * size_of::<McidRange>()
+            + self.terminated.len()
+            + std::mem::size_of_val(self.regions())
+            + self.index.as_ref().map_or(0, |i| {
+                size_of::<SnapshotIndex>() + std::mem::size_of_val(&*i.mcids)
+            })
     }
 
     /// Exact case-sensitive UTF-8 byte search (`exr_fixed_text_find`).
@@ -199,7 +228,7 @@ impl FixedText {
         from: usize,
         control: Option<&Control<'_>>,
     ) -> Result<Option<(usize, usize)>> {
-        find_bytes_kmp(self.text.as_bytes(), query.as_bytes(), from, control)
+        find_bytes_kmp(self.as_bytes(), query.as_bytes(), from, control)
     }
 
     /// Search with optional Unicode normalization and case folding, returning
@@ -214,7 +243,7 @@ impl FixedText {
         if options.case_sensitive && !options.normalize_unicode {
             return self.find(query, from, control);
         }
-        find_mapped(&self.text, query, from, options, control)
+        find_mapped(self.as_str(), query, from, options, control)
     }
 
     /// Return whole overlapping regions for UTF-8 byte range `[start, end)` in
@@ -225,7 +254,7 @@ impl FixedText {
         end: usize,
         control: Option<&Control<'_>>,
     ) -> Result<Vec<TextRegion>> {
-        let bytes = self.text.as_bytes();
+        let bytes = self.as_bytes();
         if start > end
             || end > bytes.len()
             || !is_utf8_boundary(bytes, start)
@@ -237,7 +266,8 @@ impl FixedText {
         if start == end {
             return Ok(Vec::new());
         }
-        let first = if self.ordered {
+        let ordered = self.index.as_ref().is_none_or(|i| i.ordered);
+        let first = if ordered {
             self.regions.partition_point(|r| r.end <= start)
         } else {
             0
@@ -247,7 +277,7 @@ impl FixedText {
             if idx.trailing_zeros() >= 8 {
                 check_cancelled(control)?;
             }
-            if self.ordered && r.start >= end {
+            if ordered && r.start >= end {
                 break;
             }
             if r.start < r.end && r.start < end && start < r.end {
@@ -301,7 +331,7 @@ impl FixedText {
     pub fn words(&self) -> Vec<TextRegion> {
         let mut out: Vec<TextRegion> = Vec::new();
         for &r in &self.regions {
-            let Some(slice) = self.text.get(r.start..r.end) else {
+            let Some(slice) = self.as_str().get(r.start..r.end) else {
                 continue;
             };
             let mut chars = slice.chars();
@@ -346,7 +376,7 @@ impl FixedText {
             let mut right = 0usize;
             kinds.reserve(words.len());
             for w in &words {
-                let kind = word_bidi_class(&self.text, w);
+                let kind = word_bidi_class(self.as_str(), w);
                 if kind == BidiClass::Ltr {
                     left += 1;
                 } else if kind == BidiClass::Rtl {
@@ -1174,7 +1204,8 @@ impl AnchorSearch<'_> {
         let matcher = KmpMatcher::new(pattern, control)?;
         let mut j = 0usize;
         for (i, &byte) in self.text.iter().enumerate() {
-            if i.trailing_zeros() >= 12 {
+            // Matcher construction already polled before this scan.
+            if i != 0 && i.trailing_zeros() >= 12 {
                 check_cancelled(control)?;
             }
             while j > 0 && byte != pattern[j] {

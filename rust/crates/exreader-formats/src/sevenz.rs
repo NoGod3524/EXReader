@@ -11,12 +11,15 @@
 //!   encrypted, and invalid-UTF-16 names are rejected at open;
 //! - extraction is bounded by `max_unpack_size` and the optional [`Control`].
 
-use std::io::Cursor;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use exreader_core::error::{Control, Error, Limits, Result, check_cancelled, poll_control};
-use exreader_core::source::{ByteSource, read_all_limited, read_file_limited};
-use sevenz_rust2::{Archive, ArchiveEntry, ArchiveReader, EntryDecision, Password};
+use exreader_core::source::{
+    ByteSource, FileSource, MemorySource, read_all_limited, read_exact_at,
+};
+use sevenz_rust2::{Archive, BlockDecoder, Password};
 
 /// Maximum number of entries accepted by [`SevenZArchive`] (`SEVENZ_ITEMS`).
 pub const MAX_SEVENZ_ENTRIES: usize = 10_000;
@@ -61,10 +64,56 @@ pub struct SevenZEntry {
 /// Opened read-only 7z archive with validated metadata.
 #[derive(Clone)]
 pub struct SevenZArchive {
-    bytes: Vec<u8>,
+    source: Arc<dyn ByteSource>,
+    cache: Arc<Mutex<Option<SolidBlock>>>,
     archive: Archive,
     entries: Vec<SevenZEntry>,
     options: SevenZOptions,
+}
+
+const SOLID_CACHE_BYTES: u64 = 8 * 1024 * 1024;
+
+struct SolidBlock {
+    first: usize,
+    members: Vec<Vec<u8>>,
+}
+
+/// Exact random-access adapter. Its stored error preserves cancellation and
+/// source I/O status through the decoder's own nested error conversions.
+struct ArchiveSource<'a> {
+    input: &'a dyn ByteSource,
+    position: u64,
+    control: Option<&'a Control<'a>>,
+    failure: Option<Error>,
+}
+
+impl Read for ArchiveSource<'_> {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.input.size().saturating_sub(self.position);
+        let count = remaining.min(dst.len() as u64) as usize;
+        if count == 0 {
+            return Ok(0);
+        }
+        if let Err(e) = read_exact_at(self.input, self.position, &mut dst[..count], self.control) {
+            self.failure = Some(e);
+            return Err(io::Error::other("7Z source read failed"));
+        }
+        self.position += count as u64;
+        Ok(count)
+    }
+}
+impl Seek for ArchiveSource<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let requested = match pos {
+            SeekFrom::Start(v) => Some(v),
+            SeekFrom::Current(d) => self.position.checked_add_signed(d),
+            SeekFrom::End(d) => self.input.size().checked_add_signed(d),
+        };
+        self.position = requested
+            .filter(|&v| v <= self.input.size())
+            .ok_or_else(|| io::Error::other("Invalid 7Z seek"))?;
+        Ok(self.position)
+    }
 }
 
 impl std::fmt::Debug for SevenZArchive {
@@ -189,8 +238,8 @@ impl SevenZArchive {
 
     /// Open a 7z archive from a file path with explicit limits.
     pub fn open_with_options(path: impl AsRef<Path>, options: SevenZOptions) -> Result<Self> {
-        let bytes = read_file_limited(path, u64::MAX)?;
-        Self::open_memory_with_options(&bytes, options)
+        let source = FileSource::open_with_limit(path, u64::MAX)?;
+        Self::open_shared_with_options(Arc::new(source), options, None)
     }
 
     /// Open a 7z archive from a seekable [`ByteSource`] with default limits (`exr_sevenz_open_source`).
@@ -207,8 +256,9 @@ impl SevenZArchive {
         if options.max_unpack_size == 0 || options.max_header_size == 0 {
             return Err(Error::argument("Invalid 7Z open request"));
         }
+        // The borrowed source need not outlive this call. Retain a snapshot.
         let bytes = read_all_limited(source, Limits::MAX_INPUT, control)?;
-        Self::open_memory_with_options(&bytes, options)
+        Self::open_shared_with_options(Arc::new(MemorySource::from_vec(bytes)), options, control)
     }
 
     /// Open a 7z archive from memory bytes with default limits.
@@ -229,9 +279,26 @@ impl SevenZArchive {
             // bounded by the SDK input ceiling.
             return Err(Error::limit("7Z input exceeds 128 MiB"));
         }
-        if data.len() < 32 {
+        Self::open_shared_with_options(Arc::new(MemorySource::copy_from_slice(data)), options, None)
+    }
+
+    /// Open an immutable shared source without reading packed body blocks.
+    /// The reader holds the source until the last archive clone is dropped.
+    pub fn open_shared_with_options(
+        source: Arc<dyn ByteSource>,
+        options: SevenZOptions,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        if options.max_unpack_size == 0 || options.max_header_size == 0 {
+            return Err(Error::argument("Invalid 7Z open request"));
+        }
+        check_cancelled(control)?;
+        let length = source.size();
+        if length < 32 {
             return Err(Error::format("Truncated 7Z signature"));
         }
+        let mut data = [0u8; 32];
+        read_exact_at(&source, 0, &mut data, control)?;
         if data[..6] != [b'7', b'z', 0xbc, 0xaf, 0x27, 0x1c] {
             return Err(Error::format("Invalid 7Z signature"));
         }
@@ -244,19 +311,17 @@ impl SevenZArchive {
         }
         let offset = u64::from_le_bytes(data[12..20].try_into().expect("8 bytes"));
         let size = u64::from_le_bytes(data[20..28].try_into().expect("8 bytes"));
-        let header_crc = u32::from_le_bytes([data[28], data[29], data[30], data[31]]);
-        if offset > data.len() as u64 - 32 || size > data.len() as u64 - 32 - offset {
+        if offset > length - 32 || size > length - 32 - offset {
             return Err(Error::format("7Z next header outside source"));
         }
         if size > options.max_header_size as u64 {
             return Err(Error::limit("7Z header exceeds limit"));
         }
-        let header_start = 32 + offset as usize;
-        let header_end = header_start + size as usize;
-        let header = &data[header_start..header_end];
-        if crc32fast::hash(header) != header_crc {
-            return Err(Error::format("7Z next-header CRC mismatch"));
-        }
+        // The decoder verifies the complete next-header CRC. Only inspect
+        // the FilesInfo prefix here, without duplicating the full allocation.
+        let mut prefix = [0u8; 11];
+        let header = &mut prefix[..size.min(11) as usize];
+        read_exact_at(&source, 32 + offset, header, control)?;
         // Enforce the entry budget before sevenz-rust2 allocates metadata for a
         // raw header that directly starts FilesInfo.
         if header.len() >= 3 && header[0] == 0x01 && header[1] == 0x05 {
@@ -268,10 +333,16 @@ impl SevenZArchive {
             }
         }
         let header_mem_kb = options.max_header_size.div_ceil(1024).max(1);
-        let mut cursor = Cursor::new(data);
+        let mut cursor = ArchiveSource {
+            input: source.as_ref(),
+            position: 0,
+            control,
+            failure: None,
+        };
         let archive =
             Archive::read_with_memory_limit(&mut cursor, &Password::empty(), header_mem_kb)
-                .map_err(map_error)?;
+                .map_err(|e| cursor.failure.take().unwrap_or_else(|| map_error(e)))?;
+        check_cancelled(control)?;
         if archive.files.len() > MAX_SEVENZ_ENTRIES {
             return Err(Error::limit("7Z exceeds 10000 entries"));
         }
@@ -306,7 +377,8 @@ impl SevenZArchive {
             });
         }
         Ok(Self {
-            bytes: data.to_vec(),
+            source,
+            cache: Arc::new(Mutex::new(None)),
             archive,
             entries,
             options,
@@ -390,79 +462,123 @@ impl SevenZArchive {
             .max_unpack_size
             .div_ceil(1024)
             .clamp(1024, usize::MAX / 1024);
-        let mut reader = ArchiveReader::new_with_memory_limit(
-            Cursor::new(self.bytes.as_slice()),
-            Password::empty(),
+        let block_index = self
+            .archive
+            .stream_map
+            .file_block_index
+            .get(index)
+            .copied()
+            .flatten()
+            .ok_or_else(|| Error::format("Missing 7Z block mapping"))?;
+        let block = self
+            .archive
+            .blocks
+            .get(block_index)
+            .ok_or_else(|| Error::format("Invalid 7Z block mapping"))?;
+        let first = *self
+            .archive
+            .stream_map
+            .block_first_file_index
+            .get(block_index)
+            .ok_or_else(|| Error::format("Missing 7Z block start"))?;
+        let relative = index
+            .checked_sub(first)
+            .ok_or_else(|| Error::format("Invalid 7Z member index"))?;
+        {
+            let cache = self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(c) = cache.as_ref()
+                && c.first == first
+                && let Some(data) = c.members.get(relative)
+            {
+                return Ok(data.clone());
+            }
+        }
+        let mut source = ArchiveSource {
+            input: self.source.as_ref(),
+            position: 0,
+            control,
+            failure: None,
+        };
+        let password = Password::empty();
+        let decoder = BlockDecoder::new_with_memory_limit(
+            1,
             memory_kb,
-        )
-        .map_err(map_error)?;
-        let target_ptr: *const ArchiveEntry = &raw const reader.archive().files[index];
-        reader.set_thread_count(1);
-        let mut output: Option<Vec<u8>> = None;
-        let mut cancelled = false;
-        let mut finished = false;
-        let limit = self.options.max_unpack_size;
-        let result = reader.for_each_entries_with_decision(|entry, stream| {
-            if finished {
-                return Ok(EntryDecision::Stop);
+            block_index,
+            &self.archive,
+            &password,
+            &mut source,
+        );
+        let keep = block.get_unpack_size() <= SOLID_CACHE_BYTES && decoder.entry_count() > 1;
+        let mut members = Vec::new();
+        let mut output = None;
+        let mut failure = None;
+        let mut current = first;
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut remaining = block.get_unpack_size();
+        // Drain and verify every entry of this one block. For large blocks only
+        // the requested member is retained, with bounded scratch for siblings.
+        let result = decoder.for_each_entries(&mut |entry, stream| {
+            let retain = keep || current == index;
+            if entry.size > remaining {
+                failure = Some(Error::format("Invalid 7Z block member length"));
+                return Ok(false);
             }
-            if !std::ptr::eq(entry, target_ptr) {
-                return Ok(EntryDecision::Continue);
+            let mut bytes = Vec::new();
+            if retain && bytes.try_reserve_exact(entry.size as usize).is_err() {
+                failure = Some(Error::limit(
+                    "7Z member allocation exceeds available memory",
+                ));
+                return Ok(false);
             }
-            if entry.size > limit as u64 {
-                return Err(sevenz_rust2::Error::TotalSizeLimitExceeded {
-                    max: limit as u64,
-                    actual: entry.size,
-                });
-            }
-            let mut data = Vec::with_capacity((entry.size as usize).min(1024 * 1024));
-            let mut buf = vec![0u8; 64 * 1024];
+            let mut received = 0_u64;
             loop {
-                if let Some(ctrl) = control
-                    && ctrl.check_cancelled().is_err()
-                {
-                    cancelled = true;
-                    break;
+                if let Err(e) = check_cancelled(control) {
+                    failure = Some(e);
+                    return Ok(false);
                 }
-                if data.len() > limit {
-                    return Err(sevenz_rust2::Error::TotalSizeLimitExceeded {
-                        max: limit as u64,
-                        actual: data.len() as u64,
-                    });
-                }
-                let want = (limit.saturating_add(1) - data.len()).min(buf.len());
-                if want == 0 {
-                    return Err(sevenz_rust2::Error::TotalSizeLimitExceeded {
-                        max: limit as u64,
-                        actual: data.len() as u64,
-                    });
-                }
-                let n = stream.read(&mut buf[..want])?;
+                let n = stream.read(&mut buf)?;
                 if n == 0 {
                     break;
                 }
-                data.extend_from_slice(&buf[..n]);
+                received = received.saturating_add(n as u64);
+                if received > entry.size {
+                    failure = Some(Error::format("Unexpected surplus 7Z output"));
+                    return Ok(false);
+                }
+                if retain {
+                    bytes.extend_from_slice(&buf[..n]);
+                }
             }
-            if cancelled {
-                return Ok(EntryDecision::Stop);
+            if received != entry.size {
+                failure = Some(Error::format("Short 7Z member"));
+                return Ok(false);
             }
-            if data.len() > limit {
-                return Err(sevenz_rust2::Error::TotalSizeLimitExceeded {
-                    max: limit as u64,
-                    actual: data.len() as u64,
-                });
+            remaining -= received;
+            if keep {
+                members.push(bytes);
+            } else if retain {
+                output = Some(bytes);
             }
-            output = Some(data);
-            finished = true;
-            Ok(EntryDecision::Continue)
+            current += 1;
+            Ok(true)
         });
-        if cancelled {
-            return Err(Error::cancelled());
+        if let Some(e) = failure.or(source.failure) {
+            return Err(e);
         }
-        if let Err(err) = result {
-            return Err(map_error(err));
+        result.map_err(map_error)?;
+        check_cancelled(control)?;
+        if keep {
+            output = members.get(relative).cloned();
+            *self
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(SolidBlock { first, members });
         }
-        output.ok_or_else(|| Error::format("7Z member was not present in decoded blocks"))
+        output.ok_or_else(|| Error::format("7Z member was not present in decoded block"))
     }
 
     /// Extract the first entry whose normalized path equals `path`.

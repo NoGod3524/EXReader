@@ -341,6 +341,11 @@ pub fn parse_rtf(data: &[u8]) -> Result<Document> {
             }
             return Err(Error::format("Trailing content after RTF root group"));
         }
+        // A group delimiter ends the ANSI fallback of a preceding Unicode
+        // control. A nested destination has its own first control symbol.
+        if matches!(c, b'{' | b'}') {
+            fallback = 0;
+        }
         if c == b'{' {
             let depth = states.len() - 1;
             if depth >= 255 {
@@ -2357,5 +2362,22 @@ fn hex_val(b: u8) -> Result<u8> {
         b'a'..=b'f' => Ok(b - b'a' + 10),
         b'A'..=b'F' => Ok(b - b'A' + 10),
         _ => Err(Error::format("Invalid RTF hex digit")),
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::parse_rtf;
+
+    #[test]
+    fn unicode_fallback_stops_at_group_delimiters() {
+        for (rtf, expected) in [
+            (br"{\rtf1\uc1{\u945}X}".as_slice(), "αX"),
+            (br"{\rtf1\uc1\u945{X}Y}".as_slice(), "αXY"),
+            (br"{\rtf1\uc1\u945{\*\unknown ignored}X}".as_slice(), "αX"),
+            (br"{\rtf1\uc1\u945\{X}".as_slice(), "αX"),
+        ] {
+            assert_eq!(parse_rtf(rtf).unwrap().text(), expected);
+        }
     }
 }

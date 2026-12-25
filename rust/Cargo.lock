@@ -750,6 +750,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "exreader-abi"
+version = "3.42.0"
+dependencies = [
+ "exreader-core",
+ "exreader-dictionary",
+ "exreader-formats",
+ "exreader-opds",
+ "exreader-reflow",
+]
+
+[[package]]
 name = "exreader-audio"
 version = "3.42.0"
 dependencies = [

@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/exreader-core",
+    "crates/exreader-abi",
     "crates/exreader-pdf",
     "crates/exreader-formats",
     "crates/exreader-reflow",

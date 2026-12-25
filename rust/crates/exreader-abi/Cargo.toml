@@ -1,0 +1,27 @@
+[package]
+name = "exreader-abi"
+description = "EXReader public C ABI implemented by the Rust SDK"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+# This is the C pointer boundary. All engine crates retain unsafe_code = "forbid".
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+improper_ctypes_definitions = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+exreader-core.workspace = true
+exreader-formats.workspace = true
+exreader-dictionary.workspace = true
+exreader-opds.workspace = true
+exreader-reflow.workspace = true
