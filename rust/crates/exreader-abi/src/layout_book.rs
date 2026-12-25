@@ -141,6 +141,7 @@ fn give_book_with_control(
     titles: &[String],
     source_control: exr_control,
 ) -> *mut exr_publication {
+    let book = book.require_renderable_images();
     let mut arena = Arena::default();
     let title = arena.string(book.title());
     let parts = book

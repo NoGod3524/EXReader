@@ -572,3 +572,269 @@ fn myanmar_prebase_vowels_keep_their_syllable_and_stable_order() {
             .all(|g| g.start == 0 && g.end == syllable.len())
     );
 }
+
+#[test]
+fn cjk_punctuation_spacing_depends_on_the_committed_line() {
+    let font = fonts(&["fonts/cjk-punctuation.ttf"]);
+    let mut cfg = config();
+    cfg.user_css = Some("p{margin:0;text-indent:0}".to_owned());
+    let line = |width, text: &str| {
+        let source = format!("<html><body><p style='width:{width}px'>{text}</p></body></html>");
+        let doc = exreader_formats::open_memory(Format::Html, source.as_bytes()).unwrap();
+        Layout::create_ex(&doc, Some(Arc::clone(&font)), &cfg, None).unwrap()
+    };
+    let full = line(83, "\u{7532}\u{3002}\u{7532}\u{7532}\u{7532}");
+    assert_eq!(full.lines()[0].glyph_count, 4);
+    assert!((full.lines()[0].width - 83.).abs() < 0.01);
+    assert!((full.glyphs()[1].advance - 20.).abs() < 0.01);
+    let narrow = line(70, "\u{7532}\u{3002}\u{7532}\u{7532}\u{7532}");
+    assert_eq!(narrow.lines()[0].glyph_count, 4);
+    assert!((narrow.glyphs()[1].advance - 10.).abs() < 0.01);
+    let separated = line(100, "\u{3002}\u{202f}\u{300c}");
+    assert_eq!(separated.glyphs()[1].glyph, 0);
+    assert!(
+        separated
+            .glyphs()
+            .iter()
+            .all(|g| (g.advance - 20.).abs() < 0.01)
+    );
+    let terminal = line(80, "\u{300c}\u{7532}\u{3002}\u{300d}");
+    assert!((terminal.glyphs()[0].offset_x + 10.).abs() < 0.01);
+    assert!((terminal.lines()[0].width - 50.).abs() < 0.01);
+}
+
+#[test]
+fn unstable_directional_providers_leave_the_page_cache_empty() {
+    use exreader_core::error::Status;
+    use exreader_reflow::text::{HyphenBreak, Hyphenator};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for (oscillates, status) in [(true, Status::Limit), (false, Status::Format)] {
+        let count = AtomicUsize::new(0);
+        let cb = move |_: &str, word: &str, _: Option<&exreader_core::error::Control<'_>>| {
+            if word != "abcdefghij" {
+                return Ok(Vec::new());
+            }
+            let i = count.fetch_add(1, Ordering::Relaxed);
+            let switched = if oscillates { i % 2 == 1 } else { i >= 2 };
+            Ok(vec![HyphenBreak {
+                point: 4,
+                start: 0,
+                end: 5,
+                before: if switched { "\u{5d0}1" } else { "\u{627}1" }.to_owned(),
+                after: "12\u{5d0}".to_owned(),
+            }])
+        };
+        let doc = exreader_formats::open_memory(
+            Format::Html,
+            b"<html><body><p lang='zz' style='hyphens:auto'>abcdefghij</p></body></html>",
+        )
+        .unwrap();
+        let mut cfg = config();
+        cfg.page.width = 80.;
+        cfg.hyphenator = Some(Arc::new(Hyphenator::from_discretionary(Arc::new(cb))));
+        let mut pager = exreader_reflow::Pager::create(
+            Arc::new(doc),
+            Some(fonts(&["fonts/primary.ttf"])),
+            &cfg,
+        )
+        .unwrap();
+        let Err(err) = pager.get(0, None) else {
+            panic!("unstable break reached a rendered page")
+        };
+        assert_eq!(err.status, status);
+        assert_eq!(pager.cached_count(), 0);
+    }
+}
+
+#[test]
+fn discretionary_ligatures_reshape_both_sides_of_the_cut() {
+    use exreader_reflow::text::{
+        GLYPH_GENERATED, HyphenCasePolicy, HyphenPatternInput, Hyphenator,
+    };
+    let font = fonts(&["shaping/hyphen.ttf"]);
+    for (word, rule, width, expected, lines) in [
+        ("fififi", ".fi1fifi./f=fi,2,2", 11, 10.88, 3),
+        (
+            "\u{644}\u{627}\u{644}\u{627}\u{644}\u{627}",
+            ".\u{644}\u{627}1\u{644}\u{627}\u{644}\u{627}./\u{644}\u{627}=\u{644},1,3",
+            20,
+            14.,
+            2,
+        ),
+    ] {
+        let mut cfg = config();
+        cfg.page.font_size = 14.;
+        let dict = Hyphenator::from_patterns(
+            &[HyphenPatternInput {
+                language: "zz".to_owned(),
+                patterns: rule.to_owned(),
+                left_min: 1,
+                right_min: 1,
+            }],
+            0,
+            HyphenCasePolicy::Literal,
+        )
+        .unwrap();
+        cfg.hyphenator = Some(Arc::new(dict));
+        let html = format!(
+            "<html><body><p lang='zz' style='width:{width}px;hyphens:auto'>{word}</p></body></html>"
+        );
+        let doc = exreader_formats::open_memory(Format::Html, html.as_bytes()).unwrap();
+        let result = Layout::create_ex(&doc, Some(Arc::clone(&font)), &cfg, None).unwrap();
+        assert_eq!(result.lines().len(), lines);
+        assert!((result.lines()[0].width - expected).abs() < 0.01);
+        assert!(
+            result
+                .glyphs()
+                .iter()
+                .any(|g| g.flags & GLYPH_GENERATED != 0 && g.start < g.end)
+        );
+        assert!(
+            result
+                .glyphs()
+                .iter()
+                .all(|g| g.start <= g.end && g.end <= word.len())
+        );
+    }
+}
+
+#[test]
+fn language_resets_and_manual_hyphens_survive_inline_boundaries() {
+    use exreader_reflow::text::{
+        GLYPH_GENERATED, GLYPH_HIDDEN, HyphenCasePolicy, HyphenPatternInput, Hyphenator,
+    };
+    let mut cfg = config();
+    cfg.page.width = 51.;
+    cfg.page.font_size = 14.;
+    cfg.hyphenator = Some(Arc::new(
+        Hyphenator::from_patterns(
+            &[HyphenPatternInput {
+                language: "en".to_owned(),
+                patterns: "aa1aaaa aaaa1aa".to_owned(),
+                left_min: 1,
+                right_min: 1,
+            }],
+            0,
+            HyphenCasePolicy::Literal,
+        )
+        .unwrap(),
+    ));
+    let font = fonts(&["fonts/primary.ttf"]);
+    for (name, generated, soft) in [
+        ("empty-lang", false, None),
+        ("inline-optin", true, None),
+        ("inline-none", false, None),
+        ("manual", false, None),
+        ("none", false, Some(false)),
+        ("soft", false, Some(true)),
+    ] {
+        let doc = exreader_formats::open(fixture(&format!("hyphen-{name}.epub"))).unwrap();
+        let layout = Layout::create_ex(&doc, Some(Arc::clone(&font)), &cfg, None).unwrap();
+        assert_eq!(
+            layout
+                .glyphs()
+                .iter()
+                .any(|g| g.flags & GLYPH_GENERATED != 0),
+            generated,
+            "{name}"
+        );
+        assert_eq!(
+            layout
+                .glyphs()
+                .iter()
+                .find(|g| g.codepoint == 0xad)
+                .map(|g| g.flags & GLYPH_HIDDEN == 0 && g.advance > 0.),
+            soft,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn upright_marks_trim_only_blank_edges() {
+    let font = fonts(&["fonts/vertical-punctuation.ttf"]);
+    let mut cfg = config();
+    cfg.page.font_size = 28.;
+    cfg.user_css = Some("body{writing-mode:vertical-rl}p{margin:0;text-indent:0}".to_owned());
+    let doc = exreader_formats::open_memory(
+        Format::Html,
+        "<html><body><p>\u{300c}\u{7532}\u{3002}\u{3002}\u{3002}</p></body></html>".as_bytes(),
+    )
+    .unwrap();
+    let layout = Layout::create_ex(&doc, Some(font), &cfg, None).unwrap();
+    let glyphs = layout.glyphs();
+    assert_eq!(glyphs.len(), 5);
+    for (g, advance) in glyphs.iter().zip([14., 28., 14., 14., 28.]) {
+        assert!((g.advance - advance).abs() < 0.01);
+    }
+    assert!(glyphs[0].offset_y < 0. && glyphs[0].offset_y > -14.);
+}
+
+#[test]
+fn compact_checkpoints_replay_spliced_words_across_styled_nodes() {
+    use exreader_reflow::text::{HyphenCasePolicy, HyphenPatternInput, Hyphenator};
+    let mut cfg = config();
+    cfg.page = LayoutOptions {
+        width: 80.,
+        height: 100.,
+        margin: 10.,
+        font_size: 14.,
+        line_height: 20. / 14.,
+        paragraph_spacing: 0.,
+    };
+    cfg.hyphenator = Some(Arc::new(
+        Hyphenator::from_sdk_patterns(
+            &[HyphenPatternInput {
+                language: "zz".to_owned(),
+                patterns: ".aaaa1aaaa./aa=aaa,4,2".to_owned(),
+                left_min: 1,
+                right_min: 1,
+            }],
+            0,
+            HyphenCasePolicy::Literal,
+            None,
+        )
+        .unwrap(),
+    ));
+    let font = fonts(&["fonts/primary.ttf"]);
+    let doc = Arc::new(exreader_formats::open(fixture("hyphen-rewrite-inline.epub")).unwrap());
+    let mut pager =
+        exreader_reflow::Pager::create(Arc::clone(&doc), Some(Arc::clone(&font)), &cfg).unwrap();
+    pager.set_cache(1, 256 * 1024).unwrap();
+    pager.set_checkpoints(16, 1024 * 1024, 1).unwrap();
+    let first = pager.get(7, None).unwrap().glyphs().to_vec();
+    assert!(
+        first
+            .iter()
+            .any(|g| g.flags & exreader_reflow::text::GLYPH_GENERATED != 0)
+    );
+    pager.get(0, None).unwrap();
+    assert_eq!(pager.get(7, None).unwrap().glyphs(), first);
+    assert!(pager.stats().restored_checkpoints > 0);
+    assert!(pager.stats().checkpoint_bytes <= 1024 * 1024);
+}
+
+#[test]
+fn xml_cells_use_authored_insets_while_html_keeps_ua_spacing() {
+    let font = fonts(&["fonts/primary.ttf"]);
+    let mut cfg = config();
+    cfg.page.font_size = 14.;
+    for (tag, inset) in [
+        ("<html>", 4.),
+        (
+            "<?xml version='1.0'?><html xmlns='http://www.w3.org/1999/xhtml'>",
+            0.,
+        ),
+    ] {
+        let source = format!("{tag}<body><table><tr><td>a</td></tr></table></body></html>");
+        let doc = exreader_formats::open_memory(Format::Html, source.as_bytes()).unwrap();
+        let layout = Layout::create_ex(&doc, Some(Arc::clone(&font)), &cfg, None).unwrap();
+        let cell = layout
+            .boxes()
+            .iter()
+            .find(|b| b.kind == exreader_reflow::BoxKind::Cell)
+            .unwrap();
+        assert!((layout.glyphs()[0].x - cell.x - inset).abs() < 0.01);
+    }
+}

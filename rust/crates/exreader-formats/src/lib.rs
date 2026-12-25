@@ -16,6 +16,7 @@
 //! - Bounded XMP packet metadata (`read_xmp`) and read-only 7z archives (`SevenZArchive`)
 
 pub mod archive;
+pub mod book;
 pub mod chapter;
 pub mod docx;
 pub mod docx_edit;

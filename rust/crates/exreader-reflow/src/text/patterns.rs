@@ -420,6 +420,7 @@ impl PatternDict {
             turkic,
         };
         *mem += size_of::<Self>() + key.len();
+        let mut inner_minima = [3, 3];
         let mut offset = 0usize;
         for raw in input.patterns.trim_start_matches('\u{feff}').lines() {
             let line = raw.split(['%', '#']).next().unwrap_or_default().trim();
@@ -447,6 +448,9 @@ impl PatternDict {
                 }
                 if !d.compound && n != 0 {
                     d.minima[i] = n;
+                    if i < 2 {
+                        inner_minima[i] = n;
+                    }
                 }
                 continue;
             }
@@ -510,8 +514,20 @@ impl PatternDict {
                 }
             }
         } else {
-            d.minima[2] = if d.minima[0] == 1 { 1 } else { 3 };
-            d.minima[3] = if d.minima[1] == 1 { 1 } else { 3 };
+            // SDK input minima override the outer word only. The implicit
+            // separator layer takes its inner minima from the file before
+            // those overrides are applied.
+            for (i, minimum) in inner_minima.into_iter().enumerate() {
+                if d.minima[i + 2] == 0 {
+                    d.minima[i + 2] = if sdk_errors {
+                        minimum
+                    } else if d.minima[i] == 1 {
+                        1
+                    } else {
+                        3
+                    };
+                }
+            }
             d.rules.swap(0, 1);
         }
         if *mem > budget {

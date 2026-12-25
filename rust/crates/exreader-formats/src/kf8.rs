@@ -1120,7 +1120,7 @@ fn parse_view_box(s: &str) -> Option<(f64, f64, f64, f64)> {
         .then_some((vals[0], vals[1], vals[2], vals[3]))
 }
 
-fn unwrap_svg_cover(doc: &mut Document, xml: &Document, res_idx: usize) {
+fn unwrap_svg_cover(doc: &mut Document, xml: &Document, res_idx: usize) -> Result<bool> {
     let ch_root = xml.chapters[0].root;
     let mut root = xml.nodes[ch_root].first_child;
     while let Some(ri) = root
@@ -1129,7 +1129,7 @@ fn unwrap_svg_cover(doc: &mut Document, xml: &Document, res_idx: usize) {
         root = xml.nodes[ri].next_sibling;
     }
     let Some(root) = root else {
-        return;
+        return Ok(false);
     };
     let mut has_external = false;
     for n in &xml.nodes {
@@ -1145,29 +1145,29 @@ fn unwrap_svg_cover(doc: &mut Document, xml: &Document, res_idx: usize) {
         }
     }
     if !has_external {
-        return;
+        return Ok(true);
     }
     let Some(box_attr) = xml.nodes[root].attribute("viewBox") else {
-        return;
+        return Ok(false);
     };
     let Some((vx, vy, vw, vh)) = parse_view_box(box_attr) else {
-        return;
+        return Ok(false);
     };
     if vx != 0.0 || vy != 0.0 || vw <= 0.0 || vh <= 0.0 {
-        return;
+        return Ok(false);
     }
     for attr in &xml.nodes[root].attributes {
         if !matches!(
             attr.name.as_str(),
             "viewBox" | "width" | "height" | "preserveAspectRatio" | "version" | "class" | "id"
         ) {
-            return;
+            return Ok(false);
         }
     }
     if let Some(par) = xml.nodes[root].attribute("preserveAspectRatio")
         && par != "xMidYMid meet"
     {
-        return;
+        return Ok(false);
     }
     let mut image = None;
     let mut child = xml.nodes[root].first_child;
@@ -1175,64 +1175,67 @@ fn unwrap_svg_cover(doc: &mut Document, xml: &Document, res_idx: usize) {
         let v = &xml.nodes[ci];
         if v.kind == NodeKind::Text {
             if v.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
-                return;
+                return Ok(false);
             }
         } else {
             if image.is_some() || v.name.as_deref().map(local_name) != Some("image") {
-                return;
+                return Ok(false);
             }
             image = Some(ci);
         }
         child = v.next_sibling;
     }
     let Some(image) = image else {
-        return;
+        return Ok(false);
     };
     for attr in &xml.nodes[image].attributes {
         if !matches!(
             local_name(&attr.name),
             "href" | "x" | "y" | "width" | "height"
         ) {
-            return;
+            return Ok(false);
         }
     }
     if let Some(ix) = xml.nodes[image].attribute("x")
         && ix != "0"
     {
-        return;
+        return Ok(false);
     }
     if let Some(iy) = xml.nodes[image].attribute("y")
         && iy != "0"
     {
-        return;
+        return Ok(false);
     }
     let (Some(iw_s), Some(ih_s)) = (
         xml.nodes[image].attribute("width"),
         xml.nodes[image].attribute("height"),
     ) else {
-        return;
+        return Ok(false);
     };
     let (Ok(iw), Ok(ih)) = (iw_s.parse::<f64>(), ih_s.parse::<f64>()) else {
-        return;
+        return Ok(false);
     };
-    if (iw - vw).abs() > 0.0 || (ih - vh).abs() > 0.0 {
-        return;
+    if !iw.is_finite() || !ih.is_finite() || (iw - vw).abs() > 0.0 || (ih - vh).abs() > 0.0 {
+        return Ok(false);
     }
     let Some(href) = xml.nodes[image]
         .attribute("http://www.w3.org/1999/xlink|href")
         .or_else(|| xml.nodes[image].attribute("href"))
     else {
-        return;
+        return Ok(false);
     };
     if !href.starts_with("embed") {
-        return;
+        return Ok(false);
     }
+    let mut replaced = false;
     let res_path = doc.resources[res_idx].path.clone();
     for node in &mut doc.nodes {
         if node.attribute("src") == Some(res_path.as_str()) {
-            let _ = node.set_attribute("src", href);
+            node.set_attribute("src", href)?;
+            replaced = true;
         }
     }
+    Ok(replaced)
 }
 
 fn connect_assets(
@@ -1241,6 +1244,7 @@ fn connect_assets(
     shared: &[&[u8]],
     flows: usize,
     source: Option<&dyn AssetSource>,
+    require_renderable_images: bool,
 ) -> Result<()> {
     let mut ctx = AssetCtx::new(doc, records, shared, flows)?;
     ctx.source = source;
@@ -1281,7 +1285,13 @@ fn connect_assets(
                 return Err(Error::format("KF8 SVG root has an invalid namespace"));
             }
             ctx.rewrite_doc(doc, &mut xml)?;
-            unwrap_svg_cover(doc, &xml, index);
+            // Eager export preserves arbitrary SVG. A publication part must
+            // render referenced bitmap content without a placeholder.
+            if !unwrap_svg_cover(doc, &xml, index)? && require_renderable_images {
+                return Err(Error::unsupported(
+                    "KF8_SVG_BITMAP: composed, transformed or background SVG bitmaps are unsupported",
+                ));
+            }
             serialize_xml_node(&xml, ch_root, None)?
         };
         if rewritten.len() > (Limits::MAX_INPUT as usize).saturating_sub(ctx.total_bytes - old_len)
@@ -1905,7 +1915,7 @@ pub(crate) fn parse_kf8(
         be32(h, 244),
         be32(h, 260),
     )?;
-    connect_assets(doc, records, shared, flows, None)?;
+    connect_assets(doc, records, shared, flows, None, false)?;
     let _ = std::mem::size_of::<Chapter>();
     Ok(())
 }

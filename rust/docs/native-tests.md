@@ -1,0 +1,95 @@
+# Native C client checks · 原版 C 客户端验证
+
+[The runner](../crates/exreader-abi/tools/native_tests.py) compiles the
+[listed clients](../crates/exreader-abi/tools/native_scenarios.json) from the
+repository's `tests/` directory. Run it manually from the repository root with
+64-bit Python 3.11 or later and an x64 MSVC developer shell. It needs the
+original headers, fixtures and Python drivers. A packaged SDK alone is
+insufficient. The manifest covers **245 scenarios in 164 C clients**.
+A passing selection establishes the results of those scenarios on that build.
+It does not measure every format, binding, private implementation test or platform.
+
+请从仓库根目录在 x64 MSVC 开发者终端中手动执行，使用 64 位 Python 3.11 或更高版本。
+工具需要仓库原版头文件、样本和测试驱动。清单列出 164 个 C 客户端中的 245 个场景。
+结果仅代表所选场景与被测 DLL，其他绑定、内部实现和平台需另行验证。
+
+## Select clients · 选择场景
+
+```powershell
+cargo build --locked --manifest-path rust/Cargo.toml -p exreader-abi
+$run = 'rust/crates/exreader-abi/tools/native_tests.py'
+python -B $run --list
+python -B $run --group test_abi --group native-font-manager-discovery
+```
+
+Repeat `--group` for client stems or exact scenario names. Each selected C
+source compiles once. Overlapping selections run each scenario once.
+Use `--dll path/to/release/exreader_abi.dll` for another Cargo build. Its
+import library defaults to the adjacent `exreader_abi.dll.lib`. For
+`--dll path/to/sdk/bin/exreader.dll` the default is `path/to/sdk/lib/exreader.lib`.
+Use `--implib` to select an explicit matching MSVC import library. The runner
+checks import records and stages a copy of the DLL next to the clients.
+Use `--fixtures` for a separate complete copy of `tests/fixtures`.
+
+`--group` 可重复，接受源文件名去掉扩展名后的名称或完整场景名。重叠场景会去重。
+每个客户端只编译一次。可用 `--dll`、`--implib` 指定成对的 DLL 和导入库。
+工具检查导入记录，复制 DLL 到客户端目录运行。`--fixtures` 可指定完整样本副本。
+
+## Full manifest · 完整清单
+
+Some clients construct or inspect inputs using miniz, Expat and SQLite.
+Supply x64 MSVC static builds using the dynamic CRT (`/MD`) for those clients.
+Include generated headers such as `miniz_export.h`. Replace the example
+paths below with local dependency locations. The runner never builds or
+links the original C engine. Two clients include private declarations from
+`src/`. C clients that use Python receive the interpreter running the tool.
+
+部分客户端需要 miniz、Expat 和 SQLite 生成或检查输入。请提供 x64 MSVC
+按 `/MD` 编译的静态依赖库及头文件，包含生成的头文件。将下面的路径改为
+本地位置。两个客户端需要 `src/` 中的私有声明，工具不编译或链接原 C 引擎。
+
+```powershell
+$deps = 'path/to/dependencies'
+$opts = @(
+    '--miniz-include', "$deps/miniz",
+    '--miniz-include', "$deps/miniz-build",
+    '--miniz-lib', "$deps/miniz-build/miniz.lib",
+    '--expat-include', "$deps/expat/lib",
+    '--expat-include', "$deps/expat-build",
+    '--expat-lib', "$deps/expat-build/libexpatMD.lib",
+    '--sqlite-include', "$deps/sqlite",
+    '--sqlite-lib', "$deps/sqlite-build/sqlite3.lib"
+)
+python -B $run @opts --dll rust/target/release/exreader_abi.dll --timeout 600
+if ($LASTEXITCODE) { throw "Native client verification failed ($LASTEXITCODE)" }
+```
+
+Omit all `--group` options for a full run. Header directories can be
+repeated. SQLite headers and the corresponding `sqlite3.lib` can also come
+from a matching bundled `libsqlite3-sys` build. Keep the repository and
+output paths short where possible for the original clients' path buffers.
+
+省略所有 `--group` 参数即可运行完整清单。头文件目录选项可重复。
+SQLite 也可使用配套的 `libsqlite3-sys` 内置源码头文件与构建生成的
+`sqlite3.lib`。建议使用较短路径，以适应原客户端的路径缓冲区。
+
+## Results · 结果
+
+The default output is a new directory under `rust/target/`. An explicit
+`--out` must name a new directory. Each build and scenario gets a separate
+working directory, temporary directory and `run.log`. The fuzz driver uses
+private fixture copies. Conversion inputs are generated in the scenario's
+own directory by `tools/generate_conversion_corpus.py`.
+
+`report.json` records DLL and manifest SHA-256 values, selections, exit
+codes, timings and relative log paths. Inspect `builds` when a scenario is
+`build_blocked`. The runner returns nonzero for errors, failures, timeouts
+or missing selected results. `--timeout` is in seconds per build, preparation
+or test command (default 300). Slow debug builds may require more time.
+Logs can contain local paths and test data. Keep them outside packages.
+
+默认输出目录在 `rust/target/` 下，显式 `--out` 必须指向新目录。每次编译和各场景均有
+独立的工作目录、临时目录与日志。模糊测试使用样本副本，转换语料单独生成。
+`report.json` 记录 DLL 和清单的 SHA-256、退出码、耗时与日志相对路径。
+遇到 `build_blocked` 请先检查 `builds`。失败、超时、漏测都会返回非零状态。
+`--timeout` 按单条命令计算，默认 300 秒。日志可含本机路径，不应随 SDK 分发。

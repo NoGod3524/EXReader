@@ -49,7 +49,11 @@ fn parse_fbz_zip(data: &[u8]) -> Result<Document> {
             continue;
         }
         let name = entry.name();
-        if name.len() >= 4 && name[name.len() - 4..].eq_ignore_ascii_case(".fb2") {
+        if name
+            .as_bytes()
+            .last_chunk::<4>()
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".fb2"))
+        {
             if fb2_index.is_some() {
                 return Err(Error::format(
                     "FB2_ZIP: requires one readable .fb2 member within the input limit",

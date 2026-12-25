@@ -115,7 +115,9 @@ impl Kf8Index {
         let mut records = Records::open(source, control)?;
         let initial = records.read(0, control)?;
         if initial.len() >= 16 && be16(&initial, 12) != 0 {
-            return Err(Error::unsupported("MOBI DRM is unsupported"));
+            return Err(Error::unsupported(
+                "MOBI_DRM: encrypted text records are unsupported",
+            ));
         }
         let size =
             mobi_header_size(&initial).ok_or_else(|| Error::format("Invalid MOBI header"))?;
@@ -409,7 +411,9 @@ impl Kf8Index {
         let mut decoded = Vec::new();
         while at < range.end {
             if number > count {
-                return Err(Error::format("Truncated KF8 text records"));
+                return Err(Error::format(
+                    "KF8_RECORD_LENGTH: truncated KF8 text records",
+                ));
             }
             let record = self.records.read(number, control)?;
             let body = strip_trailer(&record, flags)?;
@@ -433,7 +437,10 @@ impl Kf8Index {
                 || end > Limits::MAX_TEXT
                 || (number == count && end != self.flows.last().unwrap().end)
             {
-                return Err(Error::format("Invalid decoded KF8 record length"));
+                return Err(Error::format(format!(
+                    "KF8_RECORD_LENGTH: invalid decoded record length {} for record {number}",
+                    chunk.len()
+                )));
             }
             {
                 let mut offsets = self
@@ -459,6 +466,25 @@ impl Kf8Index {
 
     /// Reconstruct and parse one skeleton, its fragments, and referenced assets.
     pub fn load_part(&self, which: usize, control: Option<&Control<'_>>) -> Result<Document> {
+        self.load_with_images(which, control, false)
+    }
+
+    /// Load a reader-facing part, rejecting composed SVG bitmap references
+    /// that the built-in image decoder cannot resolve.
+    pub fn load_readable_part(
+        &self,
+        which: usize,
+        control: Option<&Control<'_>>,
+    ) -> Result<Document> {
+        self.load_with_images(which, control, true)
+    }
+
+    fn load_with_images(
+        &self,
+        which: usize,
+        control: Option<&Control<'_>>,
+        require_renderable_images: bool,
+    ) -> Result<Document> {
         check_cancelled(control)?;
         let section = self
             .sections
@@ -541,11 +567,20 @@ impl Kf8Index {
             book: self,
             control,
         };
-        connect_assets(&mut doc, &records, &shared, self.flows.len(), Some(&source))?;
+        connect_assets(
+            &mut doc,
+            &records,
+            &shared,
+            self.flows.len(),
+            Some(&source),
+            require_renderable_images,
+        )?;
         doc.finish_projection()?;
         check_cancelled(control)?;
         if doc.text.is_empty() && !doc.nodes.iter().any(|n| n.kind == NodeKind::Image) {
-            return Err(Error::format("KF8 section has no text or images"));
+            return Err(Error::format(
+                "KF8_EMPTY_SECTION: reconstructed section has no text or images",
+            ));
         }
         Ok(doc)
     }

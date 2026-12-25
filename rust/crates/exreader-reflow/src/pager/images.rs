@@ -2,10 +2,7 @@
 
 //! Transient image measurements for a paginated flow. Finished pages own
 //! their bitmaps. Checkpoints store only resource IDs and box geometry.
-use crate::{
-    graphics::decode_image,
-    layout::{BOX_IMAGE_PLACEHOLDER, BoxKind, ImageDecodeFn, LayoutBox},
-};
+use crate::layout::{BOX_IMAGE_PLACEHOLDER, BoxKind, ImageDecodeFn, LayoutBox, decode_resource};
 use exreader_core::{
     bitmap::Bitmap,
     document::Document,
@@ -53,10 +50,7 @@ pub(crate) struct PageImages {
 
 fn decode(doc: &Document, id: usize, custom: Option<&ImageDecodeFn>) -> Result<Bitmap> {
     let bytes = doc.resource_bytes(id)?;
-    match custom {
-        Some(cb) => cb(&bytes, &doc.resources()[id].media_type),
-        None => decode_image(&bytes),
-    }
+    decode_resource(&bytes, &doc.resources()[id], custom)
 }
 
 pub(crate) fn is_fatal(error: &Error) -> bool {

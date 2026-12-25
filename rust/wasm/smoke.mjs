@@ -24,7 +24,9 @@ try {
   assert.equal(first.open(text), 1);
   assert.equal(first.text(0), "Hello EXReader");
   const full = first.render(0, 320);
+  assert.equal(full.width, 320);
   assert.equal(full.height, 200);
+  assert.equal(full.rgba.length, 256000);
   assert.ok(full.rgba instanceof Uint8ClampedArray);
   assert.ok(full.rgba.some(v => v < 255));
   const cropped = first.renderTile(0, tile);
@@ -45,6 +47,9 @@ try {
       assert.equal((await pdf.pageInfo(0)).width, 160);
       assert.equal(typeof await pdf.metadata(), "object");
       await assert.rejects(async () => pdf.render(0, NaN));
+      await assert.rejects(async () => pdf.text(-1));
+      await assert.rejects(async () => pdf.renderTile(0, {...tile, x:-1}));
+      await assert.rejects(async () => pdf.open(text, {password:"x".repeat(1025)}));
       await assert.rejects(async () => pdf.textLayer(0, {signal: AbortSignal.abort()}), {name:"AbortError"});
       await pdf.open(atlas);
       const positioned = await pdf.textLayer(0);
@@ -60,6 +65,15 @@ try {
       assert.deepEqual((await pdf.links(0)).map(item => item.uri ?? item.page), ["https://example.org/", 0, 0]);
       assert.equal((await pdf.outline())[0].title, "Home");
       assert.equal((await pdf.structure())[0].alt, "Red and blue rectangles");
+      // Include thin paths and transformed graphics crossing tile boundaries.
+      const page = await pdf.render(0, 320);
+      const clip = {x:12, y:49, w:43, h:32, scale:2};
+      const patch = await pdf.renderTile(0, clip);
+      for (let y = 0; y < clip.h; ++y) {
+        const pos = 4 * ((y + clip.y) * page.width + clip.x);
+        assert.deepEqual(patch.rgba.slice(4 * y * clip.w, 4 * (y + 1) * clip.w),
+          page.rgba.slice(pos, pos + clip.w * 4));
+      }
       await pdf.open(form);
       const saved = await pdf.setFormField("name", "AVa");
       assert.deepEqual(saved.slice(0, form.length), form);

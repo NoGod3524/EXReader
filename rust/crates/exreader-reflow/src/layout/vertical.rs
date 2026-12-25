@@ -100,6 +100,7 @@ impl FlowBuilder<'_> {
             let first = byte == 0;
             let last = byte + ch.len_utf8() == text.len();
             items.push(PlacedGlyphItem {
+                provider_break: None,
                 changed_spelling: false,
                 kern: 0.0,
                 glyph: Glyph {
@@ -133,8 +134,11 @@ impl FlowBuilder<'_> {
                 break_ok: first,
                 mandatory_break: false,
                 is_space: false,
-                no_start: false,
-                no_end: false,
+                // Keep the original edge prohibitions when several
+                // scalars become a single upright typographic unit.
+                no_start: first
+                    && (super::is_kinsoku_no_start(ch) || matches!(ch, '\u{2025}' | '\u{2026}')),
+                no_end: last && super::is_kinsoku_no_end(ch),
                 style_lang: style.lang.clone(),
                 style_hyphens: HyphensMode::None,
                 image_box: None,

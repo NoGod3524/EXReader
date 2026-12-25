@@ -418,7 +418,7 @@ pub(crate) fn strip_trailer(mut record: &[u8], flags: u32) -> Result<&[u8]> {
     Ok(record)
 }
 
-fn add_book_chapter(doc: &mut Document) -> Result<usize> {
+pub(crate) fn add_book_chapter(doc: &mut Document) -> Result<usize> {
     if doc.chapters.len() >= MAX_CHAPTERS {
         return Err(Error::limit("Book exceeds 10000 sections"));
     }

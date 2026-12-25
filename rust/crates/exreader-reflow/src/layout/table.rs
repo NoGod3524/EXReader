@@ -1060,7 +1060,15 @@ fn step_table_loop(
         let reserve = cont.bottom_reserve(&band).min(min_step);
         let avail = (cap - builder.cursor_block - reserve).max(0.0);
 
-        if !builder.allow_breaks || remaining <= avail + 0.01 {
+        // An intact row group must also fit the header reservation used by
+        // continuation pages. Once a row has started, the fragment budget
+        // already accounts for the header painted at the top of its page.
+        let header_reserve = if page.has_body && start == 0. && !cont.is_header(&band) {
+            cont.repeated_header(cap).map_or(0., |head| head.total_h)
+        } else {
+            0.
+        };
+        if !builder.allow_breaks || remaining + header_reserve <= avail + 0.01 {
             let page_b0 = builder.cursor_block;
             emit_band_slice(
                 builder,

@@ -114,6 +114,21 @@ pub(super) fn shape_run(
     if !font.uses_layout_tables(face) {
         for g in &mut shaped {
             g.flags &= !crate::text::GLYPH_SHAPED;
+            // HarfBuzz can synthesize separator widths from SPACE. The
+            // simple cmap path uses .notdef when that separator is absent.
+            if !vertical
+                && let Some(ch) = text[g.start..].chars().next()
+                && matches!(
+                    ch,
+                    '\u{a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+                )
+                && !font.has_glyph(face, ch as u32)
+                && let Some(advance) = font.unshaped_missing_advance(face, options.font_size)
+            {
+                g.glyph = 0;
+                g.advance_x = advance;
+                g.flags |= crate::text::GLYPH_MISSING;
+            }
         }
     }
     Ok((shaped, kern))

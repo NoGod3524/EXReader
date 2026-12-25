@@ -164,6 +164,7 @@ pub struct Publication {
     source_doc: Option<Arc<Document>>,
     epub_index: Option<Arc<EpubIndex>>,
     kf8_index: Option<Arc<Kf8Index>>,
+    require_renderable_images: bool,
     txt_source: Option<Arc<dyn ByteSource>>,
     loader: Option<PartLoadFn>,
     toc_cache: Option<Vec<TocEntry>>,
@@ -257,6 +258,7 @@ impl Publication {
             source_doc: None,
             txt_source: None,
             kf8_index: None,
+            require_renderable_images: false,
             epub_index: None,
             loader: Some(loader),
             toc_cache: navigation,
@@ -337,6 +339,7 @@ impl Publication {
             source_doc: Some(doc),
             txt_source: None,
             kf8_index: None,
+            require_renderable_images: false,
             epub_index: None,
             loader: None,
             toc_cache: None,
@@ -379,6 +382,7 @@ impl Publication {
             source_doc: None,
             txt_source: None,
             kf8_index: None,
+            require_renderable_images: false,
             epub_index: Some(index),
             loader: None,
             toc_cache: None,
@@ -442,7 +446,8 @@ impl Publication {
             );
         }
         let doc = exreader_formats::open_memory_with_passphrase(format, data, passphrase)?;
-        Ok(Self::from_document(Arc::new(doc)))
+        let book = exreader_formats::book::prepare(doc)?;
+        Ok(Self::from_document(Arc::new(book)))
     }
 
     /// Open an immutable source of a known format. KF8 retains record offsets
@@ -487,7 +492,8 @@ impl Publication {
         }
         let data = exreader_core::source::read_all_limited(&*source, Limits::MAX_INPUT, control)?;
         let doc = exreader_formats::open_memory(format, &data)?;
-        Ok(Self::from_document(Arc::new(doc)))
+        let book = exreader_formats::book::prepare(doc)?;
+        Ok(Self::from_document(Arc::new(book)))
     }
 
     /// Open an EPUB publication from a seekable [`ByteSource`] (`exr_publication_open_source`).
@@ -503,6 +509,14 @@ impl Publication {
     ) -> Result<Self> {
         let index = EpubIndex::open_source(source, passphrase)?;
         Ok(Self::from_epub_index(Arc::new(index)))
+    }
+
+    /// Require built-in rendering for nested KF8 bitmap references. Native
+    /// consumers retaining SVG for export may keep the default raw asset mode.
+    #[must_use]
+    pub fn require_renderable_images(mut self) -> Self {
+        self.require_renderable_images = true;
+        self
     }
 
     /// Publication title (`exr_publication_title`).
@@ -736,7 +750,12 @@ impl Publication {
             return Ok(Arc::new(exreader_formats::parse_txt(&data)?));
         }
         if let Some(index) = &self.kf8_index {
-            return Ok(Arc::new(index.load_part(part, control)?));
+            let doc = if self.require_renderable_images {
+                index.load_readable_part(part, control)?
+            } else {
+                index.load_part(part, control)?
+            };
+            return Ok(Arc::new(doc));
         }
         if let Some(index) = &self.epub_index {
             return Ok(Arc::new(index.load_part(part, control)?));
@@ -1214,7 +1233,13 @@ fn extract_single_chapter(doc: &Document, part: usize) -> Result<Document> {
         }],
         resources,
     };
-    Document::create(&input)
+    let mut chapter = Document::create(&input)?;
+    if matches!(doc.format, Format::Fb2 | Format::Mobi) {
+        chapter.format = doc.format;
+        chapter.language.clone_from(&doc.language);
+        chapter.metadata.clone_from(&doc.metadata);
+    }
+    Ok(chapter)
 }
 
 fn copy_subtree_input(
@@ -2051,7 +2076,8 @@ impl Pager {
         {
             return;
         }
-        let cp = self.flow.checkpoint();
+        let mut cp = self.flow.checkpoint();
+        cp.compact();
         let bytes = FlowBuilder::checkpoint_memory(&cp) + 2 * size_of::<usize>();
         if bytes > self.checkpoint_budget {
             return;

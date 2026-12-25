@@ -100,7 +100,7 @@ pub(super) fn read(
     let preview = target.size.iter().all(|&v| v <= 1024.);
     let large = width * height > 32 * 1024 * 1024;
     if large && !preview && !target.tile {
-        return Err(Error::limit("PDF image exceeds display budget"));
+        return Err(Error::limit("PDF image exceeds display or source limits"));
     }
     let mut step = 1usize;
     if large && target.tile && !preview {

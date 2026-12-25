@@ -11,11 +11,21 @@ rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 node wasm/build.mjs
 node wasm/smoke.mjs
-node wasm/test.mjs streaming semantics
+node wasm/test.mjs streaming semantics cases
+node wasm/test.mjs reader
 node wasm/browser.mjs
 ```
 
 The build uses Cargo.lock, the size-optimized `wasm` profile and an 8 MiB stack. It writes `wasm/pkg/exreader.js` and `wasm/pkg/exreader_bg.wasm`. Build both together when updating the crate. For an unoptimized diagnostic build, use `node wasm/build.mjs --debug`.
+
+Production builds remove the Wasm name and producers sections with wasm-bindgen. Set `WASM_OPT` to a local Binaryen wasm-opt executable for an additional `-Oz` pass. The npm distribution also works with `WASM_OPT_JS` set to the absolute path of its Node script. Choose one of these options. This extra pass keeps the complete module together and requires no runtime dependencies. Debug builds skip both size reductions.
+
+The following commands use Binaryen 123.0.0 from the public npm registry. Only the initial tool installation requires npm access.
+
+```sh
+npm install --prefix ./target/wasm-tools --no-package-lock --no-save --ignore-scripts binaryen@123.0.0
+WASM_OPT_JS="$PWD/target/wasm-tools/node_modules/binaryen/bin/wasm-opt" node wasm/build.mjs
+```
 
 Release builds remap the project, user home, Cargo and rustup directories to generic names in compiler-generated paths. The driver passes these arguments through `CARGO_ENCODED_RUSTFLAGS` to the build process only, preserving inherited flags and paths containing spaces. Debug builds keep the original source paths.
 
@@ -94,7 +104,7 @@ The test driver redirects imports and fixture URLs in temporary copies under `ta
 
 | Command | Coverage |
 | --- | --- |
-| `node wasm/smoke.mjs` | Local bytes, invalid faces, transactional edits, cached pixels, signed-field metadata, XFA, Worker and pool ownership |
+| `node wasm/smoke.mjs` | Local bytes, invalid input, exact tile crops, transactional edits, signed-field metadata, XFA, Worker and pool ownership |
 | `node wasm/test.mjs streaming` | Original streaming suite, including sparse 2 GiB reads, cancellation and parallel range loading |
 | `node wasm/test.mjs semantics` | Sixteen independent original reader checks covering tagged text, CMaps, mixed scripts, credentials, signatures and dynamic forms |
 | `node wasm/test.mjs cases` | All 29 separately callable reader checks, including the rendering comparisons |
@@ -102,17 +112,13 @@ The test driver redirects imports and fixture URLs in temporary copies under `ta
 
 ### Current results
 
-The optimized 3.42.0 build tested with Node.js 24 measured 9,173,353 bytes raw, 2,859,680 bytes with gzip and 2,111,785 bytes with Brotli. The local npm archive was 2,880,936 bytes. The original reader script stops at the 2.35 MiB raw assertion. The Brotli size is also above its 1 MiB target.
+With Node.js 24.19.0, both production builds passed the direct, Worker and pool smoke tests, the original streaming suite, all 16 semantic checks and all 29 independent reader cases. These include calibrated gray and default ICC spaces, invalid scan padding, reduced one-bit previews, partial Flate rows and columns, and large-image tile limits.
 
-The streaming suite and all 16 semantic checks passed. The unpacked package passed both the Node smoke test and the Chromium test. Running the full set of 29 cases separately yielded 16 passes and 13 failures. The same rendering differences recur across the direct and Worker APIs.
+| Build | Wasm bytes | gzip level 9 | Brotli |
+| --- | ---: | ---: | ---: |
+| wasm-bindgen 0.2.130 | 5,689,163 | 2,341,426 | 1,853,193 |
+| With Binaryen 123.0.0 `-Oz` | 5,227,364 | 2,404,375 | 1,908,821 |
 
-| Rendering case | Observed difference |
-| --- | --- |
-| Fallback and missing appearances | Missing synthesized FreeText border |
-| Display profile | Output color differs from the reference conversion |
-| Scanned page | A nonzero trailing Flate byte is accepted |
-| Large Flate image | The sampled image pixel differs from the reference |
-| Optional content | Nested visibility expressions render the wrong layer |
-| Radio groups | Annotation pixels differ after a visibility change |
+The extra pass reduces the raw module but increases both compressed sizes. It remains optional. The local npm archive with that pass contained 13 files and measured 2,423,725 bytes. Its unpacked SDK passed the Node smoke test.
 
-These are first failures in each test function. Later assertions in those functions still need verification.
+The original `reader` script stops at its 2.35 MiB raw limit. Both builds also exceed the 1 MiB Brotli limit. The module retains the synchronous in-memory API, including rendering, text extraction and font resolution, without sidecar downloads.

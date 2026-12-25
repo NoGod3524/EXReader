@@ -351,7 +351,7 @@ pub(super) struct PendingFloat {
     containing_x: f32,
     containing_width: f32,
     remaining: f32,
-    checkpoint: Option<Arc<FlowCheckpoint>>,
+    pub(super) checkpoint: Option<Arc<FlowCheckpoint>>,
     finished: bool,
 }
 

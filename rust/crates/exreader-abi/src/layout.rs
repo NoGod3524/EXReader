@@ -168,6 +168,7 @@ pub(crate) unsafe fn font_arc(font: *mut exr_font) -> Result<Option<Arc<FontSet>
 pub(crate) unsafe fn configuration(
     p: *const exr_layout_config,
 ) -> Result<(LayoutConfig, exr_control)> {
+    use exreader_reflow::layout::resource_image_decoder;
     if p.is_null() {
         return Ok(Default::default());
     }
@@ -185,14 +186,13 @@ pub(crate) unsafe fn configuration(
             .ok_or_else(|| Error::argument("Image release callback is required"))?;
         // The engine invokes this closure on the calling thread, synchronously.
         let context = AtomicPtr::new(c.image_context);
-        Some(Arc::new(move |bytes, media| {
+        Some(resource_image_decoder(move |bytes, entry| {
             let mut arena = Arena::default();
-            let empty = arena.string("");
             let resource = exr_resource {
-                media_type: arena.string(media),
-                id: empty,
-                path: empty,
-                properties: empty,
+                media_type: arena.string(&entry.media_type),
+                id: arena.string(&entry.id),
+                path: arena.string(&entry.path),
+                properties: arena.string(&entry.properties),
             };
             let mut error = exr_error::default();
             let mut b = exr_bitmap::default();

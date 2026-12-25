@@ -10,14 +10,17 @@ use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 use exreader_core::bitmap::Bitmap;
-use exreader_core::document::{Document, NodeKind, local_name, parse_viewport};
+use exreader_core::document::{Document, NodeKind, Resource, local_name, parse_viewport};
 use exreader_core::error::{Control, Error, Result, check_cancelled};
 use exreader_core::text::{Direction, resolve_path};
+mod cjk;
 mod fixed;
 mod floats;
 mod hyphen;
+mod ligatures;
 mod line_shape;
 mod orthogonal;
+mod replay;
 mod ruby;
 mod table;
 mod vertical;
@@ -49,6 +52,54 @@ pub const BOX_DOUBLE: u32 = 16;
 
 /// Custom image decoder callback (`exr_image_decode_fn`).
 pub type ImageDecodeFn = Arc<dyn Fn(&[u8], &str) -> Result<Bitmap> + Send + Sync>;
+
+#[cfg(test)]
+mod image_decoder_tests;
+
+// Preserve ImageDecodeFn's existing byte slice and MIME arguments. Only
+// the synchronous adapter takes these owned fields. No document reference
+// or borrow of thread-local state crosses a host callback.
+thread_local! {
+    static IMAGE_RESOURCE: std::cell::Cell<Option<Resource>> = const { std::cell::Cell::new(None) };
+}
+
+/// Adapt a decoder which needs the manifest entry to the layout callback.
+/// The payload is passed separately in `bytes`. The entry's `data` is empty
+/// even for inline images, so the adapter never duplicates image bytes.
+pub fn resource_image_decoder(
+    decode: impl Fn(&[u8], &Resource) -> Result<Bitmap> + Send + Sync + 'static,
+) -> ImageDecodeFn {
+    Arc::new(move |bytes, _| {
+        let entry = IMAGE_RESOURCE
+            .take()
+            .ok_or_else(|| Error::argument("Image decoder requires a layout resource"))?;
+        decode(bytes, &entry)
+    })
+}
+
+pub(crate) fn decode_resource(
+    bytes: &[u8],
+    entry: &Resource,
+    custom: Option<&ImageDecodeFn>,
+) -> Result<Bitmap> {
+    struct Restore(Option<Resource>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IMAGE_RESOURCE.set(self.0.take());
+        }
+    }
+    let Some(decode) = custom else {
+        return decode_image(bytes);
+    };
+    let _restore = Restore(IMAGE_RESOURCE.replace(Some(Resource {
+        id: entry.id.clone(),
+        path: entry.path.clone(),
+        media_type: entry.media_type.clone(),
+        properties: entry.properties.clone(),
+        data: None,
+    })));
+    decode(bytes, &entry.media_type)
+}
 
 /// Page geometry and default typography (`exr_layout_options`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -756,11 +807,8 @@ impl Layout {
                 let Ok(raw) = d.resource_bytes(b.resource) else {
                     continue;
                 };
-                let bm = if let Some(ref decoder) = config.decode_image {
-                    decoder(&raw, &res.media_type)?
-                } else {
-                    crate::graphics::decode_image(&raw)?
-                };
+                let bm = decode_resource(&raw, res, config.decode_image.as_ref())?;
+                check_cancelled(control)?;
                 decoded_bytes = decoded_bytes.saturating_add(bm.pixels.len());
                 if decoded_bytes > 64 * 1024 * 1024 {
                     return Err(Error::limit("Decoded positioned images exceed 64 MiB"));
@@ -1374,11 +1422,8 @@ pub(crate) fn decode_document_images(
         let Ok(bytes) = doc.resource_bytes(res_idx) else {
             continue;
         };
-        let media_type = &doc.resources()[res_idx].media_type;
-        let decoded = match custom {
-            Some(cb) => cb(&bytes, media_type),
-            None => decode_image(&bytes),
-        };
+        let decoded = decode_resource(&bytes, &doc.resources()[res_idx], custom);
+        check_cancelled(control)?;
         let bm = match decoded {
             Ok(bitmap) => bitmap,
             Err(error) if crate::pager::images::is_fatal(&error) => return Err(error),
@@ -1833,6 +1878,7 @@ impl LineContinuation {
 
 #[derive(Clone)]
 pub(crate) struct FlowCheckpoint {
+    packed: Option<Arc<replay::PackedLine>>,
     page: usize,
     cursor_block: f32,
     floats: Vec<FloatRect>,
@@ -1931,6 +1977,7 @@ impl FlowFrame {
 
 #[derive(Clone)]
 struct PlacedGlyphItem {
+    provider_break: Option<bool>,
     changed_spelling: bool,
     kern: f32,
     glyph: Glyph,
@@ -2387,6 +2434,7 @@ impl<'a> FlowBuilder<'a> {
 
     pub(crate) fn checkpoint(&self) -> FlowCheckpoint {
         FlowCheckpoint {
+            packed: None,
             page: self.page,
             cursor_block: self.cursor_block,
             floats: self.floats.clone(),
@@ -2440,6 +2488,9 @@ impl<'a> FlowBuilder<'a> {
         self.last_offset = cp.last_offset;
         self.streaming = cp.streaming;
         self.resume = cp.resume;
+        if let (Some(line), Some(packed)) = (&mut self.resume, cp.packed) {
+            line.items = Arc::new(packed.decode());
+        }
         self.table_resume = cp.table_resume;
         self.ready_pages = cp.ready_pages;
         self.frames = cp.frames;
@@ -2457,6 +2508,9 @@ impl<'a> FlowBuilder<'a> {
     pub(crate) fn checkpoint_memory(cp: &FlowCheckpoint) -> usize {
         std::mem::size_of::<FlowCheckpoint>()
             + cp.resume.as_ref().map_or(0, LineContinuation::memory_size)
+            + cp.packed
+                .as_deref()
+                .map_or(0, replay::PackedLine::memory_size)
             + cp.table_resume
                 .as_ref()
                 .map_or(0, table::TableContinuation::memory_size)
@@ -2552,6 +2606,25 @@ impl<'a> FlowBuilder<'a> {
             if self.source.kind(node) == NodeKind::Text {
                 let start = self.source.start(node)?;
                 let end = self.source.end(node)?;
+                // A spelling change can alter the base direction and the
+                // break points of earlier words. Keep a dictionary paragraph
+                // together when the trial and final buffers fit the 16 MiB
+                // inline budget, reserving room for expansion and shaping.
+                if self
+                    .config
+                    .hyphenator
+                    .as_ref()
+                    .is_some_and(|h| h.native_patterns())
+                {
+                    let live_cursors = 1 + self.float_depth + self.pending_floats.len();
+                    let projected = end
+                        .saturating_sub(start)
+                        .saturating_mul(2 * (size_of::<PlacedGlyphItem>() + size_of::<Glyph>()))
+                        .saturating_mul(live_cursors);
+                    if projected <= 16 * 1024 * 1024 {
+                        return None;
+                    }
+                }
                 // Each concurrent float owns a line continuation. Avoid
                 // retaining a full paragraph for every live cursor.
                 let threshold = if self.float_depth == 0 && self.pending_floats.is_empty() {
@@ -2592,7 +2665,14 @@ impl<'a> FlowBuilder<'a> {
         let lines = (self.block_capacity() / (style.font_size * style.line_height).max(1.)).ceil();
         let columns = (width / style.font_size.max(1.)).ceil();
         let mut window = if self.float_depth == 0 && self.pending_floats.is_empty() {
-            (((lines + 2.) * columns * 8.) as usize).clamp(384, 2048)
+            // Reserve room for discretionary insertions and their source
+            // maps so adjacent replay points fit the same cache budget.
+            let cap = if self.config.hyphenator.is_some() {
+                1280
+            } else {
+                2048
+            };
+            (((lines + 2.) * columns * 8.) as usize).clamp(384, cap)
         } else {
             (((lines + 2.) * columns * 4.) as usize).clamp(128, 256)
         };
@@ -4075,6 +4155,7 @@ impl<'a> FlowBuilder<'a> {
             match atom {
                 InlineAtom::Break { node, offset } => {
                     items.push(PlacedGlyphItem {
+                        provider_break: None,
                         changed_spelling: false,
                         kern: 0.0,
                         glyph: Glyph {
@@ -4122,6 +4203,7 @@ impl<'a> FlowBuilder<'a> {
                 } => {
                     let s_off = self.source.start(*node).unwrap_or(self.last_offset);
                     items.push(PlacedGlyphItem {
+                        provider_break: None,
                         changed_spelling: false,
                         kern: 0.0,
                         glyph: Glyph {
@@ -4429,6 +4511,7 @@ impl<'a> FlowBuilder<'a> {
 
             let mut end = cursor;
             let mut extent = 0.0f32;
+            let mut punctuation = cjk::Measure::default();
             let mut last_break: Option<usize> = None;
             let mut forced_break = false;
             while end < items.len() {
@@ -4460,14 +4543,18 @@ impl<'a> FlowBuilder<'a> {
                 } else {
                     glyph.advance + items[end].kern
                 };
+                let shrink = punctuation.push(&items[cursor..=end], self.font.as_deref());
                 // Test the complete grapheme before consuming its first
                 // glyph. A later combining mark may have nonzero advance.
                 if end > cursor
                     && hyphen::separate(&items[end - 1], &items[end])
                     && items[end].glyph.boundaries & u32::from(crate::text::BOUNDARY_GLUE) == 0
-                    && extent + hyphen::required_width(&items, end) > max_extent + 0.01
+                    && extent + hyphen::required_width(&items, end) - shrink > max_extent + 0.01
                 {
-                    if items[end].no_start && last_break.is_some_and(|b| b > cursor) {
+                    if items[end].no_start
+                        && let Some(b) = last_break
+                    {
+                        end = b;
                         break;
                     }
                     if let Some(pos) = self.try_hyphenate_break(
@@ -4488,6 +4575,8 @@ impl<'a> FlowBuilder<'a> {
                     && items[end].break_ok
                     && !items[end].no_start
                     && !items[end - 1].no_end
+                    && !(items[end - 1].glyph.codepoint == 0xad
+                        && items[end - 1].style_hyphens == HyphensMode::None)
                 {
                     last_break = Some(end);
                 }
@@ -4590,12 +4679,28 @@ impl<'a> FlowBuilder<'a> {
             // A wrapping space remains part of the source range and line
             // advance, even though it has no ink.
             let has_ruby = ruby.has(&items[cursor..end]);
-            let adjusted = if has_ruby {
+            let mut adjusted = if has_ruby {
                 None
             } else {
                 self.shape_line_edges(&items, cursor, end, control)?
             };
+            if end < items.len()
+                && !forced_break
+                && items[end - 1].glyph.codepoint == 0xad
+                && items[end - 1].style_hyphens != HyphensMode::None
+            {
+                self.show_soft_hyphen(
+                    adjusted.get_or_insert_with(|| items[cursor..end].to_vec()),
+                    control,
+                )?;
+            }
             let visual_slice = adjusted.as_deref().unwrap_or(&items[cursor..end]);
+            let compressed = if has_ruby {
+                None
+            } else {
+                cjk::finish(visual_slice, self.font.as_deref(), max_extent)
+            };
+            let visual_slice = compressed.as_deref().unwrap_or(visual_slice);
             // UAX #9 L1 resets trailing whitespace to the paragraph level.
             let tail_at = visual_slice
                 .iter()
@@ -4641,6 +4746,26 @@ impl<'a> FlowBuilder<'a> {
                 0.0
             };
 
+            let cjk_gap = if !vertical
+                && !is_last_line
+                && !has_ruby
+                && block_kind == BlockKind::Body
+                && matches!(block_st.text_align, TextAlign::Start | TextAlign::Justify)
+                && slack > 0.
+                && !visual_slice.iter().any(|it| it.is_space)
+            {
+                let gaps = visual_slice
+                    .windows(2)
+                    .filter(|w| cjk::gap(&w[0], &w[1]))
+                    .count();
+                if gaps > 0 {
+                    (slack / gaps as f32).min(block_st.font_size * 0.08)
+                } else {
+                    0.
+                }
+            } else {
+                0.
+            };
             let vertical_gap = if vertical
                 && !is_last_line
                 && matches!(block_st.text_align, TextAlign::Start | TextAlign::Justify)
@@ -4668,7 +4793,11 @@ impl<'a> FlowBuilder<'a> {
                     col_x,
                     self.margin + cor_x + indent + align_shift,
                     max_lh,
-                    (cor_w - indent - align_shift).max(0.0),
+                    if is_last_line && !has_ruby {
+                        line_advance.min((cor_w - indent - align_shift).max(0.))
+                    } else {
+                        (cor_w - indent - align_shift).max(0.0)
+                    },
                 )
             } else {
                 (
@@ -4676,6 +4805,13 @@ impl<'a> FlowBuilder<'a> {
                     self.margin + self.cursor_block,
                     if justify_extra > 0.0 {
                         max_extent
+                    } else if cjk_gap > 0. {
+                        line_advance
+                            + cjk_gap
+                                * visual_slice
+                                    .windows(2)
+                                    .filter(|w| cjk::gap(&w[0], &w[1]))
+                                    .count() as f32
                     } else {
                         line_advance
                     },
@@ -4750,6 +4886,12 @@ impl<'a> FlowBuilder<'a> {
                 }
                 let extra = if it.is_space {
                     justify_extra
+                } else if cjk_gap > 0.
+                    && visual_slice
+                        .get(idx + 1)
+                        .is_some_and(|next| cjk::gap(it, next))
+                {
+                    cjk_gap
                 } else if vertical_gap > 0.0
                     && visual_slice
                         .get(idx + 1)
@@ -5029,6 +5171,7 @@ impl<'a> FlowBuilder<'a> {
                         (sg.offset_x, sg.offset_y)
                     };
                     out.push(PlacedGlyphItem {
+                        provider_break: None,
                         changed_spelling: false,
                         kern: kern.get(gi).copied().unwrap_or_default(),
                         glyph: Glyph {
@@ -5077,6 +5220,7 @@ impl<'a> FlowBuilder<'a> {
                     let adv =
                         if ch_here.is_ascii() { em * 0.55 } else { em } + run.style.letter_spacing;
                     out.push(PlacedGlyphItem {
+                        provider_break: None,
                         changed_spelling: false,
                         kern: 0.0,
                         glyph: Glyph {

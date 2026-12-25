@@ -90,8 +90,14 @@ fn is_word(item: &PlacedGlyphItem) -> bool {
     !item.mandatory_break
         && !item.is_space
         && item.image_box.is_none()
-        && char::from_u32(item.glyph.codepoint)
-            .is_some_and(|ch| ch.is_alphabetic() || matches!(ch, '·' | '\u{300}'..='\u{36f}'))
+        && char::from_u32(item.glyph.codepoint).is_some_and(|ch| {
+            ch.is_alphanumeric()
+                || matches!(
+                    ch,
+                    '·' | '-' | '\u{2013}' | '\'' | '\u{2019}' | '\u{200c}' | '\u{200d}' | '\u{300}'
+                        ..='\u{36f}'
+                )
+        })
 }
 
 impl FlowBuilder<'_> {
@@ -110,7 +116,11 @@ impl FlowBuilder<'_> {
         };
         if !self.floats.is_empty()
             || self.writing_mode.is_vertical()
-            || !dict.directional_rewrites(&style.lang)
+            // Even an ASCII spelling change can introduce a neutral or
+            // a digit into a paragraph containing right-to-left text.
+            || (!dict.directional_rewrites(&style.lang)
+                && style.direction != super::Direction::Rtl
+                && !items.iter().any(|it| it.glyph.bidi_level != 0))
         {
             return Ok(None);
         }
@@ -163,7 +173,13 @@ impl FlowBuilder<'_> {
         }
         let display: String = items
             .iter()
-            .map(|it| char::from_u32(it.glyph.codepoint).unwrap_or_default())
+            .map(|it| {
+                if self.source.style(it.glyph.node).ruby_root.is_some() {
+                    '\u{fffc}'
+                } else {
+                    char::from_u32(it.glyph.codepoint).unwrap_or_default()
+                }
+            })
             .collect();
         let resolved = BidiAnalysis::analyze(&display, style.direction)?;
         // X9 controls survive for source mapping, but may not interrupt a
@@ -180,6 +196,45 @@ impl FlowBuilder<'_> {
         } else {
             super::Direction::Ltr
         }))
+    }
+
+    /// A soft hyphen is invisible until its break is selected. Map the
+    /// displayed dash to the original scalar, not an inserted character.
+    pub(super) fn show_soft_hyphen(
+        &self,
+        line: &mut [PlacedGlyphItem],
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        let Some((last, previous)) = line.split_last_mut() else {
+            return Ok(());
+        };
+        let dash = if self
+            .font
+            .as_ref()
+            .is_some_and(|f| f.map_fallback(0x2010).is_some())
+        {
+            "\u{2010}"
+        } else {
+            "-"
+        };
+        let g = last.glyph;
+        if let Some(shown) = self
+            .replacement(last, dash, g.start, g.end, control)?
+            .first()
+        {
+            last.glyph = shown.glyph;
+            last.glyph.flags &= !GLYPH_GENERATED;
+            last.glyph.codepoint = 0xad;
+            last.glyph.boundaries = g.boundaries;
+            if let Some(prior) = previous
+                .iter()
+                .rev()
+                .find(|it| it.glyph.flags & GLYPH_HIDDEN == 0)
+            {
+                last.glyph.bidi_level = prior.glyph.bidi_level;
+            }
+        }
+        Ok(())
     }
 
     fn replacement(
@@ -270,9 +325,7 @@ impl FlowBuilder<'_> {
         if !automatic || !dictionary.supports_language(lang) {
             return Ok(None);
         }
-        let same_word = |it: &PlacedGlyphItem| {
-            is_word(it) && it.style_lang == *lang && it.style_hyphens == at.style_hyphens
-        };
+        let same_word = |it: &PlacedGlyphItem| is_word(it) && it.style_lang == *lang;
         let mut first = overflow;
         while first > cursor && same_word(&items[first - 1]) {
             first -= 1;
@@ -291,15 +344,27 @@ impl FlowBuilder<'_> {
             word.push(char::from_u32(item.glyph.codepoint).expect("checked word character"));
             last += 1;
         }
+        // One glyph may represent several letters. Resolve dictionary
+        // offsets against the source before splicing the shaped buffers.
+        if !self.writing_mode.is_vertical()
+            && items[first..last].iter().any(|it| {
+                let g = it.glyph;
+                g.flags & crate::text::GLYPH_SHAPED != 0
+                    && char::from_u32(g.codepoint)
+                        .is_some_and(|ch| g.end.saturating_sub(g.start) > ch.len_utf8())
+            })
+            && items[first..last]
+                .iter()
+                .all(|it| it.glyph.flags & GLYPH_GENERATED == 0)
+        {
+            let used = items[cursor..first]
+                .iter()
+                .map(|it| it.glyph.advance + it.kern)
+                .sum::<f32>();
+            return self.break_ligatures(items, first..last, max_width - used, control);
+        }
         offsets.push(word.len());
         let index = |byte| offsets.binary_search(&byte).ok().map(|i| i + first);
-        let source = |i: usize| {
-            if i == last {
-                items[i - 1].glyph.cluster_end
-            } else {
-                items[i].glyph.cluster_start
-            }
-        };
         // An emergency wrap or a hyphen without a spelling change does not
         // start a new dictionary word. Preserve conditional stem breaks
         // across earlier lines, but re-query the new spelling after edits.
@@ -324,7 +389,46 @@ impl FlowBuilder<'_> {
         let mut full: String = prefix.into_iter().rev().collect();
         let skipped = full.len();
         full.push_str(&word);
-        let mut opportunities = dictionary.query(lang, &full, control)?;
+        if full.chars().any(char::is_numeric) || !full.starts_with(char::is_alphabetic) {
+            return Ok(None);
+        }
+        // A provider bitmap describes the complete word. Cache mapped
+        // points on the logical items, including negative answers, so a
+        // continuation line never asks the host about the same word twice.
+        let mut opportunities = if dictionary.bitmap_provider() {
+            if items[first].provider_break.is_none() {
+                let queried = dictionary.layout_breaks(lang, &full, control)?;
+                let dst = &mut Arc::make_mut(items)[first..last];
+                for (it, &offset) in dst.iter_mut().zip(&offsets) {
+                    it.provider_break = Some(queried.iter().any(|op| op.point == offset + skipped));
+                }
+            }
+            items[first..last]
+                .iter()
+                .zip(&offsets)
+                .filter(|(it, _)| it.provider_break == Some(true))
+                .map(|(_, &offset)| {
+                    let point = offset + skipped;
+                    crate::text::HyphenBreak {
+                        start: point,
+                        point,
+                        end: point,
+                        before: String::new(),
+                        after: String::new(),
+                    }
+                })
+                .collect()
+        } else {
+            dictionary.layout_breaks(lang, &full, control)?
+        };
+        let source = |i: usize| {
+            if i == last {
+                items[i - 1].glyph.cluster_end
+            } else {
+                items[i].glyph.cluster_start
+            }
+        };
+
         opportunities.retain_mut(|op| {
             if op.start < skipped || op.point <= skipped || op.end < skipped {
                 return false;
@@ -342,6 +446,15 @@ impl FlowBuilder<'_> {
                 continue;
             };
             if mid <= first || mid >= last || left > mid || right < mid || left > overflow {
+                continue;
+            }
+            let joiner = |cp| matches!(cp, 0x27 | 0x2019 | 0x2d | 0x2013);
+            if joiner(items[mid - 1].glyph.codepoint)
+                || joiner(items[mid].glyph.codepoint)
+                || items[mid].style_hyphens == HyphensMode::None
+                || (items[mid].style_hyphens == HyphensMode::Manual
+                    && self.source.style(items[mid].glyph.node).hyphens_specified)
+            {
                 continue;
             }
             let (start, point, end) = (source(left), source(mid), source(right));

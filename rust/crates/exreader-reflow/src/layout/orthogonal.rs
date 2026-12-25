@@ -10,7 +10,7 @@ pub(super) struct Local {
     node: usize,
     width: f32,
     height: f32,
-    checkpoint: Arc<FlowCheckpoint>,
+    pub(super) checkpoint: Arc<FlowCheckpoint>,
 }
 
 impl Local {

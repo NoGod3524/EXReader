@@ -240,6 +240,7 @@ pub(in crate::layout) fn measure_inline_atoms_intrinsic(
         match atom {
             InlineAtom::Break { node, offset } => {
                 items.push(crate::layout::PlacedGlyphItem {
+                    provider_break: None,
                     changed_spelling: false,
                     kern: 0.0,
                     glyph: crate::text::Glyph {
@@ -280,6 +281,7 @@ pub(in crate::layout) fn measure_inline_atoms_intrinsic(
             InlineAtom::Image { node, style, .. } => {
                 let adv = measure_image_intrinsic(builder, *node, style, vertical);
                 items.push(crate::layout::PlacedGlyphItem {
+                    provider_break: None,
                     changed_spelling: false,
                     kern: 0.0,
                     glyph: crate::text::Glyph {
@@ -320,6 +322,7 @@ pub(in crate::layout) fn measure_inline_atoms_intrinsic(
             InlineAtom::Combined { text, style, .. } => {
                 let em = style.font_size;
                 items.push(crate::layout::PlacedGlyphItem {
+                    provider_break: None,
                     changed_spelling: false,
                     kern: 0.0,
                     glyph: crate::text::Glyph {

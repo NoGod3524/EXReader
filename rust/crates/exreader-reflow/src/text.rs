@@ -1299,6 +1299,18 @@ impl FontSet {
         !self.embedded_styles.is_empty()
     }
 
+    /// Ink extent along a vertical column, relative to the glyph's pen.
+    pub(crate) fn vertical_ink(&self, g: &Glyph) -> Option<(f32, f32)> {
+        let face = self.faces.get(g.font_index)?;
+        let font =
+            SkrifaFontRef::from_index(&face.input.data, face.input.collection_index()).ok()?;
+        let loc = font.axes().location(face.var_settings.iter().copied());
+        let bounds = font
+            .glyph_metrics(Size::new(g.size), LocationRef::new(loc.coords()))
+            .bounds(GlyphId::new(g.glyph))?;
+        Some((-g.offset_y - bounds.y_max, -g.offset_y - bounds.y_min))
+    }
+
     pub(crate) fn uses_layout_tables(&self, index: usize) -> bool {
         self.faces
             .get(index)
@@ -1828,7 +1840,32 @@ impl FontSet {
         if !(4.0..=256.0).contains(&options.font_size) {
             return Err(Error::argument("Invalid shaping font size"));
         }
-        self.shape_for_layout(index, utf8, options, false)
+        let mut glyphs = self.shape_for_layout(index, utf8, options, false)?;
+        // Match grid-fitted outline advances while retaining fractional
+        // positioning deltas. Bitmap strikes and variable metrics are
+        // supplied by their own scalers.
+        let face = &self.faces[index];
+        if !self.is_color_face(index)
+            && face.norm_coords.is_empty()
+            && let Ok(font) =
+                SkrifaFontRef::from_index(&face.input.data, face.input.collection_index())
+            && let Some(hhea) = font.table_data(Tag::new(b"hhea"))
+            && let Some(hmtx) = font.table_data(Tag::new(b"hmtx"))
+            && let Some(last) = read_be_u16(hhea.as_bytes(), 34).and_then(|n| n.checked_sub(1))
+        {
+            let scale = options.font_size / face.metrics.units_per_em.max(1.);
+            for g in &mut glyphs {
+                if g.advance_x <= 0. || g.flags & GLYPH_HIDDEN != 0 {
+                    continue;
+                }
+                let record = g.glyph.min(u32::from(last)) as usize;
+                if let Some(units) = read_be_u16(hmtx.as_bytes(), record * 4) {
+                    let nominal = f32::from(units) * scale;
+                    g.advance_x = nominal.round() + (g.advance_x - nominal);
+                }
+            }
+        }
+        Ok(glyphs)
     }
 
     /// Shape a vertical UTF-8 run using `vert`/`vrt2` and vertical metrics (`exr_shape_vertical`).
@@ -2706,8 +2743,46 @@ impl Hyphenator {
         self.auto_default
     }
 
+    pub(crate) fn native_patterns(&self) -> bool {
+        matches!(&self.backend, HyphenBackend::Patterns { .. })
+    }
+
+    pub(crate) fn bitmap_provider(&self) -> bool {
+        matches!(&self.backend, HyphenBackend::Callback(_))
+    }
+
     pub(crate) fn directional_rewrites(&self, lang: &str) -> bool {
         matches!(&self.backend, HyphenBackend::Patterns{dicts,..} if find_pattern_dict(dicts,lang).is_some_and(|d|d.directional_rewrite))
+    }
+
+    /// A host may change its discretionary choices between a bidi trial and
+    /// actual layout. Require a stable spelling before committing a break
+    /// that could change directional resolution, then validate its replay.
+    pub(crate) fn layout_breaks(
+        &self,
+        language: &str,
+        word: &str,
+        control: Option<&Control<'_>>,
+    ) -> Result<Vec<HyphenBreak>> {
+        let mut prior = self.query(language, word, control)?;
+        if !matches!(&self.backend,HyphenBackend::Discretionary(_)) ||
+            !prior.iter().any(|b| b.before.chars().chain(b.after.chars()).any(|ch|matches!(ch as u32,0x590..=0x8ff|0x202a..=0x202e|0x2066..=0x2069|0xfb1d..=0xfdff|0xfe70..=0xfefc))){
+            return Ok(prior);
+        }
+        for _ in 1..8 {
+            let next = self.query(language, word, control)?;
+            if next == prior {
+                let replay = self.query(language, word, control)?;
+                if replay != next {
+                    return Err(Error::format(
+                        "Discretionary spelling changed during layout",
+                    ));
+                }
+                return Ok(replay);
+            }
+            prior = next;
+        }
+        Err(Error::limit("Discretionary spelling did not converge"))
     }
 
     /// Check whether a language or one of its parents has rules.

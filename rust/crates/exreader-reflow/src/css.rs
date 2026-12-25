@@ -677,7 +677,6 @@ impl StyleSheet {
             if let Some(lang_attr) = doc.nodes()[i]
                 .attribute("http://www.w3.org/XML/1998/namespace|lang")
                 .or_else(|| doc.nodes()[i].attribute("lang"))
-                && !lang_attr.trim().is_empty()
             {
                 lang_attr.trim().clone_into(&mut st.lang);
             }
@@ -922,11 +921,21 @@ fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mu
         NodeKind::Row => st.display = CssDisplay::TableRow,
         NodeKind::Cell => {
             st.display = CssDisplay::TableCell;
+            // The standalone HTML reader preserves table structure and
+            // its browser-like cell insets. Constructed and publication
+            // tables take their insets exclusively from the cascade.
+            if doc.format() == exreader_core::error::Format::Html
+                && node
+                    .chapter
+                    .and_then(|i| doc.chapters().get(i))
+                    .is_some_and(|ch| ch.resource.is_none())
+            {
+                st.padding = [3., 4., 3., 4.];
+            }
             if tag == "th" {
                 st.bold = true;
                 st.text_align = TextAlign::Center;
             }
-            st.padding = [3.0, 4.0, 3.0, 4.0];
             if let Some(va) = st.valign_inherited {
                 st.vertical_align = va;
             }

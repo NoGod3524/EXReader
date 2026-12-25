@@ -4,14 +4,14 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
-import { mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const target = join(root, "target");
 const sdk = join(root, "wasm", "pkg");
 const bindgen = process.env.WASM_BINDGEN || "wasm-bindgen";
 const profile = process.argv.includes("--debug") ? "dev" : "wasm";
-const env = { ...process.env, CARGO_TARGET_DIR: target, CARGO_INCREMENTAL: "0", CARGO_BUILD_JOBS: "3" };
+const env = { ...process.env, CARGO_TARGET_DIR: target, CARGO_INCREMENTAL: "0", CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || "3" };
 
 if (profile === "wasm") {
   // Cargo separates encoded arguments by ASCII US, so a directory containing
@@ -53,4 +53,20 @@ run("cargo", ["rustc", "--locked", "--profile", profile, "--target", "wasm32-unk
   "-p", "exreader-wasm", "--lib", "--", "-C", "link-arg=-zstack-size=8388608"]);
 mkdirSync(sdk, { recursive: true });
 const wasm = join(target, "wasm32-unknown-unknown", profile === "dev" ? "debug" : profile, "exreader_wasm.wasm");
-run(bindgen, [wasm, "--target", "web", "--out-dir", sdk, "--out-name", "exreader", "--no-typescript"]);
+run(bindgen, [wasm, "--target", "web", "--out-dir", sdk, "--out-name", "exreader", "--no-typescript",
+  ...(profile === "wasm" ? ["--remove-name-section", "--remove-producers-section"] : [])]);
+
+if (profile === "wasm" && (env.WASM_OPT || env.WASM_OPT_JS)) {
+  if (env.WASM_OPT && env.WASM_OPT_JS) throw new Error("Choose a single wasm-opt executable");
+  // Keep the bindgen output intact until Binaryen produces a valid replacement.
+  const input = join(sdk, "exreader_bg.wasm");
+  const output = join(target, "wasm32-unknown-unknown", profile, "exreader_optimized.wasm");
+  const flags = [input, "-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int",
+    "--enable-sign-ext", "--enable-reference-types", "--enable-multivalue",
+    "--strip-debug", "--strip-producers", "-o", output];
+  if (env.WASM_OPT_JS) run(process.execPath, [env.WASM_OPT_JS, ...flags]);
+  else run(env.WASM_OPT, flags);
+  const optimized = readFileSync(output);
+  if (!WebAssembly.validate(optimized)) throw new Error("Invalid wasm-opt output");
+  copyFileSync(output, input);
+}
