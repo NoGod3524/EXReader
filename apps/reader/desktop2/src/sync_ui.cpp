@@ -524,6 +524,18 @@ void App::startSyncAction(bool isTest) {
     if (!syncWorker || syncWorker->isBusy()) return;
     sync.ensureIdentity();
 
+    // Notes missing from the draft are uploaded as deletions, so never sync a blocked store.
+    if (!isTest && notes.loadBlocked()) {
+        noteSavePending = true;
+        saveNotes();
+        if (notes.loadBlocked()) {
+            sync.lastError = L"已暂停同步：" + notes.blockedMessage();
+            syncStatusText = sync.lastError;
+            redraw();
+            return;
+        }
+    }
+
     // Build a candidate config WITHOUT mutating persisted sync.config during a test.
     SyncConfig cfg = sync.config;
     cfg.backend = syncDraftBackend;

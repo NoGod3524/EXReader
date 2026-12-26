@@ -287,6 +287,100 @@ void App::checkNotes(const fs::path &out, const fs::path &fixtures, std::ostream
               "export refuses to overwrite original document");
     }
 
+    // 1b. A locked or corrupt annotations.json must survive edits made while it cannot be read.
+    {
+        auto guardDir = workDir / L"guard";
+        fs::create_directories(guardDir);
+        const auto file = guardDir / L"annotations.json";
+        const auto pending = guardDir / L"annotations-pending.json";
+        auto pageNote = [&](const wchar_t *id, const wchar_t *text) {
+            Annotation n;
+            n.id = id;
+            n.kind = NoteKind::PageNote;
+            n.bookKey = AnnotationStore::bookKeyFor(guardDir / L"demo.pdf");
+            n.note = text;
+            return n;
+        };
+        auto writeBytes = [](const fs::path &p, const string &bytes) {
+            std::ofstream f(p, std::ios::binary | std::ios::trunc);
+            f << bytes;
+        };
+
+        {
+            AnnotationStore fresh(guardDir);
+            fresh.load();
+            check(!fresh.loadBlocked() && fresh.loadStatus() == NotesLoad::Missing &&
+                  fresh.blockedMessage().empty(), "missing annotations.json is a plain new store");
+            check(fresh.add(pageNote(L"old-1", L"原有批注")) && fresh.save() && fs::exists(file),
+                  "new annotation store saves normally");
+        }
+
+        // Locked during load, edited, restarted while still locked, then released.
+        const string original = readAllBytes(file);
+        HANDLE lock = CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (check(lock != INVALID_HANDLE_VALUE, "hold exclusive lock on annotations.json")) {
+            AnnotationStore s(guardDir);
+            s.load();
+            check(s.loadStatus() == NotesLoad::Unreadable && !s.wasCorruptOnLoad() && s.all().empty(),
+                  "locked annotations.json reported unreadable, not new or corrupt");
+            check(!s.save() && !s.isDirty() && !fs::exists(pending), "locked store without edits writes nothing");
+            s.add(pageNote(L"new-1", L"锁定期间新增"));
+            check(!s.save() && s.isDirty() && s.find(L"new-1") && fs::exists(pending) &&
+                  s.blockedMessage().find(L"已暂存") != wstring::npos,
+                  "locked store refuses save, keeps edits dirty and parks them");
+            AnnotationStore restarted(guardDir);
+            restarted.load();
+            check(restarted.loadBlocked() && restarted.isDirty() && restarted.find(L"new-1"),
+                  "parked edits survive a restart while still locked");
+            CloseHandle(lock);
+            check(readAllBytes(file) == original, "locked annotations.json bytes unchanged after edits");
+            check(s.save() && !s.loadBlocked() && !s.isDirty() && s.all().size() == 2 &&
+                  s.find(L"old-1") && s.find(L"new-1") && !fs::exists(pending),
+                  "released store merges original annotations with edits");
+            AnnotationStore merged(guardDir);
+            merged.load();
+            check(merged.loadStatus() == NotesLoad::Ready && merged.all().size() == 2 &&
+                  merged.find(L"old-1") && merged.find(L"old-1")->note == L"原有批注",
+                  "merged annotations reload from disk");
+        }
+
+        // Corrupt during load, edited, then the user restores a backup and restarts.
+        const string backup = readAllBytes(file);
+        const string bad = "{\"annotations\": [1,2,";
+        writeBytes(file, bad);
+        {
+            AnnotationStore s(guardDir);
+            s.load();
+            s.add(pageNote(L"new-2", L"损坏期间新增"));
+            check(!s.save() && !s.save() && s.wasCorruptOnLoad() && s.isDirty() && readAllBytes(file) == bad,
+                  "corrupt annotations.json is never replaced even after edits");
+            check(s.blockedMessage().find(L"annotations.json") != wstring::npos,
+                  "corrupt store explains how to recover");
+        }
+        writeBytes(file, backup);
+        {
+            AnnotationStore s(guardDir);
+            s.load();
+            check(!s.loadBlocked() && s.isDirty() && s.find(L"old-1") && s.find(L"new-2") && s.save() &&
+                  !fs::exists(pending), "restored backup merges edits parked while corrupt");
+        }
+
+        // The app reports the failure and refuses to sync unread notes as deletions.
+        writeBytes(file, bad);
+        {
+            App ui(guardDir, true);
+            ui.init(nullptr);
+            ui.saveNotes();
+            check(ui.infoTip == ui.notes.blockedMessage() && !ui.infoTip.empty(),
+                  "blocked annotation file surfaces a localized notice");
+            ui.startSyncAction(false);
+            check(ui.sync.lastError.find(L"已暂停同步") != wstring::npos && !ui.syncWorker->isBusy() &&
+                  !ui.sync.config.enabled && readAllBytes(file) == bad,
+                  "sync refuses to run while annotations are not loaded");
+        }
+    }
+
     // 2. Integrated PDF tests: highlight, multiline note, page note, zoom, rotation, dark, narrow, export, reopen, history opt-out.
     bool prevDark = settings.dark;
     bool prevRemember = settings.remember;

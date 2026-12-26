@@ -119,24 +119,40 @@ struct JsonVal {
 
 bool parseJson(const string &input, JsonVal &out, string *error = nullptr);
 
+// Missing is an ordinary new store. Unreadable and Corrupt mean a file exists whose
+// annotations are not in memory, so it must not be replaced.
+enum class NotesLoad : int { Ready = 0, Missing = 1, Unreadable = 2, Corrupt = 3 };
+constexpr bool notesLoadBlocked(NotesLoad s) { return s == NotesLoad::Unreadable || s == NotesLoad::Corrupt; }
+
 // Persists explicit user annotations in base/annotations.json independently of
 // reading history (settings.remember). Writes atomically; never modifies originals.
+// While that file is blocked, edits are parked in annotations-pending.json and merged
+// back by the first load() or save() that can read the original again.
 class AnnotationStore {
     fs::path base;
     vector<Annotation> items;
     vector<Annotation> undoStack;
-    bool corruptOnLoad = false;
+    NotesLoad loadState = NotesLoad::Missing;
+    NotesLoad parkedState = NotesLoad::Missing;
+    bool parked = false;
     bool dirty = false;
     static std::atomic<u64> tempSeq;
 
     fs::path storePath() const { return base / L"annotations.json"; }
+    fs::path parkedPath() const { return base / L"annotations-pending.json"; }
+    static NotesLoad readStore(const fs::path &p, vector<Annotation> &out);
+    bool parkEdits();
 public:
     explicit AnnotationStore(fs::path folder) : base(std::move(folder)) {}
     const fs::path &directory() const { return base; }
-    bool wasCorruptOnLoad() const { return corruptOnLoad; }
+    NotesLoad loadStatus() const { return loadState; }
+    bool loadBlocked() const { return notesLoadBlocked(loadState); }
+    bool wasCorruptOnLoad() const { return loadState == NotesLoad::Corrupt; }
     bool isDirty() const { return dirty; }
+    wstring blockedMessage() const;
 
     void load();
+    // False leaves annotations.json untouched and keeps edits dirty for a later retry.
     bool save();
     bool saveAsCopy(const fs::path &dest) const;
 

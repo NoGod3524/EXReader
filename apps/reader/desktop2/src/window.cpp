@@ -93,6 +93,8 @@ void App::init(HWND w){
     ready=true;
     W=wpx/dpi;H=hpx/dpi;
     recompute();
+    // Retry a blocked annotation file, or merge edits parked by an earlier session.
+    if(notes.loadBlocked() || notes.isDirty())queueNotesSave();
 }
 void App::resize(int width,int height,float scale){
     if(!ready || width<=0 || height<=0)return;

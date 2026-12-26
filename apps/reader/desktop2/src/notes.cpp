@@ -364,6 +364,17 @@ string serializeAnnotation(const Annotation &a, bool redactQuote, bool includeBo
     return os.str();
 }
 
+// Keeps existing indices in `into` stable; the higher revision wins for a shared ID.
+void mergeNotes(vector<Annotation> &into, vector<Annotation> extra) {
+    std::map<wstring, size_t> byId;
+    for (size_t i = 0; i < into.size(); ++i) byId.emplace(into[i].id, i);
+    for (auto &a : extra) {
+        auto [it, fresh] = byId.try_emplace(a.id, into.size());
+        if (fresh) into.push_back(std::move(a));
+        else if (a.revision > into[it->second].revision) into[it->second] = std::move(a);
+    }
+}
+
 } // namespace
 
 const NotePaletteEntry &noteColorInfo(NoteColor c) {
@@ -534,40 +545,45 @@ wstring AnnotationStore::bookKeyFor(const fs::path &path) {
 void AnnotationStore::load() {
     items.clear();
     undoStack.clear();
-    corruptOnLoad = false;
     dirty = false;
-    auto p = storePath();
-    std::error_code ec;
-    if (!fs::exists(p, ec) || ec) return;
-    auto sz = fs::file_size(p, ec);
-    if (ec || sz == 0) {
-        corruptOnLoad = !ec && sz == 0;
-        return;
+    loadState = readStore(storePath(), items);
+    vector<Annotation> pending;
+    parkedState = readStore(parkedPath(), pending);
+    parked = !pending.empty();
+    if (parked) {
+        mergeNotes(items, std::move(pending));
+        dirty = true;
     }
-    if (sz > maxAnnotationFileBytes) {
-        corruptOnLoad = true;
-        return;
-    }
+}
+
+NotesLoad AnnotationStore::readStore(const fs::path &p, vector<Annotation> &out) {
     string content;
     {
-        std::ifstream in(p, std::ios::binary);
-        if (!in) return;
-        content.resize(size_t(sz));
-        if (!in.read(content.data(), std::streamsize(sz))) {
-            corruptOnLoad = true;
-            return;
+        // Win32 error codes separate "no file yet" from "a file we may not read right now".
+        HANDLE raw = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (raw == INVALID_HANDLE_VALUE) {
+            DWORD code = GetLastError();
+            return code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND
+                ? NotesLoad::Missing : NotesLoad::Unreadable;
+        }
+        auto close = [](HANDLE h) { CloseHandle(h); };
+        std::unique_ptr<void, decltype(close)> file(raw, close);
+        LARGE_INTEGER sz{};
+        if (!GetFileSizeEx(raw, &sz)) return NotesLoad::Unreadable;
+        if (sz.QuadPart <= 0 || u64(sz.QuadPart) > maxAnnotationFileBytes) return NotesLoad::Corrupt;
+        content.resize(size_t(sz.QuadPart));
+        for (size_t done = 0; done < content.size();) {
+            DWORD got = 0;
+            if (!ReadFile(raw, content.data() + done, DWORD(content.size() - done), &got, nullptr) || !got)
+                return NotesLoad::Unreadable;
+            done += got;
         }
     }
     JsonVal root;
-    if (!parseJson(content, root) || root.type != JsonVal::Type::Object) {
-        corruptOnLoad = true;
-        return;
-    }
+    if (!parseJson(content, root) || root.type != JsonVal::Type::Object) return NotesLoad::Corrupt;
     const auto *arr = root.get("annotations");
-    if (!arr || arr->type != JsonVal::Type::Array) {
-        corruptOnLoad = true;
-        return;
-    }
+    if (!arr || arr->type != JsonVal::Type::Array) return NotesLoad::Corrupt;
     std::set<wstring> seenIds;
     for (const auto &elem : arr->arr) {
         if (elem.type != JsonVal::Type::Object) continue;
@@ -629,8 +645,9 @@ void AnnotationStore::load() {
                 if (a.spans.size() >= 256) break;
             }
         }
-        items.push_back(std::move(a));
+        out.push_back(std::move(a));
     }
+    return NotesLoad::Ready;
 }
 
 bool AnnotationStore::saveAsCopy(const fs::path &dest) const {
@@ -651,13 +668,47 @@ bool AnnotationStore::saveAsCopy(const fs::path &dest) const {
 }
 
 bool AnnotationStore::save() {
-    if (corruptOnLoad && !dirty && items.empty()) return true;
-    bool ok = saveAsCopy(storePath());
-    if (ok) {
-        dirty = false;
-        corruptOnLoad = false;
+    if (loadBlocked()) {
+        vector<Annotation> stored;
+        loadState = readStore(storePath(), stored);
+        if (loadBlocked()) {
+            if (dirty) parked = parkEdits();
+            return false;
+        }
+        mergeNotes(items, std::move(stored));
+        if (!dirty) return true;
     }
-    return ok;
+    if (!saveAsCopy(storePath())) return false;
+    dirty = false;
+    loadState = NotesLoad::Ready;
+    // The parked edits are now in the main file. A failed delete is retried on the next save.
+    if (parkedState == NotesLoad::Ready &&
+        (DeleteFileW(parkedPath().c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND)) {
+        parkedState = NotesLoad::Missing;
+        parked = false;
+    }
+    return true;
+}
+
+bool AnnotationStore::parkEdits() {
+    if (notesLoadBlocked(parkedState)) {
+        vector<Annotation> earlier;
+        parkedState = readStore(parkedPath(), earlier);
+        if (notesLoadBlocked(parkedState)) return false;
+        mergeNotes(items, std::move(earlier));
+    }
+    if (!saveAsCopy(parkedPath())) return false;
+    parkedState = NotesLoad::Ready;
+    return true;
+}
+
+wstring AnnotationStore::blockedMessage() const {
+    if (!loadBlocked()) return {};
+    wstring s = loadState == NotesLoad::Unreadable
+        ? L"批注文件被占用或无法读取，原文件未改动；解除占用后会自动恢复。"
+        : L"批注文件已损坏，原文件未改动；请用备份恢复 annotations.json 后重启。";
+    if (dirty) s += parked ? L"新批注已暂存。" : L"新批注未能暂存，请先导出。";
+    return s;
 }
 
 vector<size_t> AnnotationStore::indicesForBook(const wstring &bookKey) const {
