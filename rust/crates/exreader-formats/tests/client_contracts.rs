@@ -9,12 +9,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use exreader_core::document::{Document, LinkState, NodeKind, TocEntry, TocSource};
+use exreader_core::document::{
+    Document, LinkState, MAX_RESOURCE_BYTES, NodeKind, TocEntry, TocSource,
+};
 use exreader_core::error::{Control, Error, Format, Result, Stage, Status};
-use exreader_core::source::ByteSource;
+use exreader_core::source::{ByteSource, MemorySource};
 use exreader_formats::{
-    EpubIndex, document_navigation, export_epub, open, open_memory, parse_epub, parse_mobi,
-    read_xmp, validate_epub_memory,
+    EpubIndex, document_navigation, export_epub, export_html_bundle, open, open_memory, parse_epub,
+    parse_mobi, read_xmp, validate_epub_memory,
 };
 
 const CONTAINER: &str =
@@ -196,6 +198,272 @@ fn strict_epub_diagnostics_name_member_expectation_and_finding() {
     assert_eq!(
         validate_epub_memory(b"").unwrap_err().status,
         Status::Argument
+    );
+}
+
+fn manifest_alias_book(items: &str) -> Vec<u8> {
+    let package = PACKAGE.replace("</manifest>", &format!("{items}</manifest>"));
+    stored_zip(
+        &[
+            ("mimetype", MIMETYPE.as_bytes()),
+            ("META-INF/container.xml", CONTAINER.as_bytes()),
+            ("OPS/book.opf", package.as_bytes()),
+            ("OPS/main.xhtml", CHAPTER.as_bytes()),
+            ("OPS/extra.xhtml", CHAPTER.as_bytes()),
+            ("OPS/css/main.css", b"p{color:red}"),
+            ("OPS/image.png", b"synthetic image bytes"),
+        ],
+        &[],
+    )
+}
+
+#[test]
+fn epub_manifest_aliases_preserve_ids_and_export_each_member_once() {
+    let data = manifest_alias_book(
+        r#"
+        <item id="main-css" href="css/main.css" media-type="text/css"/>
+        <item id="css" href="css/main.css" media-type="text/css"/>
+        <item id="image-a" href="./image.png" media-type="image/png" properties="svg"/>
+        <item id="image-b" href="%69mage.png" media-type="image/png" properties="cover-image"/>
+    "#,
+    );
+    let err = validate_epub_memory(&data).unwrap_err();
+    assert_eq!(err.status, Status::Format);
+    assert_eq!(err.message, "Duplicate EPUB manifest resource");
+    let source = Arc::new(MemorySource::copy_from_slice(&data));
+    let index = EpubIndex::open_source(source, None).unwrap();
+    assert_eq!(index.part_count(), 1);
+    let part = index.load_part(0, None).unwrap();
+    let mut book = parse_epub(&data).unwrap();
+    assert_eq!(part.resources(), book.resources());
+    assert_eq!(part.text(), "Readable text");
+    let resources: Vec<_> = part
+        .resources()
+        .iter()
+        .map(|r| (r.id.as_str(), r.path.as_str()))
+        .collect();
+    assert_eq!(
+        resources,
+        [
+            ("main", "OPS/main.xhtml"),
+            ("main-css", "OPS/css/main.css"),
+            ("css", "OPS/css/main.css"),
+            ("image-a", "OPS/image.png"),
+            ("image-b", "OPS/image.png"),
+        ]
+    );
+    assert_eq!(part.resolve(0, "css/main.css").unwrap(), (Some(1), None));
+    for i in [1, 2] {
+        assert_eq!(part.resource_bytes(i).unwrap(), b"p{color:red}".as_slice());
+    }
+    for i in [3, 4] {
+        assert_eq!(
+            part.resource_bytes(i).unwrap(),
+            b"synthetic image bytes".as_slice()
+        );
+    }
+    for doc in [&part, &book] {
+        let exported = export_epub(doc, None).unwrap();
+        validate_epub_memory(&exported).unwrap();
+        let copy = parse_epub(&exported).unwrap();
+        let (bundle, _) = export_html_bundle(doc, None).unwrap();
+        let zip = zip::ZipArchive::new(std::io::Cursor::new(bundle)).unwrap();
+        for path in ["OPS/css/main.css", "OPS/image.png"] {
+            assert_eq!(
+                copy.resources().iter().filter(|r| r.path == path).count(),
+                1
+            );
+            assert_eq!(
+                (0..zip.len())
+                    .filter(|&i| zip.name_for_index(i) == Some(path))
+                    .count(),
+                1
+            );
+        }
+        let cover = copy.resolve(0, "image.png").unwrap().0.unwrap();
+        assert_eq!(copy.resources()[cover].properties, "cover-image");
+    }
+
+    book.resources[4].media_type = "image/jpeg".to_owned();
+    assert_eq!(export_epub(&book, None).unwrap_err().status, Status::Format);
+    book.resources[4].media_type = "image/png".to_owned();
+    book.resources[4].data = Some(b"conflicting inline bytes".to_vec());
+    assert_eq!(export_epub(&book, None).unwrap_err().status, Status::Format);
+}
+
+#[test]
+fn epub_manifest_aliases_reject_duplicate_ids_and_conflicting_paths() {
+    let css = "<item id='a' href='css/main.css' media-type='text/css'/>";
+    let alias = "<item id='b' href='css/main.css' media-type='text/css'/>";
+    let image = "<item id='a' href='image.png' media-type='image/png'/>";
+    let extra = "<item id='a' href='extra.xhtml' media-type='application/xhtml+xml'/>";
+    for (first, second) in [
+        (css, image),
+        (css, css),
+        (
+            alias,
+            "<item id='b' href='image.png' media-type='image/png'/>",
+        ),
+        (
+            css,
+            "<item id='b' href='css/main.css' media-type='text/plain'/>",
+        ),
+        (css, "<item id='b' href='css/main.css'/>"),
+        (
+            image,
+            "<item id='b' href='image.png' media-type='image/jpeg'/>",
+        ),
+        (
+            extra,
+            "<item id='b' href='extra.xhtml' media-type='application/xhtml+xml'/>",
+        ),
+        (
+            "",
+            "<item id='a' href='main.xhtml' media-type='application/xhtml+xml'/>",
+        ),
+        (
+            "",
+            "<item id='a' href='main.xhtml' media-type='image/png'/>",
+        ),
+    ] {
+        let data = manifest_alias_book(&format!("{first}{second}"));
+        for err in [
+            parse_epub(&data).unwrap_err(),
+            EpubIndex::open_memory(&data, None).unwrap_err(),
+        ] {
+            assert_eq!(err.status, Status::Format);
+            assert_eq!(err.message, "Duplicate EPUB manifest resource");
+        }
+    }
+    let data = manifest_alias_book(&format!(
+        "{css}{alias}<item id='b' href='image.png' media-type='image/png'/>"
+    ));
+    assert_eq!(
+        parse_epub(&data).unwrap_err().message,
+        "Duplicate EPUB manifest resource"
+    );
+    let unsafe_path = manifest_alias_book(&format!(
+        "{css}<item id='b' href='../../main.css' media-type='text/css'/>"
+    ));
+    assert_eq!(
+        parse_epub(&unsafe_path).unwrap_err().message,
+        "Invalid EPUB manifest resource"
+    );
+}
+
+#[test]
+fn epub_recovers_local_images_in_first_use_order_per_snapshot() {
+    let package = br#"<package version="2.0"><manifest>
+        <item id="first" href="text/first.xhtml" media-type="application/xhtml+xml"/>
+        <item id="second" href="second.xhtml" media-type="application/xhtml+xml"/>
+        <item id="cover" href="img/cover.png" media-type="image/png" properties="cover-image"/>
+        </manifest><spine><itemref idref="first"/><itemref idref="second"/></spine></package>"#;
+    let first = br#"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <div style="text-align:center"><img src="../img/plate%201.JPG"/></div>
+        <div style="text-align:center"><img src="../img/plate2.png"/></div>
+        <img src="../img/./plate%201.JPG#again"/><img src="../img/cover.png"/>
+        </body></html>"#;
+    let second = br#"<html><body><svg xmlns="http://www.w3.org/2000/svg"
+        xmlns:xlink="http://www.w3.org/1999/xlink">
+        <image xlink:href="img/plate2.png"/><image href="img/plate3.png"/>
+        </svg></body></html>"#;
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 1)
+        .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+        .unwrap();
+    image::DynamicImage::new_rgb8(1, 2)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let data = stored_zip(
+        &[
+            ("mimetype", MIMETYPE.as_bytes()),
+            ("META-INF/container.xml", CONTAINER.as_bytes()),
+            ("OPS/book.opf", package),
+            ("OPS/text/first.xhtml", first),
+            ("OPS/second.xhtml", second),
+            ("OPS/img/cover.png", png.get_ref()),
+            ("OPS/img/unused.png", png.get_ref()),
+            ("OPS/img/plate3.png", png.get_ref()),
+            ("OPS/img/plate2.png", png.get_ref()),
+            ("OPS/img/plate 1.JPG", jpeg.get_ref()),
+        ],
+        &[],
+    );
+    validate_epub_memory(&data).unwrap();
+    let source = Arc::new(MemorySource::copy_from_slice(&data));
+    let index = EpubIndex::open_source(source, None).unwrap();
+    let first = index.load_part(0, None).unwrap();
+    let second = index.load_part(1, None).unwrap();
+    let book = parse_epub(&data).unwrap();
+    let declared = index.document().resources();
+    assert_eq!(declared.len(), 3);
+    assert_eq!(index.part_metadata(0).unwrap().resources(), declared);
+    assert_eq!(
+        open_memory(Format::EpubText, &data).unwrap().resources(),
+        declared
+    );
+    for doc in [&first, &second, &book] {
+        assert_eq!(&doc.resources()[..declared.len()], declared);
+        for image in &doc.resources()[declared.len()..] {
+            assert!(image.id.is_empty() && image.properties.is_empty() && image.data.is_none());
+        }
+    }
+    assert_eq!(first.resources().len(), 5);
+    assert_eq!(second.resources().len(), 5);
+    assert_eq!(book.resources().len(), 6);
+    assert_eq!(first.resources()[3].path, "OPS/img/plate 1.JPG");
+    assert_eq!(first.resources()[3].media_type, "image/jpeg");
+    assert_eq!(first.resources()[4].path, "OPS/img/plate2.png");
+    assert_eq!(first.resources()[4].media_type, "image/png");
+    assert_eq!(second.resources()[3..], book.resources()[4..]);
+    assert_eq!(book.resources()[5].path, "OPS/img/plate3.png");
+    assert_eq!(
+        first.resolve(0, "../img/plate%201.JPG").unwrap(),
+        (Some(3), None)
+    );
+    drop(index);
+    assert_eq!(first.resource_bytes(3).unwrap(), jpeg.into_inner());
+    assert_eq!(second.resource_bytes(4).unwrap(), png.into_inner());
+}
+
+#[test]
+fn epub_skips_unsafe_and_unusable_unlisted_images() {
+    let chapter = br#"<html><body>
+        <img src="https://example.org/image.png"/><img src="//example.org/image.png"/>
+        <img src="/image.png"/><img src="..%2f..%2fimage.png"/>
+        <img src="C:%5cimage.png"/><img src="image.png?x=1"/>
+        <img src="IMAGE.PNG"/><img src="empty.png"/><img src="large.png"/>
+        <img src="locked.png"/><img src="vector.svg"/><img src="missing.png"/>
+        <a href="image.png">Link</a>
+        </body></html>"#;
+    let mut data = stored_zip(
+        &[
+            ("mimetype", MIMETYPE.as_bytes()),
+            ("META-INF/container.xml", CONTAINER.as_bytes()),
+            ("OPS/book.opf", PACKAGE.as_bytes()),
+            ("OPS/main.xhtml", chapter),
+            ("image.png", b"outside"),
+            ("OPS/image.png", b"unused"),
+            ("OPS/empty.png", b""),
+            ("OPS/large.png", b"oversized"),
+            ("OPS/locked.png", b"encrypted"),
+            ("OPS/vector.svg", b"<svg/>"),
+        ],
+        &[],
+    );
+    let large = directory_entry(&data, "OPS/large.png");
+    data[large + 24..large + 28].copy_from_slice(&(MAX_RESOURCE_BYTES as u32 + 1).to_le_bytes());
+    let locked = directory_entry(&data, "OPS/locked.png");
+    let local = local_offset(&data, locked);
+    data[locked + 8] |= 1;
+    data[local + 6] |= 1;
+    let index = EpubIndex::open_memory(&data, None).unwrap();
+    assert_eq!(index.load_part(0, None).unwrap().resources().len(), 1);
+    assert_eq!(parse_epub(&data).unwrap().resources().len(), 1);
+    assert_eq!(
+        validate_epub_memory(&data).unwrap_err().status,
+        Status::Format
     );
 }
 

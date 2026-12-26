@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Non-validating XML mode for EPUB content with an unread external subset.
+//! Non-validating XML mode for EPUB and KF8 content with an unread external subset.
 //! Expat skips unresolved named references in this mode. Never fetch or
 //! evaluate a DTD. The strict tree builder still checks the remaining XML.
 

@@ -7,6 +7,8 @@ This note documents the format ingestion, strict EPUB validation, seekable sourc
 - **Strict vs. tolerant EPUB OCF validation (`exr_epub_validate*`, `EXR_EPUB`, `EXR_EPUB_TEXT`)**:
   - `validate_epub_memory` / `validate_epub` checks archive structure, first uncompressed `mimetype` entry without extra fields, central-directory vs. local-header filename and size/CRC consistency (including nonzero CRCs on empty members), and required `META-INF/container.xml`. Failures return `EXR_FORMAT` with diagnostic messages identifying the member, expectation, and finding.
   - Tolerant `EXR_EPUB` opening continues to accept non-strict `mimetype` placement or compression while still rejecting missing container metadata or corrupt chapter CRCs.
+  - Distinct manifest IDs can share a CSS or image member of the same media type when reading. Strict validation rejects duplicate paths. Export writes one archive member and keeps the cover role.
+  - When parsing a chapter or a whole book, the reader can recover local bitmap references missing from the manifest. It resolves the path relative to the referring chapter and checks the ZIP entry before adding it to that document. The publication index stays unchanged. Encrypted, empty, oversized and external resources stay unavailable through this fallback.
   - `EXR_EPUB_TEXT` preview mode and XML decoding accept the `utf8` encoding alias, decode declared single-byte encodings (`ISO-8859-1`, `US-ASCII`) and UTF-16 accurately, preserve percent-decoded archive member lookup where valid (`%0A`), and reject control-character/escape paths, unknown encodings, malformed XML, and entity declarations with `EXR_FORMAT`.
 
 - **Seekable sources and lazy EPUB indexing (`exr_publication_open_source`, `EpubIndex`)**:
@@ -24,6 +26,8 @@ This note documents the format ingestion, strict EPUB validation, seekable sourc
 
 - **KF8 / MOBI ingestion and error classification (`exr_document_open*` with `EXR_MOBI`)**:
   - Supports KF8, hybrid MOBI/KF8, PalmDOC/HUFF decompression, multi-record/multi-control INDX/CNCX/ORDT tables, FDST flow bounds, EXTH metadata/covers, guide landmarks, position links, CSS/SVG/font asset rewriting, and EPUB export round-trips.
+  - In classic MOBI, block width sets the first-line indent and height sets the space above the block. Alignment and centering hints precede inline CSS. Image dimensions retain their ordinary meaning.
+  - KF8 XHTML uses the EPUB policy for unread external DTDs. The parser skips unresolved names in these documents without fetching the DTD. Position links still refer to the original fragment byte offsets. Standalone XML and entity declarations keep their stricter checks.
   - Malformed container/INDX/FDST/EXTH/SVG structures return `EXR_FORMAT`; invalid UTF-8 or NUL bytes in titles/guides return `EXR_ENCODING`; oversized fonts, titles, or guide counts (`> 10,000`) return `EXR_LIMIT`.
 
 - **XMP metadata parsing (`exr_metadata_read_xmp`, `exreader-formats/src/xmp.rs`)**:

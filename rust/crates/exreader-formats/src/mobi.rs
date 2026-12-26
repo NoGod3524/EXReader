@@ -4,7 +4,7 @@
 //! EXTH metadata, hybrid BOUNDARY switching, and tolerant Mobipocket HTML
 //! mirroring `src/formats.c` and `src/book.c`.
 
-use exreader_core::document::{Chapter, Document, MAX_CHAPTERS, NodeKind};
+use exreader_core::document::{Chapter, DocNode, Document, MAX_CHAPTERS, NodeKind};
 use exreader_core::error::{Error, Format, Limits, Result};
 use exreader_core::text::{MetadataEntry, is_valid_xml_text, windows1252};
 
@@ -562,6 +562,59 @@ fn parse_ascii_usize(s: &str) -> Option<usize> {
     s.parse::<usize>().ok()
 }
 
+// Mobipocket uses width and height on text blocks for indentation and space
+// above the block. Keep image dimensions in their original attributes. Only
+// put validated tokens in a hint, before any authored inline declarations.
+fn mobi_presentation(node: &mut DocNode, tag: &str) -> Result<()> {
+    let block = matches!(node.kind, NodeKind::Paragraph | NodeKind::Heading) || tag == "div";
+    if !block && !matches!(tag, "blockquote" | "center" | "img") {
+        return Ok(());
+    }
+    let token = |name: &str| {
+        let value = node.attribute(name)?.trim_ascii();
+        (1..=29)
+            .contains(&value.len())
+            .then(|| value.to_ascii_lowercase())
+    };
+    let mut css = String::new();
+    if tag == "center" {
+        css.push_str("display:block;text-align:center;");
+    } else if let Some(align) = token("align")
+        && matches!(align.as_str(), "left" | "center" | "right" | "justify")
+    {
+        css.push_str("text-align:");
+        css.push_str(&align);
+        css.push(';');
+    }
+    if block {
+        for (attribute, property) in [("width", "text-indent:"), ("height", "margin-top:")] {
+            let Some(value) = token(attribute) else {
+                continue;
+            };
+            let numeric = ["em", "pt", "px"]
+                .into_iter()
+                .find_map(|unit| value.strip_suffix(unit));
+            let Ok(length) = numeric.unwrap_or(&value).parse::<f32>() else {
+                continue;
+            };
+            if !(0.0..=10000.0).contains(&length) {
+                continue;
+            }
+            css.push_str(property);
+            css.push_str(&value);
+            if numeric.is_none() {
+                css.push_str("px");
+            }
+            css.push(';');
+        }
+    }
+    if !css.is_empty() {
+        css.push_str(node.attribute("style").unwrap_or_default());
+        node.set_attribute("style", css)?;
+    }
+    Ok(())
+}
+
 fn parse_mobi_html(
     doc: &mut Document,
     records: &[&[u8]],
@@ -763,6 +816,7 @@ fn parse_mobi_html(
         let Some(n) = created else {
             continue;
         };
+        mobi_presentation(&mut doc.nodes[n], &tag)?;
         if tag == "img"
             && let Some(rec_str) = doc.nodes[n].attribute("recindex").map(str::to_owned)
         {

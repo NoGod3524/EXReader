@@ -20,6 +20,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::archive::{has_zip_member, open_zip};
+use crate::epub::is_manifest_alias_type;
 use crate::navigation::document_navigation;
 use crate::xml::validate_xml_bytes;
 
@@ -706,6 +707,9 @@ fn export_package(
         });
     }
 
+    let archive_backed = matches!(doc.format, Format::Epub | Format::EpubText)
+        && doc.resource_loader().is_some()
+        && doc.resources.iter().all(|r| r.data.is_none());
     let mut merged: BTreeMap<String, ExportMember> = BTreeMap::new();
     for m in raw_members {
         if !canonical_path(&m.path) || m.path == "mimetype" || m.path.starts_with("META-INF/") {
@@ -713,6 +717,17 @@ fn export_package(
         }
         if let Some(prev) = merged.get_mut(&m.path) {
             if prev.resource.is_some() && m.resource.is_some() {
+                // Manifest aliases share one archive member. Preserve the cover role
+                // even when another alias supplied properties first.
+                if archive_backed
+                    && prev.media_type == m.media_type
+                    && is_manifest_alias_type(&m.media_type)
+                {
+                    if prev.properties.is_empty() || has_token(Some(&m.properties), "cover-image") {
+                        prev.properties = m.properties;
+                    }
+                    continue;
+                }
                 return Err(Error::format("Conflicting resource paths"));
             }
             if (prev.resource.is_some()

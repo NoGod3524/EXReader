@@ -234,7 +234,7 @@ pub fn parse_xml_chapter(
     in_spine: bool,
     linear: bool,
     root_name: &str,
-    mut position: Option<PositionHook<'_>>,
+    position: Option<PositionHook<'_>>,
 ) -> Result<usize> {
     if resource >= doc.resources.len() {
         return Err(Error::argument("Invalid XML tree input"));
@@ -243,14 +243,20 @@ pub fn parse_xml_chapter(
         return Err(Error::limit("Chapter limit exceeded"));
     }
     let mut text = decode_xml_bytes(data)?;
-    if matches!(doc.format, Format::Epub | Format::EpubText)
+    let mut original = None;
+    let kf8 = doc.format == Format::Mobi && root_name == "html";
+    let epub = matches!(doc.format, Format::Epub | Format::EpubText)
         && matches!(root_name, "html" | "ncx")
-        && position.is_none()
-        && text.contains("<!DOCTYPE")
-        && text.contains('&')
-    {
+        && position.is_none();
+    if (epub || kf8) && text.contains("<!DOCTYPE") && text.contains('&') {
         reject_xml_entities(&text)?;
         if let Some(filtered) = external_subset::skip_unread_references(&text) {
+            if position.is_some() {
+                original = Some(
+                    std::str::from_utf8(data)
+                        .map_err(|_| Error::format("KF8 positions require UTF-8 XHTML"))?,
+                );
+            }
             text = filtered;
         }
     }
@@ -283,6 +289,23 @@ pub fn parse_xml_chapter(
         return Ok(ch_idx);
     }
     let epub_type_key = format!("{EPUB_NS}type");
+    // KF8 links address the original fragment bytes. Skipping a named
+    // reference cannot remove a literal '<', so the two markup streams
+    // remain in lockstep even across comments, CDATA and attributes.
+    let mut starts = original.map(|raw| text.match_indices('<').zip(raw.match_indices('<')));
+    let mut mapped = position.map(|hook| {
+        move |offset: usize, node: usize| {
+            let at = if let Some(pairs) = &mut starts {
+                let Some((_, (at, _))) = pairs.find(|((i, _), _)| *i == offset) else {
+                    return Err(Error::format("Missing KF8 source position"));
+                };
+                at
+            } else {
+                offset
+            };
+            hook(at, node)
+        }
+    });
     copy_xml_element(
         doc,
         xml_root,
@@ -290,7 +313,7 @@ pub fn parse_xml_chapter(
         ch_idx,
         0,
         &epub_type_key,
-        &mut position,
+        &mut mapped.as_mut().map(|callback| callback as PositionHook<'_>),
     )?;
     Ok(ch_idx)
 }

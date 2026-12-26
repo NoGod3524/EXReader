@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use exreader_core::cfi::CfiPoint;
 use exreader_core::document::{
-    Chapter, Document, MAX_CHAPTERS, MAX_RESOURCE_BYTES, PartLoader, Rendition, Resource,
-    ResourceLoader, SpreadSide, TocEntry, parse_viewport,
+    Chapter, Document, MAX_CHAPTERS, MAX_RESOURCE_BYTES, MAX_RESOURCES, NodeKind, PartLoader,
+    Rendition, Resource, ResourceLoader, SpreadSide, TocEntry, XLINK_NS, parse_viewport,
 };
 use exreader_core::error::{Control, Error, Format, Limits, Result, check_cancelled};
 use exreader_core::source::ByteSource;
@@ -258,6 +258,7 @@ impl EpubIndex {
         let mut doc = self.part_skeleton(part);
         parse_xml_chapter(&mut doc, &ch_bytes, resource, true, true, "html", None)?;
         drop(ch_bytes);
+        add_unlisted_images(&mut doc, &mut zip, self.lcp.as_deref(), control)?;
         scan_media(&mut doc)?;
         doc.finish_projection()?;
         if doc.nodes.len() >= 1024 {
@@ -630,6 +631,7 @@ fn parse_epub_inner<R: Read + Seek>(
     }
 
     if !preview {
+        add_unlisted_images(&mut doc, &mut zip, lcp.as_deref(), None)?;
         scan_media(&mut doc)?;
     }
     doc.finish_projection()?;
@@ -649,6 +651,95 @@ fn parse_epub_inner<R: Read + Seek>(
         return Err(Error::format("Document has no supported text content"));
     }
     Ok(doc)
+}
+
+/// Some EPUBs contain local pictures that the OPF omits. Recover only images
+/// referenced by this snapshot, leaving the package index and validation alone.
+fn add_unlisted_images<R: Read + Seek>(
+    doc: &mut Document,
+    zip: &mut zip::ZipArchive<R>,
+    lcp: Option<&LcpContext>,
+    control: Option<&Control<'_>>,
+) -> Result<()> {
+    let mut images = doc
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Image)
+        .peekable();
+    if images.peek().is_none() || doc.resources.len() >= MAX_RESOURCES {
+        return Ok(());
+    }
+
+    // One lookup per member, even for repeated references to an unusable image.
+    let mut seen: BTreeSet<_> = doc
+        .resources
+        .iter()
+        .filter_map(|resource| zip.index_for_name(&resource.path))
+        .collect();
+    let xlink_href = format!("{XLINK_NS}href");
+    for node in images {
+        if doc.resources.len() >= MAX_RESOURCES {
+            break;
+        }
+        let src = match node.html_tag(doc.format) {
+            "img" => node.attribute("src"),
+            "image" => node
+                .attribute(&xlink_href)
+                .or_else(|| node.attribute("href")),
+            _ => None,
+        };
+        let Some(src) = src else { continue };
+        let Some(chapter) = node.chapter.and_then(|i| doc.chapters.get(i)) else {
+            continue;
+        };
+        let Some(path) = resolve_path(&chapter.path, src) else {
+            continue;
+        };
+        let Some(index) = zip.index_for_name(&path) else {
+            continue;
+        };
+        if !seen.insert(index) || lcp.is_some_and(|ctx| ctx.has_resource(&path)) {
+            continue;
+        }
+        let Some(media_type) = raster_media_type(&path) else {
+            continue;
+        };
+        check_cancelled(control)?;
+        // Inspect ZIP metadata only. ResourceLoader enforces the same limit on
+        // actual decompressed bytes when the renderer requests the image.
+        let Ok(entry) = zip.by_index_raw(index) else {
+            continue;
+        };
+        if entry.encrypted()
+            || entry.is_dir()
+            || entry.size() == 0
+            || entry.size() > MAX_RESOURCE_BYTES as u64
+        {
+            continue;
+        }
+        doc.resources.push(Resource {
+            id: String::new(),
+            path,
+            media_type: media_type.to_owned(),
+            properties: String::new(),
+            data: None,
+        });
+    }
+    Ok(())
+}
+
+fn raster_media_type(path: &str) -> Option<&'static str> {
+    let extension = path.rsplit_once('.')?.1.to_ascii_lowercase();
+    match extension.as_str() {
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "png" => Some("image/png"),
+        "gif" => Some("image/gif"),
+        "bmp" => Some("image/bmp"),
+        "webp" => Some("image/webp"),
+        "avif" => Some("image/avif"),
+        "tif" | "tiff" => Some("image/tiff"),
+        _ => None,
+    }
 }
 
 fn read_epub_member<R: Read + Seek>(
@@ -931,6 +1022,11 @@ struct ManifestItem {
     properties: String,
 }
 
+/// Only these path-addressed resources can have multiple manifest IDs.
+pub(crate) fn is_manifest_alias_type(media_type: &str) -> bool {
+    media_type == "text/css" || media_type.starts_with("image/")
+}
+
 struct SpineRef {
     idref: String,
     linear: bool,
@@ -1019,7 +1115,13 @@ fn parse_epub_metadata<R: Read + Seek>(
         let Some(path) = resolved else {
             return Err(Error::format("Invalid EPUB manifest resource"));
         };
-        if !res_ids.insert(item.id.clone()) || res_paths.contains_key(&path) {
+        let media_type = item.media_type.as_str();
+        let previous = res_paths.insert(path.clone(), media_type);
+        if !res_ids.insert(item.id.as_str())
+            || previous.is_some_and(|first| {
+                strict || first != media_type || !is_manifest_alias_type(media_type)
+            })
+        {
             return Err(Error::format("Duplicate EPUB manifest resource"));
         }
         let mut properties = item.properties.clone();
@@ -1032,8 +1134,6 @@ fn parse_epub_metadata<R: Read + Seek>(
             }
             properties.push_str("cover-image");
         }
-        let idx = doc.resources.len();
-        res_paths.insert(path.clone(), idx);
         doc.resources.push(Resource {
             id: item.id.clone(),
             path,
