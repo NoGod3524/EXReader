@@ -71,6 +71,20 @@ static inline void bilinear_sample(const unsigned char *row0,const unsigned char
 #endif
 }
 
+/* Translating a page by an integer tile origin perturbs the last bits of an
+   image coordinate. A sample that lies exactly on a texel or image boundary
+   would then fall on either side of it, so tiles and the whole page disagree.
+   Assign a coordinate within this distance below a boundary to the boundary
+   itself, keeping the half-open [first,last) rule. In unit-square coordinates
+   the tolerance is at most 2e-6 texel; no other sample changes its texel. */
+#define IMAGE_TIE 1e-10
+static inline int image_outside(double coordinate) {
+  return !(coordinate>=-IMAGE_TIE && coordinate<1-IMAGE_TIE);
+}
+static inline uint32_t image_texel(double coordinate,unsigned extent) {
+  uint32_t index=(uint32_t)((coordinate+IMAGE_TIE)*extent);
+  return index<extent ? index : extent-1;
+}
 /* Private previews may retain opaque DeviceGray or DeviceRGB samples.
    Expand just the requested texel, before applying the independent mask. */
 static inline void nearest_texel(const exr_bitmap *b,uint32_t x,uint32_t y,double out[4]) {
@@ -81,10 +95,7 @@ static inline void nearest_texel(const exr_bitmap *b,uint32_t x,uint32_t y,doubl
 }
 static void sample(const exr_bitmap *b,double u,double v,int interpolate,double out[4]) {
   if(!interpolate) {
-    uint32_t x=(uint32_t)(u*b->width),y=(uint32_t)(v*b->height);
-    if(x>=b->width) x=b->width-1;
-    if(y>=b->height) y=b->height-1;
-    nearest_texel(b,x,y,out);
+    nearest_texel(b,image_texel(u,b->width),image_texel(v,b->height),out);
   } else {
     image_tap x=bilinear_tap(u,b->width),y=bilinear_tap(v,b->height);
     const unsigned char *a=b->pixels+(size_t)y.first*b->stride,*c=b->pixels+(size_t)y.second*b->stride;
@@ -163,10 +174,7 @@ static inline void masked_nearest_at(const exr_vector_texture *texture,uint32_t 
 }
 static void masked_nearest_sample(const exr_vector_texture *texture,double u,double v,double out[4],double *shape,unsigned flags) {
   const exr_bitmap *b=&texture->bitmap;
-  uint32_t x=(uint32_t)(u*b->width),y=(uint32_t)(v*b->height);
-  if(x>=b->width) x=b->width-1;
-  if(y>=b->height) y=b->height-1;
-  masked_nearest_at(texture,x,y,out,shape,flags);
+  masked_nearest_at(texture,image_texel(u,b->width),image_texel(v,b->height),out,shape,flags);
 }
 /* Sample sums produce finite, nonnegative channel values bounded by 255.
    Truncation after +.5 is the same rounding as floor, including saturation. */
@@ -192,10 +200,7 @@ static const unsigned char *solid_mask_color(const exr_bitmap *color,const exr_b
   return solid ? solid : color->pixels;
 }
 static int nearest_index(double coordinate,unsigned extent) {
-  unsigned index;
-  if(coordinate<0 || coordinate>=1) return -1;
-  index=(unsigned)(coordinate*extent);
-  return (int)(index<extent ? index : extent-1);
+  return image_outside(coordinate) ? -1 : (int)image_texel(coordinate,extent);
 }
 #ifndef EXR_PROFILE_IMAGE
 /* Matching, axis-aligned soft masks share the same texel grid. Read the
@@ -355,7 +360,7 @@ static void ink_sample(const exr_vector_texture *source,const exr_bitmap *inks,d
     xs[1]=xs[3]=xs[0]+1<inks->width ? xs[0]+1 : xs[0];
     ys[2]=ys[3]=ys[0]+1<inks->height ? ys[0]+1 : ys[0];
     weights[0]=(1-wx)*(1-wy);weights[1]=wx*(1-wy);weights[2]=(1-wx)*wy;weights[3]=wx*wy;
-  } else { xs[0]=(uint32_t)fmin(inks->width-1,u*inks->width);ys[0]=(uint32_t)fmin(inks->height-1,v*inks->height); }
+  } else { xs[0]=image_texel(u,inks->width);ys[0]=image_texel(v,inks->height); }
   for(i=0;i<n;i++) {
     const unsigned char *p=inks->pixels+(size_t)ys[i]*inks->stride+xs[i]*4;
     double w=weights[i]*source->bitmap.pixels[(size_t)ys[i]*source->bitmap.stride+xs[i]*4+3];a+=w;
@@ -388,14 +393,12 @@ static int nearest_axis(exr_bitmap *target,const exr_vector_texture *source,cons
   for(k=0;k<2*width;k++) {
     double px=(x0+(int)(k>>1))+.25+.5*(double)(k&1),py=y0+.25,u=inv[0]*px+inv[2]*py+inv[4];
     if(!isfinite(u)) { free(columns); return 0; }
-    if(u<0 || u>=1) columns[k]=-1;
-    else { uint32_t t=(uint32_t)(u*b->width); columns[k]=(int32_t)(t>=b->width ? b->width-1 : t)*4; }
+    columns[k]=image_outside(u) ? -1 : (int32_t)image_texel(u,b->width)*4;
   }
   for(k=0;k<2*height;k++) {
     double px=x0+.25,py=(y0+(int)(k>>1))+.25+.5*(double)(k&1),v=inv[1]*px+inv[3]*py+inv[5];
     if(!isfinite(v)) { free(columns); return 0; }
-    if(v<0 || v>=1) rows[k]=-1;
-    else { uint32_t t=(uint32_t)(v*b->height); rows[k]=(int32_t)(t>=b->height ? b->height-1 : t); }
+    rows[k]=image_outside(v) ? -1 : (int32_t)image_texel(v,b->height);
   }
   int repeatable=0;
   for(y=y0;y<y1;y++) {
@@ -508,10 +511,9 @@ static int nearest_general(exr_bitmap *target,const exr_vector_texture *source,c
         unsigned idx=(sy<<1)|sx;
         double u=(cx[sx]+uy[sy])+inv[4];
         double v=(cx[2+sx]+vy[sy])+inv[5];
-        if(u>=0 && u<1 && v>=0 && v<1) {
-          uint32_t tx=(uint32_t)(u*b->width),ty=(uint32_t)(v*b->height);
-          xi[idx]=(int)(tx>=b->width ? b->width-1 : tx);
-          yi[idx]=(int)(ty>=b->height ? b->height-1 : ty);
+        if(!image_outside(u) && !image_outside(v)) {
+          xi[idx]=(int)image_texel(u,b->width);
+          yi[idx]=(int)image_texel(v,b->height);
           valid[idx]=1;
         }
       }
@@ -605,8 +607,8 @@ static int axis_layer_init(axis_layer *l,const exr_bitmap *b,int interpolate,con
   l->columns=malloc(2*width*sizeof(*l->columns)); if(!l->columns) return 0;
   for(size_t i=0;i<2*width;i++) {
     double px=(x0+(int)(i>>1))+.25+.5*(i&1),u=inv[0]*px+inv[2]*(y0+.25)+inv[4];
-    if(u<0 || u>=1) { l->columns[i]=(image_tap){0,-1,-1}; continue; }
-    if(!interpolate) { uint32_t t=(uint32_t)(u*b->width); if(t>=b->width) t=b->width-1; l->columns[i]=(image_tap){0,(int)t,(int)t}; continue; }
+    if(image_outside(u)) { l->columns[i]=(image_tap){0,-1,-1}; continue; }
+    if(!interpolate) { int t=(int)image_texel(u,b->width); l->columns[i]=(image_tap){0,t,t}; continue; }
     l->columns[i]=bilinear_tap(u,b->width);
     if((unsigned)l->columns[i].first<l->lo) l->lo=(unsigned)l->columns[i].first;
     if((unsigned)l->columns[i].first+1>l->hi) l->hi=(unsigned)l->columns[i].first+1;
@@ -987,12 +989,12 @@ static int axis_paint(exr_bitmap *target,const exr_bitmap *source,const exr_vect
     axis_clip_full_span(r.coverage,x0,x1,&r.full_x0,&r.full_x1);
     for(unsigned sy=0;sy<2;sy++) {
       double py=y+.25+.5*sy,v=inv[1]*(x0+.25)+inv[3]*py+inv[5];
-      if(v<0 || v>=1) continue;
+      if(image_outside(v)) continue;
       r.valid[sy]=1; ctap[sy]=bilinear_tap(v,source->height);
       cneed[ccount++]=ctap[sy].first;cneed[ccount++]=ctap[sy].second;
       if(!mt) continue;
       if(mask.interpolate) { mtap[sy]=bilinear_tap(v,mt->bitmap.height);mneed[mcount++]=mtap[sy].first;mneed[mcount++]=mtap[sy].second; }
-      else { uint32_t t=(uint32_t)(v*mt->bitmap.height); if(t>=mt->bitmap.height) t=mt->bitmap.height-1; r.mline[sy]=mt->bitmap.pixels+(size_t)t*mt->bitmap.stride; }
+      else r.mline[sy]=mt->bitmap.pixels+(size_t)image_texel(v,mt->bitmap.height)*mt->bitmap.stride;
     }
     if(!ccount) continue;
     if(separable) {
@@ -1042,7 +1044,7 @@ static int turned_image(exr_bitmap *target,const exr_bitmap *src,const double in
     double px=(x0+(int)(i/2))+.25+.5*(i&1);
     double v=inv[1]*px+inv[3]*(y0+.25)+inv[5];
     if(!isfinite(v)) { free(columns);return 0; }
-    columns[i]=v<0 || v>=1 ? (image_tap){0,-1,-1} : bilinear_tap(v,src->height);
+    columns[i]=image_outside(v) ? (image_tap){0,-1,-1} : bilinear_tap(v,src->height);
   }
   axis_row row={.target=target,.alpha=1};
   *status=EXR_OK;
@@ -1055,7 +1057,7 @@ static int turned_image(exr_bitmap *target,const exr_bitmap *src,const double in
     image_tap u[2];
     for(int i=0;i<2;i++) {
       double py=y+.25+.5*i,a=inv[0]*(x0+.25)+inv[2]*py+inv[4];
-      u[i]=a<0 || a>=1 ? (image_tap){0,-1,-1} : bilinear_tap(a,src->width);
+      u[i]=image_outside(a) ? (image_tap){0,-1,-1} : bilinear_tap(a,src->width);
     }
     int pair=u[0].first>=0 && u[1].first>=0;
     const int taps[4]={u[0].first,u[0].second,u[1].first,u[1].second};
@@ -1129,7 +1131,7 @@ static int bilinear_shear(exr_bitmap *target,const exr_bitmap *source,const doub
   if(!columns) return 0;
   for(size_t i=0;i<2*width;i++) {
     double u=inv[0]*((x0+(int)(i>>1))+.25+.5*(i&1))+inv[2]*(y0+.25)+inv[4];
-    columns[i]=u<0 || u>=1 ? (image_tap){0,-1,-1} : bilinear_tap(u,source->width);
+    columns[i]=image_outside(u) ? (image_tap){0,-1,-1} : bilinear_tap(u,source->width);
     if(columns[i].first>=0) {
       if((unsigned)columns[i].first<lo) lo=(unsigned)columns[i].first;
       if((unsigned)columns[i].first+1>hi) hi=(unsigned)columns[i].first+1;
@@ -1149,7 +1151,7 @@ static int bilinear_shear(exr_bitmap *target,const exr_bitmap *source,const doub
     for(unsigned sy=0;sy<2;sy++) {
       double py=y+.25+.5*sy;
       double a=inv[1]*(x0+.25)+inv[3]*py+inv[5],b=inv[1]*(x1-.25)+inv[3]*py+inv[5];
-      if(a<0 || a>=1 || b<0 || b>=1) { stable=0;break; }
+      if(image_outside(a) || image_outside(b)) { stable=0;break; }
       image_tap ta=bilinear_tap(a,source->height),tb=bilinear_tap(b,source->height);
       if(ta.first!=tb.first || ta.second!=tb.second) { stable=0;break; }
       need[count++]=ta.first;need[count++]=ta.second;
@@ -1163,7 +1165,7 @@ static int bilinear_shear(exr_bitmap *target,const exr_bitmap *source,const doub
       for(unsigned sy=0;sy<2;sy++) for(unsigned sx=0;sx<2;sx++) if(column[sx].first>=0) {
         double px=x+.25+.5*sx,py=y+.25+.5*sy;
         double v=inv[1]*px+inv[3]*py+inv[5];
-        if(v<0 || v>=1) continue;
+        if(image_outside(v)) continue;
         if(stable) {
           double wy=bilinear_tap(v,source->height).fraction,wx=column[sx].fraction;
           converted_sample(rows[sy][0],rows[sy][1],(size_t)(column[sx].first-(int)lo),
@@ -1283,7 +1285,7 @@ static int bilinear_axis(exr_bitmap *target,const exr_bitmap *source,const doubl
   /* A single opaque texel covers this entire rectangle. The extrema
      above include both subpixel offsets, so there are no partial edges. */
   if(!clip && alpha==1 && source->width==1 && source->height==1 && source->pixels[3]==255 &&
-     x_first>=0 && x_first<1 && x_last>=0 && x_last<1 && y_first>=0 && y_first<1 && y_last>=0 && y_last<1) {
+     !image_outside(x_first) && !image_outside(x_last) && !image_outside(y_first) && !image_outside(y_last)) {
     for(int y=y0;y<y1;y++) {
       *result=exr_control_cancel(control,e);
       if(*result!=EXR_OK) return 1;
@@ -1305,7 +1307,7 @@ static int bilinear_axis(exr_bitmap *target,const exr_bitmap *source,const doubl
   for(size_t i=0;i<2*width;i++) {
     double px=(x0+(int)(i>>1))+.25+.5*(i&1);
     double u=inv[0]*px+inv[2]*(y0+.25)+inv[4];
-    columns[i]=u<0 || u>=1 ? (image_tap){0,-1,-1} : bilinear_tap(u,source->width);
+    columns[i]=image_outside(u) ? (image_tap){0,-1,-1} : bilinear_tap(u,source->width);
     if(columns[i].first>=0) {
       if((unsigned)columns[i].first<lo) lo=(unsigned)columns[i].first;
       if((unsigned)columns[i].first+1>hi) hi=(unsigned)columns[i].first+1;
@@ -1322,7 +1324,7 @@ static int bilinear_axis(exr_bitmap *target,const exr_bitmap *source,const doubl
     double wy[2]={0,0};
     for(unsigned sy=0;sy<2;sy++) {
       double py=y+.25+.5*sy,v=inv[1]*(x0+.25)+inv[3]*py+inv[5];
-      if(v<0 || v>=1) continue;
+      if(image_outside(v)) continue;
       image_tap tap=bilinear_tap(v,source->height);
       rows[sy][0]=source->pixels+(size_t)tap.first*source->stride;
       rows[sy][1]=source->pixels+(size_t)tap.second*source->stride;
@@ -1501,7 +1503,7 @@ EXR_WEB_MINSIZE exr_status exr_vector_texture_blend_inks(exr_bitmap *target,cons
       for(sy=0;sy<2;sy++) for(sx=0;sx<2;sx++) {
         double px=x+.25+.5*sx,py=y+.25+.5*sy,u=inv[0]*px+inv[2]*py+inv[4],v=inv[1]*px+inv[3]*py+inv[5],s[5],sample_shape;
         if(!isfinite(u) || !isfinite(v)) return exr_fail(e,EXR_LIMIT,"Affine image sample exceeds precision");
-        if(u<0 || u>=1 || v<0 || v>=1) continue;
+        if(image_outside(u) || image_outside(v)) continue;
         if(inks) ink_sample(source,inks,u,v,s,&sample_shape,state ? state->alpha_flags : 0);
         else if(paired_nearest) masked_nearest_sample(source,u,v,s,&sample_shape,state ? state->alpha_flags : 0);
 #ifndef EXR_PROFILE_IMAGE

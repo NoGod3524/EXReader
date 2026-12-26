@@ -367,9 +367,97 @@ static void tile_images(void) {
   exr_bitmap_free(&page);exr_fixed_free(doc);
 }
 
+static void compare_tiles(exr_fixed_document *doc,double scale,unsigned width,unsigned height) {
+  exr_bitmap page={0},part={0};
+  OK(exr_fixed_render_ex(doc,0,scale,NULL,&page,&error));
+  CHECK(page.width==width && page.height==height);
+  for(unsigned y=0;y<height;y+=512) for(unsigned x=0;x<width;x+=512) {
+    unsigned w=width-x<512 ? width-x : 512,h=height-y<512 ? height-y : 512;
+    OK(exr_fixed_render_tile(doc,0,scale,x,y,w,h,NULL,&part,&error));
+    CHECK(part.width==w && part.height==h);
+    for(unsigned row=0;row<h;row++) CHECK(!memcmp(pixel(&page,x,y+row),pixel(&part,0,row),w*4));
+    exr_bitmap_free(&part);
+  }
+  exr_bitmap_free(&page);
+}
+
+/* Scaled nearest images put many subsamples exactly on a texel boundary.
+   The tile origin must not decide which side of it they fall on. */
+static void tile_boundaries(const char *dir) {
+  enum { ROW=1920/8,ROWS=1080 };
+  exr_fixed_document *doc=NULL;
+  char path[4096];
+  snprintf(path,sizeof(path),"%s/pdf-hybrid-real/image-only.pdf",dir);
+  OK(exr_fixed_open(path,NULL,&doc,&error));
+  compare_tiles(doc,1.75,1680,945);
+  exr_fixed_free(doc);
+
+  char *samples=malloc(ROW*ROWS+1);
+  CHECK(samples);
+  for(unsigned y=0;y<ROWS;y++) memset(samples+y*ROW,y&1 ? 0xaa : 0x55,ROW);
+  samples[ROW*ROWS]=0;
+  /* Upright, then a quarter turn through the general affine sampler. */
+  const char *ops[]={"960 0 0 540 0 0 cm /I Do","0 540 -960 0 960 0 cm /I Do"};
+  for(unsigned i=0;i<2;i++) {
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /Pages 2 0 R >>");
+    sample_object(2,"<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    sample_object(3,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 960 540] /Contents 4 0 R "
+                    "/Resources << /XObject << /I 5 0 R >> >> >>");
+    sample_stream(4,"",ops[i]);
+    sample_stream(5,"/Type /XObject /Subtype /Image /Width 1920 /Height 1080 /BitsPerComponent 1 /ColorSpace /DeviceGray",samples);
+    sample_end();
+    OK(exr_fixed_open_memory(EXR_PDF,sample_pdf,sample_length,NULL,&doc,&error));
+    compare_tiles(doc,1.5,1440,810);
+    exr_fixed_free(doc);
+  }
+  free(samples);
+}
+
+/* The same property for each nearest sampling path: unmasked, solid colour
+   under a gray mask, varying colours under a gray or alpha mask, and the
+   general loop reached through a nested mask. Upright, mirrored, turned and
+   sheared placements all have samples on texel boundaries. */
+static void translated_images(void) {
+  enum { W=128,H=96,DX=37,DY=29 };
+  static const double placements[][6]={
+    {96,0,0,72,10,7},{-96,0,0,-72,106,79},{0,72,-96,0,106,7},{96,0,24,72,4,7}
+  };
+  static unsigned char colors[W*H*4],masks[W*H*4];
+  unsigned char white[4]={255,255,255,255};
+  exr_image_layer image={0},mask={0},unit={0};
+  image.bitmap=(exr_bitmap){W,H,W*4,colors,4};
+  mask.bitmap=(exr_bitmap){W,H,W*4,masks,4};
+  unit.bitmap=(exr_bitmap){1,1,4,white,4};
+  for(unsigned kind=0;kind<5;kind++) {
+    for(unsigned y=0;y<H;y++) for(unsigned x=0;x<W;x++) {
+      unsigned char *p=colors+(y*W+x)*4,*q=masks+(y*W+x)*4;
+      unsigned odd=(x+y)&1;
+      p[0]=kind==1 ? 200 : odd ? 255 : 0;p[1]=kind==1 ? 40 : (unsigned char)(x*37);p[2]=90;p[3]=255;
+      q[0]=q[1]=q[2]=kind==3 ? 255 : odd ? 255 : 60;q[3]=kind==3 && odd ? 80 : 255;
+    }
+    image.mask=kind ? &mask : NULL;image.mask_mode=kind==3 ? EXR_MASK_ALPHA : EXR_MASK_GRAY;
+    mask.mask=kind==4 ? &unit : NULL;mask.mask_mode=EXR_MASK_ALPHA;
+    for(unsigned i=0;i<sizeof(placements)/sizeof(*placements);i++) {
+      double m[6];
+      exr_bitmap page={0},part={0};
+      exr_canvas *c=canvas();
+      memcpy(m,placements[i],sizeof(m));
+      OK(exr_canvas_image(c,&image,m,1,&error));
+      OK(exr_canvas_take(c,&page,&error));exr_canvas_free(c);
+      c=canvas();m[4]-=DX;m[5]-=DY;
+      OK(exr_canvas_image(c,&image,m,1,&error));
+      OK(exr_canvas_take(c,&part,&error));exr_canvas_free(c);
+      for(unsigned y=0;y<H-DY;y++) CHECK(!memcmp(pixel(&page,DX,y+DY),pixel(&part,0,y),(W-DX)*4));
+      CHECK(memcmp(pixel(&page,64,48),"\x20\x40\x60\xff",4));
+      exr_bitmap_free(&page);exr_bitmap_free(&part);
+    }
+  }
+}
+
 int main(int argc,char **argv) {
   CHECK(argc==2);
-  tile_images();
+  tile_images();tile_boundaries(argv[1]);translated_images();
   meshes();shallow_patches();shading_boundaries(argv[1]);repeated_groups(argv[1]);repeated_mask();groups();
   printf("%u PDF fast path checks passed\n",checks);
   return 0;
