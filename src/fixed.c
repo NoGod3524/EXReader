@@ -9,6 +9,9 @@ struct exr_fixed_document {
   /* Render scratch (group layers, composite state) reused across pages; renders
      are serialized per document, so the pool needs no locking. */
   exr_buffer_pool pool;
+  /* Last search match: its global range and the page holding its start.
+     An all-zero value matches no offset. */
+  struct { size_t start,end,page,base,size; } found;
 };
 static exr_status copy_string(const char *source,size_t *bytes,const char **out,exr_error *e) {
   size_t n=0,at=0; uint32_t cp;
@@ -258,7 +261,7 @@ static exr_status fixed_render(exr_fixed_document *d,size_t page,double scale,
   if(exr_control_cancel(&config.control,e)!=EXR_OK) return EXR_CANCELLED;
   if(d->load_geometry && (status=ensure_geometry(d,page,&config.control,e))!=EXR_OK) return status;
   status=exr_viewport_create(&d->pages[page].geometry,scale,&view,e); if(status!=EXR_OK) return status;
-  unsigned cropped=0;
+  unsigned cropped=0; const exr_viewport whole=view;
   if(tile) {
     uint32_t x=tile[0],y=tile[1],w=tile[2],h=tile[3];
     if(!w || !h || x>=view.width || y>=view.height ||
@@ -272,12 +275,19 @@ static exr_status fixed_render(exr_fixed_document *d,size_t page,double scale,
   config.width=(uint32_t)ceil(view.width); config.height=(uint32_t)ceil(view.height);
   status=exr_canvas_create_fixed(&config,&d->pool,&canvas,e); if(status!=EXR_OK) return status;
   exr_canvas_render_limits(canvas,layer_budget,work_budget);
-  canvas->fixed_bitmap=1;canvas->partial_tile=cropped;
+  canvas->fixed_bitmap=1;
   if(tile) { canvas->tile_x=tile[0]; canvas->tile_y=tile[1]; }
   clip[0].verb=EXR_PATH_MOVE; clip[1].verb=EXR_PATH_LINE; clip[1].points[0]=(exr_path_point){view.width,0};
   clip[2].verb=EXR_PATH_LINE; clip[2].points[0]=(exr_path_point){view.width,view.height};
   clip[3].verb=EXR_PATH_LINE; clip[3].points[0]=(exr_path_point){0,view.height}; clip[4].verb=EXR_PATH_CLOSE;
   status=exr_canvas_clip(canvas,clip,5,NULL,EXR_FILL_NONZERO,e);
+  if(cropped) {
+    /* The viewport clip above belongs to the tile, not to the page. */
+    canvas->partial_tile=1;
+    canvas->page_view[0]=whole.matrix[4];canvas->page_view[1]=whole.matrix[5];
+    canvas->page_grid[2]=canvas->page_clip[2]=(int)ceil(whole.width);
+    canvas->page_grid[3]=canvas->page_clip[3]=(int)ceil(whole.height);
+  }
   sink.struct_size=sizeof(sink);
   if(status==EXR_OK) status=exr_canvas_get_sink_ex(canvas,&sink,e);
   if(status==EXR_OK) status=exr_fixed_draw_ex(d,page,view.matrix,&sink,&config.control,e);
@@ -332,9 +342,14 @@ exr_status exr_fixed_character_at(exr_fixed_document *d,size_t page,double x,dou
 static void search_clear(exr_search_match *match) {
   if(match) *match=(exr_search_match){SIZE_MAX,SIZE_MAX,SIZE_MAX,SIZE_MAX,SIZE_MAX,SIZE_MAX};
 }
+/* A search continuing inside or at the end of the last match resumes at that
+   match's first page, for any needle. This assumes earlier pages keep their
+   text length: a global offset taken from a match has no stable meaning
+   otherwise. The resumed page is reloaded; a changed length forces a full scan.
+   Other offsets, and the search after a failed scan, start from page zero. */
 exr_status exr_document_search(exr_fixed_document *d,size_t offset,const char *needle,const exr_control *control,
                                exr_search_match *match,exr_error *e) {
-  size_t n=0,at=0,i,j=0,page,total=0,*prefix=NULL,*bases=NULL; uint32_t cp;
+  size_t n=0,at=0,i,j=0,page=0,total=0,*prefix=NULL,*bases=NULL; uint32_t cp; int resumed=0;
   exr_status status=EXR_OK; exr_fixed_text *text=NULL;
   search_clear(match);
   if(!d || !needle || !match || d->busy) return exr_fail(e,EXR_ARGUMENT,"Invalid or reentrant document search");
@@ -353,13 +368,18 @@ exr_status exr_document_search(exr_fixed_document *d,size_t offset,const char *n
     prefix[i]=j;
   }
   j=0;
-  for(page=0;page<d->count;page++) {
+  const size_t last_page=d->found.page,last_size=d->found.size;
+  if(offset>d->found.start && offset<=d->found.end) { resumed=1; page=last_page; total=d->found.base; }
+  while(page<d->count) {
     const char *bytes; size_t size;
     bases[page]=total;
     status=exr_fixed_page_text(d,page,control,&text,e);
-    if(status==EXR_NO_TEXT_LAYER) { status=EXR_OK; continue; }
+    if(status==EXR_NO_TEXT_LAYER) status=EXR_OK;
     if(status!=EXR_OK) goto done;
     bytes=exr_fixed_text_string(text,&size);
+    if(resumed && page==last_page && size!=last_size) {
+      exr_fixed_text_free(text); text=NULL; resumed=0; page=total=0; continue;
+    }
     if(size>SIZE_MAX-total) { status=exr_fail(e,EXR_LIMIT,"Document text offsets overflow"); goto done; }
     for(i=offset>total ? (offset-total<size ? offset-total : size) : 0;i<size;i++) {
       if(!(i&1023) && exr_control_cancel(control,e)!=EXR_OK) { status=EXR_CANCELLED; goto done; }
@@ -371,14 +391,19 @@ exr_status exr_document_search(exr_fixed_document *d,size_t offset,const char *n
         /* Empty intervening pages share a base; choose the page holding start. */
         while(first<page && bases[first+1]<=start) first++;
         *match=(exr_search_match){start,total+i+1,first,start-bases[first],page,i+1};
+        d->found.start=start; d->found.end=match->end; d->found.page=first; d->found.base=bases[first];
+        d->found.size=first<page ? bases[first+1]-bases[first] : size;
         goto done;
       }
     }
-    total+=size; exr_fixed_text_free(text); text=NULL;
+    total+=size; exr_fixed_text_free(text); text=NULL; page++;
   }
   if(!total) status=exr_fail(e,EXR_NO_TEXT_LAYER,"Document has no text layer");
+  /* A miss keeps a resume point it confirmed and drops one it did not use. */
+  if(!resumed) memset(&d->found,0,sizeof(d->found));
 done:
   exr_fixed_text_free(text); free(prefix); free(bases);
-  if(status!=EXR_OK) search_clear(match); else exr_fail(e,EXR_OK,"");
+  if(status!=EXR_OK) { search_clear(match); memset(&d->found,0,sizeof(d->found)); }
+  else exr_fail(e,EXR_OK,"");
   return status;
 }

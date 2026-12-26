@@ -93,6 +93,7 @@ typedef struct {
   exr_pdf_paint_state event_paint;
   exr_error cleanup;
   double matrix[6],line[6],previous[6]; unsigned inside,compatibility,positioned;
+  double page_next[2]; /* page translation of the next stream scope */
   unsigned type3,declared,uncolored;
   enum { META_NONE, META_FONT, META_STRING, META_END } metadata;
   cached_font fonts[128]; size_t font_comparisons;
@@ -132,6 +133,13 @@ static int multiply(double out[6],const double left[6],const double right[6]) {
   memcpy(out,m,sizeof(m)); return 1;
 }
 #endif
+/* Subtracting a tile origin can round the translation of a later product.
+   Repeat it with the page translation; the linear part is the same. */
+static void page_translation(const double left[6],const double page[2],const double right[6],double out[2]) {
+  double m[6];
+  memcpy(m,left,4*sizeof(*m)); memcpy(m+4,page,2*sizeof(*m));
+  if(multiply(m,m,right)) memcpy(out,m+4,2*sizeof(*out));
+}
 static int translate(double matrix[6],double x,double y) { const double move[6]={1,0,0,1,x,y}; return multiply(matrix,matrix,move); }
 static int bounded_number(exr_pdf_file *arena,uint32_t id,double *out,double bound) {
   const exr_pdf_value *v=exr_pdf_value_at(arena,id);
@@ -449,6 +457,7 @@ static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int
       scale[0]=r->state.size*r->state.scale/1000; scale[3]=r->state.size/1000; scale[5]=r->state.rise;
       if(font->vertical) { scale[4]=-g->character.vertical_x*scale[0]; scale[5]-=g->character.vertical_y*scale[3]; }
       if(!multiply(matrix,r->matrix,scale) || !multiply(g->transform,r->state.ctm,matrix)) return exr_fail(error,EXR_LIMIT,"PDF glyph transform exceeds coordinate budget");
+      if(r->callbacks.page && font->kind==EXR_PDF_TYPE3) page_translation(r->state.ctm,r->state.paint.page,matrix,r->page_next);
       if(steady) {
         run->placed=1;run->baseline=matrix[5];
         run->offset=r->matrix[0]*scale[4]+r->matrix[2]*scale[5];
@@ -1193,6 +1202,7 @@ static exr_status stream_scope(content_reader *r,uint32_t id,uint32_t resources,
   memcpy(saved->matrix,r->matrix,sizeof(r->matrix)); memcpy(saved->line,r->line,sizeof(r->line));
   /* Form text has its own pen. On return, resume the outer text run. */
   memcpy(saved->previous,r->previous,sizeof(r->previous)); memset(r->previous,0,sizeof(r->previous));
+  if(r->callbacks.page) memcpy(r->state.paint.page,r->page_next,sizeof(r->page_next));
   memcpy(r->state.ctm,ctm,sizeof(r->state.ctm)); if(resources!=EXR_PDF_NONE) r->resources=resources;
   memset(&r->path,0,sizeof(r->path)); r->floor=r->depth; r->inside=r->positioned=0; r->compatibility=0; r->type3=glyph; r->declared=0;
   identity(r->matrix); identity(r->line); r->form_depth++;
@@ -1284,6 +1294,7 @@ static exr_status form(content_reader *r,uint32_t id,exr_error *error) {
     resources=value;
   }
   if(!multiply(ctm,r->state.ctm,matrix)) return exr_fail(error,EXR_LIMIT,"PDF Form transform exceeds coordinate budget");
+  if(r->callbacks.page) page_translation(r->state.ctm,r->state.paint.page,matrix,r->page_next);
   return stream_scope(r,id,resources,ctm,box,0,(unsigned)layer,error);
 invalid:
   if(error->code!=EXR_OK) return error->code;
@@ -1294,6 +1305,7 @@ static exr_status type3(content_reader *r,const exr_pdf_text_glyph *glyph,int la
   status=exr_pdf_font_type3(r->file,glyph->font,glyph->character.cid,&stream,&resources,matrix,error); if(status!=EXR_OK) return status;
   if(stream==EXR_PDF_NONE) return EXR_OK;
   if(!multiply(ctm,glyph->transform,matrix)) return exr_fail(error,EXR_LIMIT,"PDF Type3 glyph transform exceeds coordinate budget");
+  if(r->callbacks.page) page_translation(glyph->transform,r->page_next,matrix,r->page_next);
   if(last && r->form_depth) {
     stream_frame *frame=r->forms[r->form_depth-1];
     frame->child=CHILD_GLYPH; frame->child_id=stream; frame->resources=resources;
@@ -1533,6 +1545,7 @@ static exr_status interpret_operation(void *context,exr_pdf_file *arena,const ch
   if(op==OP_cm) {
     if(count!=6) goto invalid;
     for(i=0;i<6;i++) if(!numeric(arena,values[i],&numbers[i])) goto invalid;
+    if(r->callbacks.page) page_translation(r->state.ctm,r->state.paint.page,numbers,r->state.paint.page);
     if(!multiply(r->state.ctm,r->state.ctm,numbers)) goto limit;
     return EXR_OK;
   }
@@ -1808,6 +1821,7 @@ static exr_status walk_content(exr_pdf_file *file,uint32_t resources,const void 
   r->state.paint.fill.space=r->state.paint.stroke.space=EXR_PDF_DEVICE_GRAY; r->state.paint.fill.alpha=r->state.paint.stroke.alpha=1;
   r->state.paint.line=(exr_vector_stroke_style){1,10,EXR_VECTOR_BUTT,EXR_VECTOR_MITER};
   identity(r->state.ctm); if(initial) memcpy(r->state.ctm,initial,sizeof(r->state.ctm)); identity(r->matrix); identity(r->line);
+  if(callbacks->page) memcpy(r->state.paint.page,callbacks->page,sizeof(r->state.paint.page));
   r->state.paint.smask=EXR_PDF_NONE; r->state.paint.intent=1; /* relative colorimetric is the PDF default */
   status=graphics ? select_device(r,EXR_PDF_DEVICE_GRAY,&r->state.fill,&local) : EXR_OK;
   if(status==EXR_OK && r->state.fill.space) {

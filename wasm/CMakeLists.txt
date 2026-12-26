@@ -77,6 +77,10 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/../src/icc.c"
 get_target_property(lcms_units exr_lcms SOURCES)
 list(FILTER lcms_units INCLUDE REGEX "/cms(gamma|intrp)[.]c$")
 set_property(SOURCE ${lcms_units} TARGET_DIRECTORY exr_lcms APPEND PROPERTY COMPILE_OPTIONS -O3)
+# The native build raises the form and annotation writer to -O2, which would
+# override the -Oz above. It has no pixel loops, so compact it here as well.
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_write.c"
+  TARGET_DIRECTORY exr_pdf_edit_objects PROPERTIES COMPILE_OPTIONS -Oz)
 # Keep range-reader rewind working across indirect fetches. With -Oz,
 # Emscripten 4.0.21 traps in read_section during a range-reader rewind.
 set_source_files_properties(

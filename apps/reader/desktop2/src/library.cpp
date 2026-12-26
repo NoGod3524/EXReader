@@ -624,7 +624,7 @@ int naturalCompare(const wstring &a,const wstring &b){
     return fa<fb?-1:fa>fb?1:0;
 }
 wstring coverKeyFor(const fs::path &path,u64 size,u64 stamp){
-    auto norm=utf8(folded(path.wstring()));
+    auto norm=utf8(pathKey(path.wstring()));
     u64 h=fnv1a64(norm.data(),norm.size());
     h^=size*0x9e3779b97f4a7c15ull;
     h^=stamp*0xbf58476d1ce4e5b9ull;
@@ -641,9 +641,9 @@ vector<fs::path> collectImportFiles(const vector<fs::path> &inputs,int &skipped,
     auto addFile=[&](const fs::path &p){
         if(out.size()>=limit){capped=true;return;}
         std::error_code ec;
-        auto norm=fs::absolute(p,ec).lexically_normal();
+        auto norm=absolutePath(p,ec);
         if(ec || !supported(norm)){++skipped;return;}
-        auto key=folded(norm.wstring());
+        auto key=pathKey(norm.wstring());
         if(seen.insert(key).second)out.push_back(std::move(norm));
     };
     auto scanDir=[&](auto &&self,const fs::path &dir,int depth)->void{
@@ -685,7 +685,7 @@ int Library::indexById(u64 id)const{
 }
 int Library::indexByPath(const fs::path &path)const{
     for(size_t i=0;i<items.size();++i)
-        if(!_wcsicmp(items[i].path.c_str(),path.c_str()))return int(i);
+        if(CompareStringOrdinal(items[i].path.c_str(),-1,path.c_str(),-1,TRUE)==CSTR_EQUAL)return int(i);
     return -1;
 }
 LibraryItem *Library::find(u64 id){
@@ -698,7 +698,7 @@ u64 Library::addOrFind(const fs::path &rawPath,bool *created){
     if(created)*created=false;
     if(rawPath.empty())return 0;
     std::error_code ec;
-    auto full=fs::absolute(rawPath,ec).lexically_normal();
+    auto full=absolutePath(rawPath,ec);
     if(ec || !supported(full))return 0;
     int existing=indexByPath(full);
     if(existing>=0){
@@ -977,7 +977,12 @@ void Library::load(){
             it.addedAt=readValue<u64>(s);
             it.lastOpened=readValue<u64>(s);
             it.coverHash=readStr(s,128);
-            if(it.path.is_absolute() && supported(it.path)){
+            // Earlier builds hashed width-folded paths. Render those covers once more.
+            if(!it.coverHash.empty() && folded(it.path.wstring())!=pathKey(it.path.wstring()) &&
+               it.coverHash!=coverKeyFor(it.path,it.size,it.stamp)){
+                it.coverHash.clear();it.coverAttempted=false;
+            }
+            if(isFullFilePath(it.path) && supported(it.path)){
                 if(!it.id)it.id=nextId++;
                 else nextId=max(nextId,it.id+1);
                 if(it.title.empty())it.title=shortTitle(it.path);
@@ -1000,7 +1005,11 @@ void Library::load(){
             }catch(...){artwork.clear();}
         }
         items=std::move(loaded);
-        refreshMissing();
+        // Check plain drive paths only. An offline share would delay startup.
+        for(auto &it:items){
+            u64 sz=0,st=0;
+            if(it.path.native()[1]==L':')it.missing=!statFile(it.path,sz,st);
+        }
     }catch(...){items.clear();nextId=1;}
 }
 

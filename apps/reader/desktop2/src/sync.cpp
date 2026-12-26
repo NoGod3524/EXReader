@@ -927,13 +927,13 @@ SyncLocalInput buildSyncInputFromDraft(const SyncLocalDraft &draft,
     std::set<string> localBooks;
     auto resolve = [&](const fs::path &p) -> string {
         if (p.empty()) return {};
-        wstring key = folded(p.wstring());
+        wstring key = pathKey(p.wstring());
         WIN32_FILE_ATTRIBUTE_DATA data{};
         if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &data) ||
             (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
             (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
             auto it = cache.find(key);
-            if (it != cache.end()) {
+            if (it != cache.end() && !it->second.legacy) {
                 in.bookIdToLocalPath.try_emplace(it->second.bookId, p);
                 return it->second.bookId;
             }
@@ -942,6 +942,10 @@ SyncLocalInput buildSyncInputFromDraft(const SyncLocalDraft &draft,
         u64 sz = (u64(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
         u64 st = (u64(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime;
         if (auto it = cache.find(key); it != cache.end() && it->second.size == sz && it->second.stamp == st) {
+            if (it->second.legacy) {
+                it->second.legacy = false;
+                idCacheUpdates[key] = it->second;
+            }
             in.bookIdToLocalPath.try_emplace(it->second.bookId, p);
             return it->second.bookId;
         }
@@ -1092,9 +1096,12 @@ SyncLocalInput buildSyncInputFromDraft(const SyncLocalDraft &draft,
 
     // 3. Annotations (incl. cross-chapter; independent of history; restricted quotes never exported).
     std::map<string, std::set<string>> presentNoteIds;
+    // Every local note ID, including notes whose saved path no longer leads to a file.
+    std::set<string> heldNoteIds;
     for (const auto &dn : draft.notes) {
         if (cancel && cancel->load()) return in;
         const auto &a = dn.ann;
+        heldNoteIds.insert(utf8(a.id));
         string bid = resolve(fs::path(a.bookKey));
         if (bid.empty()) continue;
         localBooks.insert(bid);
@@ -1143,8 +1150,8 @@ SyncLocalInput buildSyncInputFromDraft(const SyncLocalDraft &draft,
         if (!localBooks.contains(bid)) continue; // Book not present locally: preserve all remote notes.
         auto pit = presentNoteIds.find(bid);
         for (const auto &[nid, bn] : bstate.notes) {
-            if (bn.deleted) continue;
-            if (pit == presentNoteIds.end() || !pit->second.contains(nid)) {
+            if (bn.deleted || heldNoteIds.contains(nid)) continue;
+            if (pit ==presentNoteIds.end() || !pit->second.contains(nid)) {
                 auto &bs = in.snapshot.books[bid];
                 bs.bookId = bid;
                 SyncNote tomb;
@@ -1766,6 +1773,8 @@ void SyncStore::load() {
                 e.bookId = v.get("id") ? v.get("id")->asString() : string{};
                 if (!isValidBookId(e.bookId)) continue;
                 if (!parseU64Safe(v.get("size"), e.size) || !parseU64Safe(v.get("stamp"), e.stamp)) continue;
+                const auto *exact = v.get("exact");
+                e.legacy = !exact || !exact->asBool(false);
                 idCache[fromUTF8(k.c_str())] = std::move(e);
                 ++count;
             }
@@ -1824,7 +1833,7 @@ bool SyncStore::saveIdCache() const {
         if (n >= maxSyncIdCacheEntries) break;
         if (n++) out << ',';
         out << jsonEscape(k) << ":{\"id\":" << jsonEscape(e.bookId)
-            << ",\"size\":" << e.size << ",\"stamp\":" << e.stamp << '}';
+            << ",\"size\":" << e.size << ",\"stamp\":" << e.stamp << (e.legacy ? "}" : ",\"exact\":true}");
     }
     out << '}';
     return safeAtomicWrite(idCachePath(), out.str(), tempSeq.fetch_add(1), nullptr);
@@ -1833,14 +1842,14 @@ bool SyncStore::saveIdCache() const {
 string SyncStore::resolveBookId(const fs::path &path, bool *computed) {
     if (computed) *computed = false;
     if (path.empty()) return {};
-    wstring key = folded(path.wstring());
+    wstring key = pathKey(path.wstring());
     WIN32_FILE_ATTRIBUTE_DATA data{};
     if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) ||
         (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
         (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
         // File missing locally; fall back to cached ID if previously hashed.
         auto it = idCache.find(key);
-        return it != idCache.end() ? it->second.bookId : string{};
+        return it != idCache.end() && !it->second.legacy ? it->second.bookId : string{};
     }
     u64 sz = (u64(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
     u64 st = (u64(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime;

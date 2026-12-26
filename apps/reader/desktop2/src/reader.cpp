@@ -46,8 +46,87 @@ wstring oneLine(wstring s,size_t limit){
 }
 wstring folded(wstring s){
     for(auto &ch:s)if(ch>=0xff01 && ch<=0xff5e)ch-=0xfee0;
+    return pathKey(std::move(s));
+}
+wstring pathKey(wstring s){
     CharLowerBuffW(s.data(),DWORD(s.size()));
     return s;
+}
+wstring restorePathKey(const wstring &key,const wstring &fileName){
+    // Compare as strings: a folded "／" or "：" in the name would split fs::path.
+    const wstring tail=folded(fileName);
+    if(tail.empty() || key.size()<=tail.size())return key;
+    const size_t at=key.size()-tail.size();
+    if((key[at-1]!=L'\\' && key[at-1]!=L'/') || folded(key.substr(at))!=tail)return key;
+    return key.substr(0,at)+pathKey(fileName);
+}
+static bool slashAt(const wstring &s,size_t i){return i<s.size() && (s[i]==L'\\' || s[i]==L'/');}
+fs::path absolutePath(const fs::path &path,std::error_code &ec){
+    ec.clear();
+    const wstring s=path.wstring();
+    if(slashAt(s,0) && slashAt(s,1)){
+        // MinGW's fs::absolute drops one slash and turns "\\server\share" into "C:\server\share".
+        vector<wchar_t> full(32768);
+        const DWORD size=GetFullPathNameW(s.c_str(),DWORD(full.size()),full.data(),nullptr);
+        if(size && size<full.size())return wstring(full.data(),size);
+        ec=std::make_error_code(std::errc::invalid_argument);
+        return {};
+    }
+    auto full=fs::absolute(path,ec).lexically_normal();
+    return ec?fs::path{}:full;
+}
+fs::path absolutePath(const fs::path &path){
+    std::error_code ec;
+    auto full=absolutePath(path,ec);
+    return ec?path:full;
+}
+bool isFullFilePath(const fs::path &path){
+    const wstring s=path.wstring();
+    const bool extended=s.starts_with(L"\\\\?\\");
+    // Windows takes the rest of a "\\?\" path literally: no "/" and no empty names.
+    if(extended && (s.find(L'/')!=wstring::npos || s.find(L"\\\\",4)!=wstring::npos))return false;
+    auto fileAfter=[&](size_t i){return slashAt(s,i) && s.find_first_not_of(L"\\/",i)!=wstring::npos;};
+    size_t at=extended?4:0;
+    if(s.size()>at+1 && s[at+1]==L':'){
+        const wchar_t drive=s[at];
+        return ((drive>=L'A' && drive<=L'Z') || (drive>=L'a' && drive<=L'z')) && fileAfter(at+2);
+    }
+    if(extended){
+        // Of the device names, only "Volume{GUID}" and "UNC" lead to ordinary files.
+        const wstring volume=L"volume{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}",hex=L"0123456789abcdef";
+        const wstring name=pathKey(s.substr(4,volume.size()));
+        if(std::equal(name.begin(),name.end(),volume.begin(),volume.end(),[&](wchar_t c,wchar_t v){
+            return v==L'x'?hex.find(c)!=wstring::npos:c==v;
+        }))return fileAfter(4+volume.size());
+        if(!name.starts_with(L"unc\\"))return false;
+        at=8;
+    }else if(slashAt(s,0) && slashAt(s,1))at=2;
+    else return false;
+    for(int part=0;part<2;++part){ // server, share
+        const size_t end=s.find_first_of(L"\\/",at);
+        if(end==wstring::npos)return false;
+        const wstring name=s.substr(at,end-at);
+        if(name.empty() || name==L"." || name==L".." || name.find_first_of(L"<>:\"|?*")!=wstring::npos)return false;
+        at=end+1;
+    }
+    return fileAfter(at-1);
+}
+bool confirmedAbsent(const fs::path &path){
+    // An offline share or unmapped drive can answer "path not found", so check the drive first.
+    const wstring s=path.wstring();
+    size_t at=0;
+    if(slashAt(s,0) && slashAt(s,1)){
+        if(s.size()<4 || (s[2]!=L'?' && s[2]!=L'.') || !slashAt(s,3))return false;
+        at=4; // "\\?\C:\" or "\\.\C:\"
+    }
+    if(s.size()<at+3 || s[at+1]!=L':' || !slashAt(s,at+2))return false;
+    const wchar_t root[]={s[at],L':',L'\\',0};
+    const UINT drive=GetDriveTypeW(root);
+    if(drive==DRIVE_UNKNOWN || drive==DRIVE_NO_ROOT_DIR || drive==DRIVE_REMOTE)return false;
+    if(GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES)return false;
+    const DWORD code=GetLastError();
+    // Folding "？" gives a name with "?", which Windows rejects because no file can have it.
+    return code==ERROR_FILE_NOT_FOUND || code==ERROR_PATH_NOT_FOUND || code==ERROR_INVALID_NAME;
 }
 wstring shortTitle(const fs::path &path){return oneLine(path.stem().wstring());}
 wstring sizeString(u64 n){
@@ -117,16 +196,18 @@ Range PageText::word(int glyph) const{
     return r;
 }
 vector<Match> PageText::find(int page,const wstring &needle,size_t limit) const{
-    // Fold full-width Latin and ignore artificial line breaks, preserving a
-    // lookup back to the original UTF-16 offsets used by the selection UI.
+    // Fold full-width Latin and ignore artificial line breaks and soft hyphens
+    // on both sides, preserving a lookup back to the original UTF-16 offsets
+    // used by the selection UI.
+    auto ignored=[](wchar_t c){return blank(c) || c==0xad;};
     wstring target=folded(needle);
-    target.erase(std::remove_if(target.begin(),target.end(),blank),target.end());
+    target.erase(std::remove_if(target.begin(),target.end(),ignored),target.end());
     vector<Match> hits;
     if(target.empty() || plain.empty() || !limit)return hits;
     wstring haystack=folded(plain);
     vector<int> offsets;offsets.reserve(haystack.size());
     for(size_t i=0;i<haystack.size();++i){
-        if(blank(haystack[i]) || haystack[i]==0xad)continue;
+        if(ignored(haystack[i]))continue;
         haystack[offsets.size()]=haystack[i];
         offsets.push_back(int(i));
     }
@@ -163,7 +244,7 @@ class FontCatalog {
         constexpr size_t maxFaces=32u;
         auto add=[&](const fs::path &file,unsigned index=0){
             if(inputs.size()>=maxFaces)return false;
-            std::pair<wstring,unsigned> id{folded(file.wstring()),index};
+            std::pair<wstring,unsigned> id{pathKey(file.wstring()),index};
             if(seen.contains(id))return false;
             std::ifstream in(file,std::ios::binary|std::ios::ate);
             if(!in)return false;

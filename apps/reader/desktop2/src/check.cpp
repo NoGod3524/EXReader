@@ -334,6 +334,120 @@ void App::checkLibrary(const fs::path &out,const fs::path &fixtures,const std::f
             check(!disabled.remember && disabled.items.empty(),
                   "current zero-record disabled history remains disabled");
         }
+        // Full-width and ASCII file names are separate files in the library and history.
+        {
+            auto dir=fs::absolute(libState/L"width").lexically_normal();
+            const auto ascii=dir/L"A.txt",wide=dir/L"Ａ.txt",moved=dir/L"Ｂ.txt";
+            fs::create_directories(dir);
+            for(const auto &p:{ascii,wide})std::ofstream(p,std::ios::binary)<<"text";
+            check(folded(L"Ａ.TXT")==L"a.txt" && pathKey(ascii.wstring())!=pathKey(wide.wstring()) &&
+                  pathKey((dir/L"ａ.TXT").wstring())==pathKey(wide.wstring()),
+                  "path keys ignore case but keep full-width characters");
+            Library lib3(dir);
+            auto imported=lib3.importPaths({dir});
+            check(imported.added==2 && lib3.indexByPath(ascii)>=0 && lib3.indexByPath(wide)>=0 &&
+                  lib3.indexByPath(ascii)!=lib3.indexByPath(wide) &&
+                  lib3.indexByPath(dir/L"ａ.TXT")==lib3.indexByPath(wide) &&
+                  coverKeyFor(ascii,4,1)!=coverKeyFor(wide,4,1),
+                  "folder import keeps full-width and ASCII file names apart");
+            // "\\?\" starts like a network share but stays on this machine.
+            const wstring extended=L"\\\\?\\"+ascii.wstring();
+            Library lib4(dir);
+            check(lib4.importPaths({fs::path(extended)}).added==1 && lib4.items.size()==1 &&
+                  lib4.items[0].path.wstring()==extended && !lib4.items[0].missing,
+                  "library import keeps both leading backslashes of a path");
+            // Saved books keep these paths after a restart. Shares are only classified as text.
+            const wstring gone=L"\\\\?\\"+(dir/L"gone.txt").wstring();
+            const u64 goneId=lib4.addOrFind(gone);
+            LibraryItem relative;relative.id=9002;relative.path=L"A.txt";
+            lib4.items.push_back(relative);
+            check(goneId && lib4.find(goneId)->missing && lib4.save(),"save library with extended paths");
+            Library lib5(dir);lib5.load();
+            check(lib5.items.size()==2 && lib5.items[0].path.wstring()==extended &&
+                  lib5.items[0].id==lib4.items[0].id && lib5.items[1].path.wstring()==gone,
+                  "library reload keeps extended paths and drops a relative path");
+            const bool unprobed=lib5.items.size()==2 && !lib5.items[1].missing;
+            lib5.refreshMissing();
+            check(unprobed && !lib5.items[0].missing && lib5.items[1].missing,
+                  "library reload checks extended paths only on a later refresh");
+            Settings recent(dir);
+            Record entry;entry.pages=6;entry.page=4;entry.marks={1,4};
+            for(const auto &p:{fs::path(L"A.txt"),fs::path(extended)}){entry.path=p;recent.update(entry);}
+            check(recent.items.size()==2 && recent.save(),"save history with an extended path");
+            Settings recent2(dir);recent2.load();
+            check(recent2.items.size()==1 && recent2.items[0].path.wstring()==extended &&
+                  recent2.items[0].page==4 && recent2.items[0].marks==std::set<int>{1,4},
+                  "history reload keeps an extended path and drops a relative path");
+            bool fullKept=true,othersRejected=true;
+            for(const wchar_t *p:{L"C:\\A.txt",L"c:/dir/A.txt",L"\\\\server\\share\\A.txt",L"//server/share/dir/A.txt",
+                                  L"\\\\?\\C:\\dir\\A.txt",L"\\\\?\\UNC\\server\\share\\A.txt",
+                                  L"\\\\?\\Volume{01234567-89ab-cdef-0123-456789ABCDEF}\\A.txt"})
+                fullKept=fullKept && isFullFilePath(p);
+            for(const wchar_t *p:{L"",L"A.txt",L"dir\\A.txt",L"..\\A.txt",L"C:A.txt",L"\\A.txt",L"/dir/A.txt",
+                                  L"C:\\",L"1:\\A.txt",L"\\\\",L"\\\\server",L"\\\\server\\A.txt",L"\\\\server\\share\\",
+                                  L"\\\\\\server\\share\\A.txt",L"\\\\server\\\\share\\A.txt",L"\\\\ser|ver\\share\\A.txt",
+                                  L"\\\\?\\",L"\\\\?\\A.txt",L"\\\\?\\C:A.txt",L"\\\\?\\C:/A.txt",L"\\\\?\\C:\\\\A.txt",
+                                  L"\\\\?\\UNC\\server\\A.txt",L"\\\\?\\Volume{0}\\A.txt",
+                                  L"\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\A.txt",
+                                  L"\\\\.\\C:\\A.txt",L"\\\\.\\pipe\\A.txt",L"\\??\\C:\\A.txt"})
+                othersRejected=othersRejected && !isFullFilePath(p);
+            check(fullKept && othersRejected,"only full drive, volume and share paths count as saved book paths");
+            Settings states(dir);
+            states.setFlowMarks(ascii,{{{0,1},0,L"ascii"}});
+            states.setFlowMarks(wide,{{{0,2},0,L"wide"}});
+            FixedPrefs prefs;prefs.autoCrop=true;
+            states.setFixedPrefsFor(wide,prefs);
+            check(states.saveTypography() && states.saveFixedPrefs(),"save full-width and ASCII history");
+            Settings again(dir);
+            again.loadTypography();again.loadFixedPrefs();
+            again.restorePathKeys({wide});
+            auto *a=again.findFlowState(ascii),*w=again.findFlowState(wide);
+            check(a && w && a->marks.size()==1 && a->marks[0].label==L"ascii" &&
+                  w->marks.size()==1 && w->marks[0].label==L"wide" &&
+                  again.fixedPrefsFor(wide,EXR_PDF).autoCrop && !again.fixedPrefsFor(ascii,EXR_PDF).autoCrop,
+                  "bookmarks and layout stay with their exact file after reload");
+
+            // Files of an earlier build have width-folded keys and no trailer.
+            Settings old(dir);
+            old.flowStates[folded(wide.wstring())].marks={{{0,3},0,L"shared"}};
+            old.flowStates[folded(moved.wstring())].marks={{{0,4},0,L"moved"}};
+            old.fixedPrefs[folded(moved.wstring())]=prefs;
+            check(old.saveTypography() && old.saveFixedPrefs(),"write legacy history fixture");
+            for(auto name:{L"typography.dat",L"fixed_layout.dat"})
+                fs::resize_file(dir/name,fs::file_size(dir/name)-sizeof(unsigned));
+            Settings upgraded(dir);
+            upgraded.loadTypography();upgraded.loadFixedPrefs();
+            upgraded.restorePathKeys({wide,moved});
+            check(upgraded.saveTypography() && upgraded.saveFixedPrefs(),"save upgraded history");
+            Settings reopened(dir);
+            reopened.loadTypography();reopened.loadFixedPrefs();
+            auto *m=reopened.findFlowState(moved);
+            check(m && m->marks.size()==1 && m->marks[0].label==L"moved" &&
+                  reopened.fixedPrefsFor(moved,EXR_PDF).autoCrop,
+                  "legacy bookmarks and layout return to the only matching full-width file");
+            check(!reopened.findFlowState(wide) && reopened.findFlowState(ascii) && reopened.flowStates.size()==2,
+                  "ambiguous legacy bookmarks are kept without moving to another file");
+
+            // A missing share cannot confirm absence; a folded "?" can never be a real file.
+            const auto probeDir=dir/L"probe",question=dir/L"Ｃ？.txt";
+            const fs::path remote=L"\\\\127.0.0.1\\exreader-missing-share\\Ｃ.txt";
+            const fs::path device=L"\\\\?\\UNC\\127.0.0.1\\exreader-missing-share\\Ｃ.txt";
+            Settings probe(probeDir);
+            probe.flowStates[folded(remote.wstring())].marks={{{0,5},0,L"remote"}};
+            probe.flowStates[folded(device.wstring())].marks={{{0,7},0,L"device"}};
+            probe.flowStates[folded(question.wstring())].marks={{{0,6},0,L"question"}};
+            check(probe.saveTypography(),"write unconfirmed legacy history fixture");
+            fs::resize_file(probeDir/L"typography.dat",fs::file_size(probeDir/L"typography.dat")-sizeof(unsigned));
+            Settings probed(probeDir);
+            probed.loadTypography();
+            probed.restorePathKeys({remote,device,question});
+            check(!probed.findFlowState(remote) && probed.flowStates.contains(folded(remote.wstring())) &&
+                  !probed.findFlowState(device) && probed.flowStates.contains(folded(device.wstring())),
+                  "legacy bookmarks stay as saved when the old path cannot be checked");
+            auto *q=probed.findFlowState(question);
+            check(q && q->marks.size()==1 && q->marks[0].label==L"question",
+                  "legacy bookmarks return to a file whose folded name is invalid");
+        }
         auto *reloaded=lib2.find(idGuide);
         auto *reloadedJp=lib2.find(idJp);
         check(reloaded && reloaded->title==L"阅读指南 Vol 2" && reloaded->author==L"Yinuo Xu" &&

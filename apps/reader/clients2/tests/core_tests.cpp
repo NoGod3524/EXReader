@@ -324,6 +324,46 @@ void testCorruptState() {
   }
 }
 
+void testStateSizeLimit() {
+  TempDir temp;
+  const auto dir = temp.path / "data";
+  auto readState = [&] {
+    std::ifstream in(dir / "client-state.json", std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  };
+  DataStore store(dir);
+  store.load();
+  store.upsertBook(kSha1, "Book", "", "epub", 100, 1, 1);
+  Annotation note;
+  note.bookKey = "epub:" + kSha1;
+  note.kind = AnnotationKind::PageNote;
+  note.note = "original note";
+  const std::string keptId = store.addAnnotation(note, 1);
+  std::string error;
+  expect(store.save(&error) && !store.isDirty(), "state within limit saves");
+  const std::string original = readState();
+
+  note.note.assign(kMaxAnnotationNoteBytes, 'x');
+  std::vector<std::string> added;
+  for (uint64_t i = 0; i < 1024; ++i) added.push_back(store.addAnnotation(note, 2 + i));
+  expect(!store.save(&error) && store.isDirty() && store.annotations().size() == 1025,
+         "oversized state refused and edits stay dirty");
+  expectContains(error, "超过 16 MB 上限", "oversized state error");
+  expect(!original.empty() && readState() == original, "oversized save leaves state file unchanged");
+  DataStore restarted(dir);
+  expect(restarted.load(&error) && restarted.annotations().size() == 1 &&
+             restarted.findAnnotation(keptId) != nullptr,
+         "previous state reloads after refused save");
+
+  for (size_t i = 0; i < 100; ++i) store.removeAnnotation(added[i]);
+  expect(store.save(&error) && !store.isDirty(), "trimmed state saves again");
+  DataStore reloaded(dir);
+  expect(reloaded.load(&error) && reloaded.annotations().size() == 925 &&
+             reloaded.findAnnotation(added.back()) != nullptr &&
+             reloaded.findAnnotation(added.back())->note == note.note,
+         "trimmed state reloads without truncation");
+}
+
 void testStats() {
   TempDir temp;
   StatsStore stats(temp.path / "data");
@@ -650,6 +690,7 @@ int main() {
     testStore();
     testAnnotations();
     testCorruptState();
+    testStateSizeLimit();
     testStats();
     testCorruptStats();
     testComic();

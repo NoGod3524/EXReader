@@ -88,12 +88,14 @@ struct FlowBookState {
 };
 class Settings {
     fs::path base;
+    // The loaded file still uses width-folded keys from an earlier build.
+    bool legacyFlowKeys=false,legacyFixedKeys=false;
 public:
     explicit Settings(fs::path folder):base(std::move(folder)){}
     bool dark=false,sidebar=true,remember=true;
     FlowStyle globalFlow;
-    std::map<wstring,FlowBookState> flowStates; // keyed by lowercase path
-    std::map<wstring,FixedPrefs> fixedPrefs;    // keyed by lowercase path
+    std::map<wstring,FlowBookState> flowStates; // keyed by flowKey()
+    std::map<wstring,FixedPrefs> fixedPrefs;    // keyed by flowKey()
     vector<Record> items;
     void load();
     bool save()const;
@@ -101,6 +103,8 @@ public:
     bool saveTypography()const;
     void loadFixedPrefs();
     bool saveFixedPrefs()const;
+    // Moves legacy per-book state to its real path when exactly one known book can own it.
+    void restorePathKeys(const vector<fs::path> &libraryPaths);
     FixedPrefs fixedPrefsFor(const fs::path &path,exr_format kind)const;
     void setFixedPrefsFor(const fs::path &path,const FixedPrefs &p);
     void resetFixedPrefsFor(const fs::path &path);

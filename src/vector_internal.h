@@ -116,7 +116,12 @@ exr_status exr_vector_fill_blend_ex(exr_bitmap *bitmap,const exr_vector_edge *ed
   exr_raster_work *work,const exr_control *control,exr_error *error);
 exr_status exr_vector_texture_blend(exr_bitmap *target,const exr_vector_texture *source,const double matrix[6],
   double alpha,const exr_bitmap *clip,exr_blend_mode mode,exr_composite_state *state,exr_raster_work *work,const exr_control *control,exr_error *error);
+/* Sampling grid of a cropped page tile: the image translation on the buffer
+   the whole page would use, and the integer position there of target pixel
+   (0,0). The matrix argument still places the image in target pixels. */
+typedef struct { double x,y,left,top; } exr_image_grid;
+/* A NULL grid samples in target coordinates. */
 exr_status exr_vector_texture_blend_inks(exr_bitmap *target,const exr_vector_texture *source,const exr_bitmap *inks,const double matrix[6],
   double alpha,const exr_clip_mask *clip,exr_blend_mode mode,exr_composite_state *state,const int cover[4],int packed,
-  exr_raster_work *work,const exr_control *control,exr_error *error);
+  const exr_image_grid *grid,exr_raster_work *work,const exr_control *control,exr_error *error);
 #endif

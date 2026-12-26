@@ -287,6 +287,299 @@ void App::checkNotes(const fs::path &out, const fs::path &fixtures, std::ostream
               "export refuses to overwrite original document");
     }
 
+    // 1b. A locked or corrupt annotations.json must survive edits made while it cannot be read.
+    {
+        auto guardDir = workDir / L"guard";
+        fs::create_directories(guardDir);
+        const auto file = guardDir / L"annotations.json";
+        const auto pending = guardDir / L"annotations-pending.json";
+        auto pageNote = [&](const wchar_t *id, const wchar_t *text) {
+            Annotation n;
+            n.id = id;
+            n.kind = NoteKind::PageNote;
+            n.bookKey = AnnotationStore::bookKeyFor(guardDir / L"demo.pdf");
+            n.note = text;
+            return n;
+        };
+        auto writeBytes = [](const fs::path &p, const string &bytes) {
+            std::ofstream f(p, std::ios::binary | std::ios::trunc);
+            f << bytes;
+        };
+
+        {
+            AnnotationStore fresh(guardDir);
+            fresh.load();
+            check(!fresh.loadBlocked() && fresh.loadStatus() == NotesLoad::Missing &&
+                  fresh.blockedMessage().empty(), "missing annotations.json is a plain new store");
+            check(fresh.add(pageNote(L"old-1", L"原有批注")) && fresh.save() && fs::exists(file),
+                  "new annotation store saves normally");
+        }
+
+        // Locked during load, edited, restarted while still locked, then released.
+        const string original = readAllBytes(file);
+        HANDLE lock = CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (check(lock != INVALID_HANDLE_VALUE, "hold exclusive lock on annotations.json")) {
+            AnnotationStore s(guardDir);
+            s.load();
+            check(s.loadStatus() == NotesLoad::Unreadable && !s.wasCorruptOnLoad() && s.all().empty(),
+                  "locked annotations.json reported unreadable, not new or corrupt");
+            check(!s.save() && !s.isDirty() && !fs::exists(pending), "locked store without edits writes nothing");
+            s.add(pageNote(L"new-1", L"锁定期间新增"));
+            check(!s.save() && s.isDirty() && s.find(L"new-1") && fs::exists(pending) &&
+                  s.blockedMessage().find(L"已暂存") != wstring::npos,
+                  "locked store refuses save, keeps edits dirty and parks them");
+            AnnotationStore restarted(guardDir);
+            restarted.load();
+            check(restarted.loadBlocked() && restarted.isDirty() && restarted.find(L"new-1"),
+                  "parked edits survive a restart while still locked");
+            CloseHandle(lock);
+            check(readAllBytes(file) == original, "locked annotations.json bytes unchanged after edits");
+            check(s.save() && !s.loadBlocked() && !s.isDirty() && s.all().size() == 2 &&
+                  s.find(L"old-1") && s.find(L"new-1") && !fs::exists(pending),
+                  "released store merges original annotations with edits");
+            AnnotationStore merged(guardDir);
+            merged.load();
+            check(merged.loadStatus() == NotesLoad::Ready && merged.all().size() == 2 &&
+                  merged.find(L"old-1") && merged.find(L"old-1")->note == L"原有批注",
+                  "merged annotations reload from disk");
+        }
+
+        // Corrupt during load, edited, then the user restores a backup and restarts.
+        const string backup = readAllBytes(file);
+        const string bad = "{\"annotations\": [1,2,";
+        writeBytes(file, bad);
+        {
+            AnnotationStore s(guardDir);
+            s.load();
+            s.add(pageNote(L"new-2", L"损坏期间新增"));
+            check(!s.save() && !s.save() && s.wasCorruptOnLoad() && s.isDirty() && readAllBytes(file) == bad,
+                  "corrupt annotations.json is never replaced even after edits");
+            check(s.blockedMessage().find(L"annotations.json") != wstring::npos,
+                  "corrupt store explains how to recover");
+        }
+        writeBytes(file, backup);
+        {
+            AnnotationStore s(guardDir);
+            s.load();
+            check(!s.loadBlocked() && s.isDirty() && s.find(L"old-1") && s.find(L"new-2") && s.save() &&
+                  !fs::exists(pending), "restored backup merges edits parked while corrupt");
+        }
+
+        // The app reports the failure and refuses to sync unread notes as deletions.
+        writeBytes(file, bad);
+        {
+            App ui(guardDir, true);
+            ui.init(nullptr);
+            ui.saveNotes();
+            check(ui.infoTip == ui.notes.blockedMessage() && !ui.infoTip.empty(),
+                  "blocked annotation file surfaces a localized notice");
+            ui.startSyncAction(false);
+            check(ui.sync.lastError.find(L"已暂停同步") != wstring::npos && !ui.syncWorker->isBusy() &&
+                  !ui.sync.config.enabled && readAllBytes(file) == bad,
+                  "sync refuses to run while annotations are not loaded");
+        }
+    }
+
+    // 1c. A store too large to be read back must not replace the readable one.
+    {
+        auto limitDir = workDir / L"limit";
+        fs::create_directories(limitDir);
+        const auto file = limitDir / L"annotations.json";
+        App ui(limitDir, true);
+        ui.init(nullptr);
+
+        Annotation small;
+        small.id = L"keep";
+        small.kind = NoteKind::PageNote;
+        small.bookKey = AnnotationStore::bookKeyFor(limitDir / L"demo.pdf");
+        small.note = L"原有批注";
+        for (int i = 0; i < 300; ++i) {
+            AnnotationSpan sp;
+            sp.page = i;
+            small.spans.push_back(sp);
+        }
+        check(ui.notes.add(small) && ui.notes.save() && !ui.notes.saveTooLarge(), "store within limit saves");
+        const string original = readAllBytes(file);
+
+        Annotation big = small;
+        big.spans.clear();
+        big.note.assign(maxNoteTextChars, L'批');
+        constexpr int bigNotes = 1401, trimmed = 101;
+        for (int i = 0; i < bigNotes; ++i) {
+            big.id = L"big-" + to_wstring(i);
+            ui.notes.add(big);
+        }
+        ui.saveNotes();
+        check(ui.notes.saveTooLarge() && ui.notes.isDirty() && ui.notes.all().size() == size_t(bigNotes) + 1,
+              "oversized annotation save is refused and keeps edits dirty");
+        check(ui.infoTip == annotationsTooLargeText, "oversized annotation save surfaces a localized notice");
+        check(!original.empty() && readAllBytes(file) == original, "oversized save leaves annotations.json unchanged");
+        ui.startSyncAction(false);
+        check(ui.sync.lastError.find(L"已暂停同步") != wstring::npos && !ui.syncWorker->isBusy() &&
+              !ui.sync.config.enabled, "sync refuses to run while annotations cannot be saved");
+        {
+            AnnotationStore restarted(limitDir);
+            restarted.load();
+            check(restarted.loadStatus() == NotesLoad::Ready && restarted.all().size() == 1 &&
+                  restarted.find(L"keep") && restarted.find(L"keep")->spans.size() == 300,
+                  "previous annotations reload with every span after a refused save");
+        }
+
+        for (int i = 0; i < trimmed; ++i) ui.notes.remove(L"big-" + to_wstring(i), false);
+        check(ui.notes.save() && !ui.notes.isDirty() && !ui.notes.saveTooLarge(),
+              "trimmed annotation store saves again");
+        AnnotationStore reloaded(limitDir);
+        reloaded.load();
+        check(reloaded.loadStatus() == NotesLoad::Ready &&
+              reloaded.all().size() == size_t(bigNotes - trimmed) + 1 &&
+              reloaded.find(L"big-1400") && reloaded.find(L"big-1400")->note == big.note,
+              "trimmed annotation store reloads without truncation");
+    }
+
+    // 1d. Full-width and ASCII file names never share annotations.
+    {
+        auto widthDir = fs::absolute(workDir / L"width").lexically_normal();
+        const auto stateDir = widthDir / L"state";
+        const auto ascii = widthDir / L"A.txt", wide = widthDir / L"Ａ.txt";
+        auto writeText = [](const fs::path &p, const string &text) {
+            fs::create_directories(p.parent_path());
+            std::ofstream f(p, std::ios::binary | std::ios::trunc);
+            f << text;
+        };
+        writeText(ascii, "ASCII document.\n");
+        writeText(wide, "Full-width document.\n");
+        const wstring asciiKey = AnnotationStore::bookKeyFor(ascii), wideKey = AnnotationStore::bookKeyFor(wide);
+        check(asciiKey != wideKey && AnnotationStore::bookKeyFor(widthDir / L"a.TXT") == asciiKey &&
+              AnnotationStore::bookKeyFor(widthDir / L"ａ.TXT") == wideKey,
+              "annotation keys ignore case but keep full-width characters");
+        {
+            App ui(stateDir, true);
+            ui.init(nullptr);
+            ui.resize(1336, 838, 1.f);
+            for (const auto &p : {ascii, wide}) {
+                ui.open(p);
+                if (!check(ui.settle(20000) && ui.doc && ui.doc->path == p, "open full-width or ASCII document"))
+                    continue;
+                check(ui.noteResults.empty(), "document opens without notes of its look-alike");
+                auto id = ui.createPageNote(0, false);
+                ui.notes.updateNote(id, p == ascii ? L"note-for-ascii" : L"note-for-wide", NoteColor::Yellow);
+            }
+            const wstring extended = L"\\\\?\\" + ascii.wstring();
+            ui.open(extended);
+            check(ui.opening.wstring() == extended, "open keeps both leading backslashes of a path");
+            ui.closeBook();
+            ui.settle(5000);
+        }
+        AnnotationStore s(stateDir);
+        s.load();
+        const string asciiMd = s.exportMarkdown(asciiKey, L"", L"A.txt", 1, 1);
+        const string wideJson = s.exportJson(wideKey, L"", L"Ａ.txt", 1, 1);
+        check(s.indicesForBook(asciiKey).size() == 1 && s.indicesForBook(wideKey).size() == 1 &&
+              asciiMd.find("note-for-ascii") != string::npos && asciiMd.find("note-for-wide") == string::npos &&
+              wideJson.find("note-for-wide") != string::npos && wideJson.find("note-for-ascii") == string::npos &&
+              wideJson.find("exactKey") == string::npos,
+              "save, reopen and export keep full-width and ASCII notes apart");
+        wstring err;
+        const string wideBytes = readAllBytes(wide);
+        check(!s.writeExportFile(widthDir / L"ａ.TXT", wide, asciiMd, err) && readAllBytes(wide) == wideBytes &&
+              s.writeExportFile(widthDir / L"Ｂ.md", widthDir / L"B.md", asciiMd, err),
+              "note export protects the exact source file only");
+        // "\\dir\file" is a share, not "C:\dir\file". The source is only compared, never opened.
+        const auto localExport = widthDir / L"share.md";
+        check(s.writeExportFile(localExport, L"\\" + localExport.wstring().substr(2), asciiMd, err),
+              "note export tells a network source from a local file");
+
+        // Records of an earlier build: width-folded key, original file name, no exactKey.
+        const auto oldDir = widthDir / L"legacy";
+        const auto lone = widthDir / L"书（一）" / L"C.txt", twin = widthDir / L"书（二）" / L"C.txt";
+        writeText(widthDir / L"书(二)" / L"C.txt", "x");
+        auto record = [](const char *id, const fs::path &p) {
+            return string("{\"id\":\"") + id + "\",\"kind\":\"page_note\",\"docSize\":7,\"bookKey\":" +
+                   jsonEscape(folded(AnnotationStore::bookKeyFor(p))) + ",\"fileName\":" +
+                   jsonEscape(p.filename().wstring()) + "}";
+        };
+        writeText(oldDir / L"annotations.json", "{\"annotations\":[" + record("l-ascii", ascii) + "," +
+                  record("l-wide", wide) + "," + record("l-lone", lone) + "," + record("l-twin", twin) + "]}");
+        auto owns = [](const AnnotationStore &store, const fs::path &p, const wchar_t *id) {
+            auto found = store.indicesForBook(AnnotationStore::bookKeyFor(p));
+            return found.size() == 1 && store.all()[found[0]].id == id;
+        };
+        AnnotationStore old(oldDir);
+        old.load();
+        check(owns(old, ascii, L"l-ascii") && owns(old, wide, L"l-wide") && !old.isDirty(),
+              "legacy notes follow their recorded file name");
+        old.adoptLegacyNotes(lone, 8, {});
+        old.adoptLegacyNotes(twin, 7, {});
+        check(!old.isDirty() && old.indicesForBook(AnnotationStore::bookKeyFor(lone)).empty() &&
+              old.indicesForBook(AnnotationStore::bookKeyFor(twin)).empty(),
+              "ambiguous legacy notes are not assigned to another file");
+        old.adoptLegacyNotes(lone, 7, {{lone, 7}});
+        check(owns(old, lone, L"l-lone") && old.isDirty() && old.save(),
+              "legacy notes return to the matching full-width folder");
+        AnnotationStore upgraded(oldDir);
+        upgraded.load();
+        check(upgraded.all().size() == 4 && owns(upgraded, ascii, L"l-ascii") && owns(upgraded, wide, L"l-wide") &&
+              owns(upgraded, lone, L"l-lone") && upgraded.find(L"l-twin"),
+              "upgraded annotation store keeps every legacy note");
+
+        // Two folders share one width-folded key, and a missing share cannot confirm absence.
+        const auto sharedDir = widthDir / L"legacy-shared";
+        const auto left = widthDir / L"书（三）" / L"C.txt", right = widthDir / L"书（三)" / L"C.txt";
+        const fs::path remote = L"\\\\127.0.0.1\\exreader-missing-share\\书（四）\\C.txt";
+        const fs::path device = L"\\\\?\\UNC\\127.0.0.1\\exreader-missing-share\\书（四）\\C.txt";
+        check(AnnotationStore::bookKeyFor(remote) == pathKey(remote.wstring()) &&
+              AnnotationStore::bookKeyFor(device) == pathKey(device.wstring()) &&
+              AnnotationStore::bookKeyFor(L"//127.0.0.1/exreader-missing-share/x/../书（四）/C.txt") ==
+                  pathKey(remote.wstring()),
+              "annotation keys keep the server of a network share");
+        const auto missing = widthDir / L"missing.txt";
+        check(!confirmedAbsent(remote) && !confirmedAbsent(device) &&
+              !confirmedAbsent(L"//127.0.0.1/exreader-missing-share/C.txt") &&
+              !confirmedAbsent(L"\\\\.\\UNC\\127.0.0.1\\exreader-missing-share\\C.txt") &&
+              !confirmedAbsent(ascii) && !confirmedAbsent(L"\\\\?\\" + ascii.wstring()) &&
+              confirmedAbsent(missing) && confirmedAbsent(L"\\\\?\\" + missing.wstring()),
+              "only local paths are confirmed absent");
+        bool unmappedKept = !confirmedAbsent(L"missing.txt");
+        for (int i = 0; i < 26; ++i) {
+            if (GetLogicalDrives() & (1u << i)) continue;
+            const wstring file = wstring(1, wchar_t(L'a' + i)) + L":\\missing.txt";
+            unmappedKept = unmappedKept && !confirmedAbsent(file) && !confirmedAbsent(L"\\\\?\\" + file);
+        }
+        check(unmappedKept, "an unmapped drive or relative path cannot confirm absence");
+        writeText(sharedDir / L"annotations.json",
+                  "{\"annotations\":[" + record("l-shared", left) + "," + record("l-remote", remote) + "," +
+                  record("l-device", device) + "]}");
+        AnnotationStore shared(sharedDir);
+        shared.load();
+        const vector<std::pair<fs::path, u64>> bothFit{{left, 7}, {right, 7}}, unknownSize{{left, 7}, {right, 0}},
+                                               oneFits{{left, 7}, {right, 9}};
+        shared.adoptLegacyNotes(left, 7, bothFit);
+        shared.adoptLegacyNotes(right, 7, bothFit);
+        shared.adoptLegacyNotes(left, 7, unknownSize);
+        check(!shared.isDirty() && owns(shared, folded(left.wstring()), L"l-shared"),
+              "legacy notes stay as saved while several known files fit");
+        shared.adoptLegacyNotes(remote, 7, {});
+        check(!shared.isDirty() && owns(shared, folded(remote.wstring()), L"l-remote"),
+              "legacy notes stay as saved when the old path cannot be checked");
+        shared.adoptLegacyNotes(device, 7, {});
+        check(!shared.isDirty() && owns(shared, folded(device.wstring()), L"l-device"),
+              "legacy notes stay as saved for an extended network path");
+        Annotation rival;
+        rival.id = L"rival";
+        rival.kind = NoteKind::PageNote;
+        rival.bookKey = AnnotationStore::bookKeyFor(right);
+        rival.fileName = L"C.txt";
+        rival.docSize = 7;
+        shared.add(rival);
+        shared.adoptLegacyNotes(left, 7, oneFits);
+        check(owns(shared, folded(left.wstring()), L"l-shared") && owns(shared, right, L"rival"),
+              "another annotated file also keeps legacy notes unassigned");
+        shared.remove(L"rival", false);
+        shared.adoptLegacyNotes(left, 7, oneFits);
+        check(owns(shared, left, L"l-shared"), "legacy notes return to the only known file of that size");
+    }
+
     // 2. Integrated PDF tests: highlight, multiline note, page note, zoom, rotation, dark, narrow, export, reopen, history opt-out.
     bool prevDark = settings.dark;
     bool prevRemember = settings.remember;

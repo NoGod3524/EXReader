@@ -136,6 +136,9 @@ struct SyncIdCacheEntry {
     u64 size = 0;
     u64 stamp = 0;
     string bookId;
+    // Saved under a width-folded path, so it may describe a different file. Only a matching
+    // size and time make it usable, never a missing file.
+    bool legacy = false;
 };
 
 struct SyncReport {
@@ -317,7 +320,7 @@ public:
     SyncConfig config;
     SyncSnapshot baseline;
     vector<SyncConflict> conflicts;
-    std::map<wstring, SyncIdCacheEntry> idCache; // local path (folded) -> sha256 cache
+    std::map<wstring, SyncIdCacheEntry> idCache; // pathKey(local path) -> sha256 cache
     u64 seq = 0;
     u64 lastSyncAt = 0;
     wstring lastSummary;

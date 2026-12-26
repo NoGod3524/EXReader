@@ -65,10 +65,7 @@ bool atomicWriteUtf8(const fs::path &dest, const string &content, u64 seq) {
 
 bool sameNormalizedPath(const fs::path &a, const fs::path &b) {
     if (a.empty() || b.empty()) return false;
-    std::error_code ec1, ec2;
-    auto pa = fs::absolute(a, ec1).lexically_normal();
-    auto pb = fs::absolute(b, ec2).lexically_normal();
-    return folded((ec1 ? a : pa).wstring()) == folded((ec2 ? b : pb).wstring());
+    return pathKey(absolutePath(a).wstring()) == pathKey(absolutePath(b).wstring());
 }
 
 int64_t localMinutesFromSystemTime(const SYSTEMTIME &st) {
@@ -365,14 +362,20 @@ void StatsStore::load() {
         goalMinutes = int(clamp<int64_t>(v->asInt64(defaultDailyGoalMinutes),
                                          minDailyGoalMinutes, maxDailyGoalMinutes));
     }
+    std::map<wstring, wstring> restoredKeys; // width-folded key of an earlier build -> real key
     if (auto *bObj = root.get("books"); bObj && bObj->type == JsonVal::Type::Object) {
         for (const auto &[k, val] : bObj->obj) {
             if (val.type != JsonVal::Type::Object) continue;
-            wstring key = folded(fromUTF8(k.data(), k.size()));
+            wstring key = pathKey(fromUTF8(k.data(), k.size()));
             if (!isValidPathKey(key)) continue;
             BookStat bs;
-            bs.bookKey = key;
             if (auto *v = val.get("fileName")) bs.fileName = clampW(v->asWString(), 512);
+            wstring real = restorePathKey(key, bs.fileName);
+            if (real != key && !bObj->get(utf8(real))) {
+                restoredKeys[key] = real;
+                key = real;
+            }
+            bs.bookKey = key;
             if (auto *v = val.get("title")) bs.title = clampW(v->asWString(), 512);
             if (auto *v = val.get("format")) bs.format = clampW(v->asWString(), 16);
             if (auto *v = val.get("totalPages")) bs.totalPages = int(clamp<int64_t>(v->asInt64(0), 0, 200000));
@@ -410,8 +413,9 @@ void StatsStore::load() {
             if (auto *bk = val.get("books"); bk && bk->type == JsonVal::Type::Object) {
                 for (const auto &[bKeyUtf8, bVal] : bk->obj) {
                     if (bVal.type != JsonVal::Type::Object) continue;
-                    wstring bKey = folded(fromUTF8(bKeyUtf8.data(), bKeyUtf8.size()));
+                    wstring bKey = pathKey(fromUTF8(bKeyUtf8.data(), bKeyUtf8.size()));
                     if (!isValidPathKey(bKey)) continue;
+                    if (auto it = restoredKeys.find(bKey); it != restoredKeys.end()) bKey = it->second;
                     DayBookStat dbs;
                     if (auto *v = bVal.get("seconds")) dbs.seconds = min<u64>(v->asUInt64(0), 86400ull * 2ull);
                     if (auto *v = bVal.get("pageTurns")) dbs.pageTurns = int(clamp<int64_t>(v->asInt64(0), 0, 1000000));
@@ -579,7 +583,7 @@ void StatsStore::recordDuration(const LocalDate &date, const wstring &bookKey,
                                 const wstring &format, int totalPages, int page,
                                 u64 seconds, u64 epochMs, bool newSession) {
     if (seconds == 0 || !date.valid() || !isValidPathKey(bookKey)) return;
-    wstring key = folded(bookKey);
+    wstring key = pathKey(bookKey);
     string dKey = date.toKey();
     auto &ds = days[dKey];
     ds.seconds += seconds;
@@ -597,7 +601,7 @@ void StatsStore::recordPageTurn(const LocalDate &date, const wstring &bookKey,
                                 const wstring &format, int totalPages, int page,
                                 u64 epochMs) {
     if (!date.valid() || !isValidPathKey(bookKey)) return;
-    wstring key = folded(bookKey);
+    wstring key = pathKey(bookKey);
     string dKey = date.toKey();
     auto &ds = days[dKey];
     ++ds.pageTurns;
@@ -611,7 +615,7 @@ void StatsStore::recordPageTurn(const LocalDate &date, const wstring &bookKey,
 void StatsStore::updateBookMeta(const wstring &bookKey, const wstring &fileName,
                                 const wstring &title, int totalPages, int page) {
     if (!isValidPathKey(bookKey)) return;
-    wstring key = folded(bookKey);
+    wstring key = pathKey(bookKey);
     auto it = books.find(key);
     if (it == books.end()) return;
     if (!fileName.empty()) it->second.fileName = clampW(fileName, 512);
@@ -631,7 +635,7 @@ const DayStat *StatsStore::findDay(const LocalDate &d) const {
 }
 
 const BookStat *StatsStore::findBook(const wstring &bookKey) const {
-    auto it = books.find(folded(bookKey));
+    auto it = books.find(pathKey(bookKey));
     return it == books.end() ? nullptr : &it->second;
 }
 
@@ -801,7 +805,7 @@ u64 ReadingTracker::advance(StatsTime now, bool allowCredit) {
 u64 ReadingTracker::onDocumentLoaded(const wstring &key, const wstring &file, const wstring &docTitle,
                                      const wstring &fmt, int pages, int initialPage, StatsTime now) {
     u64 flushed = docLoaded ? advance(now, true) : 0;
-    bookKey = folded(key);
+    bookKey = pathKey(key);
     fileName = file;
     title = docTitle.empty() ? file : docTitle;
     format = fmt;

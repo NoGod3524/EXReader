@@ -289,20 +289,20 @@ void App::applySyncResult(const SyncResult &res) {
     std::map<wstring, const Annotation *> draftNotesById;
     if (res.draft) {
         for (const auto &it : res.draft->libraryItems) draftLibById[it.id] = &it;
-        for (const auto &r : res.draft->fixedRecords) draftFixedByPath[folded(r.path.wstring())] = &r;
+        for (const auto &r : res.draft->fixedRecords) draftFixedByPath[pathKey(r.path.wstring())] = &r;
         for (const auto &st : res.draft->flowStates) draftFlowByKey[st.flowKey] = &st;
         for (const auto &dn : res.draft->notes) draftNotesById[dn.ann.id] = &dn.ann;
     }
 
     bool dirtySettings = false, dirtyLib = false, dirtyNotes = false;
     int keptConcurrent = 0;
-    wstring activeBookKey = doc ? folded(doc->path.wstring()) : wstring{};
+    wstring activeBookKey = doc ? pathKey(doc->path.wstring()) : wstring{};
 
     for (const auto &[bid, localPath] : res.bookIdToLocalPath) {
         auto bit = res.merged.books.find(bid);
         if (bit == res.merged.books.end()) continue;
         const auto &bstate = bit->second;
-        wstring lpKey = folded(localPath.wstring());
+        wstring lpKey = pathKey(localPath.wstring());
         bool isCurrentDoc = doc && (lpKey == activeBookKey);
 
         // 1. Reading location & bookmarks (ONLY when history is enabled & not concurrently edited).
@@ -493,10 +493,15 @@ void App::applySyncResult(const SyncResult &res) {
 
     if (dirtySettings) queueSave();
     if (dirtyLib) { refreshLibraryView(false); queueLibSave(); }
-    if (dirtyNotes) queueNotesSave();
+    if (dirtyNotes) { noteSavePending = true; saveNotes(); }
     sync.saveConfig();
-    sync.saveState();
-    notice(sync.lastSummary, 3200);
+    // A stored baseline listing notes that never reached disk would delete them on the next sync.
+    if (notes.saveTooLarge()) {
+        notice(annotationsTooLargeText, 6000);
+    } else {
+        sync.saveState();
+        notice(sync.lastSummary, 3200);
+    }
     redraw();
 }
 
@@ -523,6 +528,20 @@ void App::collectSync() {
 void App::startSyncAction(bool isTest) {
     if (!syncWorker || syncWorker->isBusy()) return;
     sync.ensureIdentity();
+
+    // Notes missing from the draft are uploaded as deletions, so never sync a blocked store
+    // or one holding notes that cannot be saved and would be missing after a restart.
+    if (!isTest && (notes.loadBlocked() || notes.isDirty())) {
+        noteSavePending = true;
+        saveNotes();
+        if (notes.loadBlocked() || notes.saveTooLarge()) {
+            sync.lastError = L"已暂停同步：" +
+                (notes.loadBlocked() ? notes.blockedMessage() : wstring(annotationsTooLargeText));
+            syncStatusText = sync.lastError;
+            redraw();
+            return;
+        }
+    }
 
     // Build a candidate config WITHOUT mutating persisted sync.config during a test.
     SyncConfig cfg = sync.config;

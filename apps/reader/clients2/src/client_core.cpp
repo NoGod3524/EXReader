@@ -932,7 +932,13 @@ bool DataStore::save(std::string *error) {
       {"books", std::move(books)},
       {"annotations", std::move(annotations)},
   });
-  if (!atomicWrite(directory_ / "client-state.json", json::stringify(root, true), error)) return false;
+  const std::string text = json::stringify(root, true);
+  // load() rejects anything larger, so keep the previous readable file instead.
+  if (text.size() > kMaxStateBytes) {
+    if (error) *error = "书库与批注数据超过 16 MB 上限，新修改未保存，原文件未改动；请删减部分批注后重试";
+    return false;
+  }
+  if (!atomicWrite(directory_ / "client-state.json", text, error)) return false;
   dirty_ = false;
   return true;
 }

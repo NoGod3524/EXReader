@@ -55,14 +55,29 @@ void App::queueNotesSave() {
 
 void App::saveNotes() {
     if (hwnd) KillTimer(hwnd, 10);
-    if ((noteSavePending || notes.isDirty()) && !notes.save()) {
-        notice(L"批注未保存，请检查本地数据目录写入权限。", 3600);
+    const auto before = notes.loadStatus();
+    if (noteSavePending || notes.isDirty() || before == NotesLoad::Unreadable) {
+        const bool ok = notes.save();
+        if (notes.loadBlocked()) {
+            // Background retries stay quiet unless the reason changed.
+            if (noteSavePending || notes.loadStatus() != before) notice(notes.blockedMessage(), 6000);
+            if (hwnd && notes.loadStatus() == NotesLoad::Unreadable) SetTimer(hwnd, 10, 3000, nullptr);
+        } else {
+            if (notesLoadBlocked(before)) syncNotesPages();
+            if (notes.saveTooLarge()) notice(annotationsTooLargeText, 6000);
+            else if (!ok) notice(L"批注未保存，请检查本地数据目录写入权限。", 3600);
+            else if (notesLoadBlocked(before)) notice(L"批注文件已恢复读取，原有批注与新修改均已保留。", 3200);
+        }
     }
     noteSavePending = false;
 }
 
 void App::syncNotesPages() {
     if (!doc) { noteResults.clear(); return; }
+    vector<std::pair<fs::path, u64>> known;
+    for (const auto &it : library.items) known.emplace_back(it.path, it.size);
+    for (const auto &r : settings.items) known.emplace_back(r.path, r.size);
+    notes.adoptLegacyNotes(doc->path, doc->bytes, known);
     notes.syncForBook(currentBookKey(), *doc);
     refreshNotesView();
 }
@@ -734,9 +749,11 @@ void App::notesSidebar(float top) {
         d.dot(sideBody.cx(), mid, 26, c.hover);
         d.symbol(Icon::Note, sideBody.cx(), mid, 22, c.muted);
         bool filtering = !noteFilter.search.empty() || noteFilter.colorFilter >= 0;
-        d.text(filtering ? L"没有匹配的批注" : L"还没有高亮或笔记",
+        bool blocked = notes.loadBlocked();
+        d.text(blocked ? L"原有批注暂未载入" : filtering ? L"没有匹配的批注" : L"还没有高亮或笔记",
                box(12, mid + 34, sidebarW - 24, 26), 13, c.ink, 600, Align::Center);
-        d.text(filtering ? L"尝试清除筛选关键词" : (doc && !doc->canAnnotate ? L"此文档限制添加批注" : L"选字按 Ctrl + H 高亮，Ctrl + N 笔记"),
+        d.text(blocked ? (notes.wasCorruptOnLoad() ? L"批注文件已损坏，请从备份恢复" : L"批注文件被占用，将自动重试") :
+               filtering ? L"尝试清除筛选关键词" : (doc && !doc->canAnnotate ? L"此文档限制添加批注" : L"选字按 Ctrl + H 高亮，Ctrl + N 笔记"),
                box(10, mid + 62, sidebarW - 20, 22), 11.f, c.muted, 400, Align::Center);
         d.releaseClip();
         return;

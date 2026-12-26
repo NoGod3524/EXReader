@@ -13,6 +13,7 @@ typedef struct {
   size_t depth,group_depth;double opacity;exr_blend_mode blend,parent_blend;
   const unsigned char *soft_mask;unsigned char *soft_mask_owned;
   size_t soft_mask_width,soft_mask_height;
+  int page_grid[4],page_clip[4];
 } exr_canvas_layer;
 typedef struct exr_path_cache_entry exr_path_cache_entry;
 #define EXR_PATH_CACHE_SLOTS 8
@@ -34,7 +35,14 @@ struct exr_canvas {
   unsigned fixed_bitmap; /* Private canvas owned by fixed_render. */
   unsigned output_bitmap; /* Page pixels come from the reusable output pool. */
   unsigned partial_tile; /* Only a cropped part of a fixed page was requested. */
-  uint32_t tile_x,tile_y; /* Page pixel origin for screen-space dithering. */
+  uint32_t tile_x,tile_y; /* Page pixel origin for screen-space dithering and image sampling. */
+  /* Valid for a partial tile. The rectangles are {left,top,right,bottom} in page
+     pixels: the buffer the whole page would draw into, and its clip there. A
+     bounded group moves the image sampling grid on the page, so a tile that
+     only sees part of the group has to follow the same bounds. */
+  double page_view[2]; /* page translation before subtracting the tile origin */
+  const double *page_matrix; /* untranslated matrix, borrowed for one image call */
+  int page_grid[4],page_clip[4],saved_page_clip[160][4];
   int offset_x,offset_y; /* canvas coordinate of the active working buffer's top-left */
   size_t canvas_width,canvas_height; /* device extent, independent of the active buffer */
   exr_clip_mask *spare_masks[4]; /* released masks kept for reuse within this canvas */
