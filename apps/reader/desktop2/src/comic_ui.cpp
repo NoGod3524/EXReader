@@ -44,6 +44,13 @@ void App::applyFixedPrefs(const FixedPrefs &next, bool savePref) {
 
 void App::stepSpread(int dir) {
     if (!doc || dir == 0) return;
+    if (flowDoc()) {
+        // A search or a bookmark can put the anchor on either side.
+        // An adjacent spread always opens at its first logical page.
+        const int next = facingFlow() ? flowFirst() + 2 * dir : current + dir;
+        if (next >= 0 && next < doc->total()) jump(next, false);
+        return;
+    }
     if (!fixedPaged() || spreads.empty()) {
         jump(clamp(current + dir, 0, doc->total() - 1), false);
         return;
@@ -541,8 +548,9 @@ void App::toolbarFocus() {
         d.text(shortTitle(doc->path), title, 13, c.ink, 600);
         addHit(title, Action::Properties, doc->path.filename().wstring());
     }
-    const int at = fixedPaged() ? activeSpread() : current;
-    const int last = (fixedPaged() ? int(spreads.size()) : doc->total()) - 1;
+    const int step = facingFlow() ? 2 : 1;
+    const int at = fixedPaged() ? activeSpread() : current / step;
+    const int last = fixedPaged() ? int(spreads.size()) - 1 : (doc->total() - 1) / step;
     const bool rtl = isRTL();
     float x = start;
     button(x, Icon::Prev, Action::Prev, rtl ? L"下一页  ←" : L"上一页  ←", false, rtl ? at < last : at > 0);

@@ -607,27 +607,23 @@ bool App::flowKey(UINT vk, bool ctrl, bool shift, bool alt, int edit) {
         }
     }
     if (doc && doc->rtl && (vk == VK_LEFT || vk == VK_RIGHT)) {
-        jump(current + (vk == VK_LEFT ? 1 : -1), false);
+        stepSpread(vk == VK_LEFT ? 1 : -1);
         return true;
     }
     if (flowPaged()) {
         switch (vk) {
         case VK_LEFT:
-            jump(current - 1, false);
-            return true;
-        case VK_RIGHT:
-            jump(current + 1, false);
-            return true;
-        case VK_NEXT:
-        case VK_DOWN:
-            jump(current + 1, false);
-            return true;
         case VK_PRIOR:
         case VK_UP:
-            jump(current - 1, false);
+            stepSpread(-1);
+            return true;
+        case VK_RIGHT:
+        case VK_NEXT:
+        case VK_DOWN:
+            stepSpread(1);
             return true;
         case VK_SPACE:
-            jump(current + (shift ? -1 : 1), false);
+            stepSpread(shift ? -1 : 1);
             return true;
         default:
             break;

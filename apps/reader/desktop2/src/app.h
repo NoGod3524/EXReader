@@ -188,6 +188,7 @@ struct CachedCover {
 };
 struct UndoPosition {
     double y;float x;int page;
+    TextPos text; // Flow pages may move after a layout change.
 };
 
 class App {
@@ -288,6 +289,11 @@ class App {
     fs::path assetsFontsDir,sysFontsDir;
     bool flowDoc()const{return doc && !isFixed(doc->kind);}
     bool flowPaged()const{return flowDoc() && activeFlow.mode==FlowMode::Paged;}
+    // Use the committed geometry until the worker finishes repagination.
+    bool facingFlow()const{return flowPaged() && novelFlow() && doc->flowParams.facing;}
+    int flowFirst()const{return facingFlow() ? current - current%2 : current;}
+    int flowLast()const{return facingFlow() ? min(flowFirst()+1,doc->total()-1) : current;}
+    static constexpr float flowGutter=12.f;
     bool fixedDoc()const{return doc && isFixed(doc->kind);}
     bool fixedPaged()const{return fixedDoc() && (comic.mode==PageMode::Single || comic.mode==PageMode::Dual);}
     bool isDual()const{return fixedDoc() && comic.mode==PageMode::Dual;}
@@ -425,6 +431,7 @@ class App {
     bool wrongPass=false,reveal=false;
     int failedCode=0;
     int activeMatch=-1,matchScan=0,matchSkipped=0;
+    int matchToRestore=0; // Ordinal for the same query after repagination.
     bool searching=false,matchCapped=false,findPending=false;
     vector<Match> matches;
     vector<UndoPosition> jumps;

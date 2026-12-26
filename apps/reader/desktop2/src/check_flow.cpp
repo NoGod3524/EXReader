@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "app.h"
+#include "epub.h"
 #include <cstring>
+#include <iterator>
 
 namespace desk {
 namespace {
@@ -175,9 +177,144 @@ fs::path createLongCjkLatinEpub(const fs::path &dir, const string &opening = {})
     return writeEpub(path, files) ? path : fs::path{};
 }
 
+// A local fixture with a textless plate section. Its three images intentionally
+// share the same source byte range and are omitted from the package manifest.
+fs::path createIllustratedEpub(const fs::path &dir, bool heavy = false) {
+    auto bmp = [](unsigned w, unsigned h, unsigned channel) {
+        string s("BM");
+        const unsigned bytes = w * h * 3; // These widths are multiples of four.
+        writeU32(s, 54 + bytes); writeU32(s, 0); writeU32(s, 54);
+        writeU32(s, 40); writeU32(s, w); writeU32(s, h);
+        writeU16(s, 1); writeU16(s, 24); writeU32(s, 0); writeU32(s, bytes);
+        s.resize(54 + bytes, 0);
+        for (size_t i = 54 + channel; i < s.size(); i += 3) s[i] = char(255);
+        return s;
+    };
+    const string container = "<container xmlns='urn:oasis:names:tc:opendocument:xmlns:container' version='1.0'>"
+                             "<rootfiles><rootfile full-path='package.opf' media-type='application/oebps-package+xml'/>"
+                             "</rootfiles></container>";
+    vector<std::pair<string, string>> entries = {
+        {"mimetype", "application/epub+zip"}, {"META-INF/container.xml", container},
+        {"red.bmp", bmp(400, 600, 2)}, {"green.bmp", bmp(800, 400, 1)},
+        {"blue.bmp", bmp(600, 400, 0)}, {"icon.bmp", bmp(16, 16, 2)}
+    };
+    vector<string> parts = {
+        "<div style='text-align: center;'><img src='red.bmp'/></div>"
+        "<div style='text-align: center;'><img src='green.bmp'/></div>"
+        "<div style='text-align: center;'><img src='blue.bmp'/></div>",
+        "<div><img src='icon.bmp'/></div>",
+        "<div><img style='width:25%' src='red.bmp'/></div>",
+        "<p>Caption</p><div><img src='green.bmp'/></div>",
+        "<a href='p0.xhtml'><img src='red.bmp'/></a>",
+        "<div style='position:absolute;left:0;top:0'><img src='blue.bmp'/></div>",
+        "<div><img src='red.bmp'/><img src='blue.bmp'/></div>",
+        "<div><img src='green.bmp'/></div>"
+    };
+    if (heavy) {
+        // 17 distinct 1024-square palette images expand to 68 MiB of RGBA.
+        // The test EPUB itself is small and no large binary fixture is needed.
+        entries.resize(2);
+        parts = {"", "<p>After the plates</p>"};
+        for (unsigned i = 0; i < 17; ++i) {
+            const string name = "plate" + std::to_string(i) + ".bmp";
+            string s("BM");
+            writeU32(s, 62 + 131072); writeU32(s, 0); writeU32(s, 62);
+            writeU32(s, 40); writeU32(s, 1024); writeU32(s, 1024);
+            writeU16(s, 1); writeU16(s, 1); writeU32(s, 0); writeU32(s, 131072);
+            writeU32(s, 0); writeU32(s, 0); writeU32(s, 2); writeU32(s, 0);
+            writeU32(s, 0x00664420u + i); writeU32(s, 0x00ffffffu);
+            s.resize(62 + 131072, 0);
+            entries.emplace_back(name, std::move(s));
+            parts[0] += "<div><img src='" + name + "'/></div>";
+        }
+    }
+    string manifest, spine;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        string id = "p" + std::to_string(i);
+        string file = id + ".xhtml";
+        const bool fixed = !heavy && i + 1 == parts.size();
+        string head = fixed ? "<meta name='viewport' content='width=800,height=400'/>" : "";
+        entries.emplace_back(file, "<html xmlns='http://www.w3.org/1999/xhtml'><head><title/>" +
+                             head + "</head><body>" + parts[i] + "</body></html>");
+        manifest += "<item id='" + id + "' href='" + file + "' media-type='application/xhtml+xml'/>";
+        spine += "<itemref idref='" + id + "'" + (fixed ? " properties='rendition:layout-pre-paginated'" : "") + "/>";
+    }
+    entries.emplace_back("package.opf",
+        "<package xmlns='http://www.idpf.org/2007/opf' version='3.0' unique-identifier='uid'>"
+        "<metadata xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:identifier id='uid'>urn:exreader:plates</dc:identifier>"
+        "<dc:title>Plates</dc:title><dc:language>en</dc:language></metadata><manifest>" +
+        manifest + "</manifest><spine>" + spine + "</spine></package>");
+    auto file = dir / (heavy ? L"large-plates.epub" : L"illustrations.epub");
+    return writeEpub(file, entries) ? file : fs::path{};
+}
+
+bool checkIllustrationPixels(const fs::path &file, const fs::path &fontPath, bool heavy = false) {
+    exr_font *raw = nullptr;
+    exr_error error{};
+    if (exr_font_open(utf8(fontPath.wstring()).c_str(), &raw, &error) != EXR_OK) return false;
+    std::unique_ptr<exr_font, decltype(&exr_font_free)> font(raw, exr_font_free);
+    std::ifstream in(file, std::ios::binary);
+    vector<uchar> data{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    exr_source source{};
+    source.size = data.size();
+    source.context = &data;
+    source.read_at = [](void *ctx, uint64_t off, void *out, size_t n) -> size_t {
+        auto &v = *static_cast<const vector<uchar> *>(ctx);
+        if (off >= v.size()) return 0;
+        n = min(n, v.size() - size_t(off));
+        std::memcpy(out, v.data() + off, n);
+        return n;
+    };
+    FlowDocument flow;
+    Book book;
+    book.kind = EXR_EPUB;
+    book.path = file;
+    FlowParams p;
+    p.pageW = 800; p.pageH = 600;
+    p.style.marginH = p.style.marginV = 30;
+    if (flow.open(book, font.get(), source, data, p) != EXR_OK || book.total() < 3 ||
+        flow.pageForPos({0, 0}) != 0) return false;
+    if (heavy) {
+        if (book.total() != 18 || book.coveredTextBytes != book.sourceTextBytes) return false;
+        for (int i : {16, 0, 8, 1, 16}) {
+            Pixels thumb;
+            if (flow.posForPage(i) != TextPos{0, 0, unsigned(i + 1)} ||
+                flow.render({Work::Thumb, i, 160, 0, 0, 160, 120}, thumb, {}) != EXR_OK ||
+                thumb.bytes.size() != 160 * 120 * 4 || thumb.bytes[(60 * 160 + 80) * 4] != 32 + i)
+                return false;
+        }
+        PageText tail;
+        return flow.extract(17, tail, {}, true) == EXR_OK && tail.plain.find(L"After the plates") != wstring::npos;
+    }
+    // Expected extents after aspect-fit, with equal padding on opposing sides.
+    const int widths[] = {360, 740, 740}, heights[] = {540, 370, 493};
+    for (int i = 0; i < 3; ++i) {
+        if (flow.pageForPos({0, 0, unsigned(i+1)}) != i || flow.posForPage(i).image != unsigned(i+1)) return false;
+        Pixels page, thumb, tile;
+        if (flow.render({Work::Paint, i, 800, 0, 0, 800, 600}, page, {}) != EXR_OK ||
+            flow.render({Work::Thumb, i, 160, 0, 0, 160, 120}, thumb, {}) != EXR_OK ||
+            flow.render({Work::Paint, i, 800, 0, 260, 800, 80}, tile, {}) != EXR_OK) return false;
+        if (!std::equal(tile.bytes.begin(), tile.bytes.end(), page.bytes.begin() + 260 * 800 * 4)) return false;
+        for (const Pixels *img : {&page, &thumb}) {
+            int x0 = int(img->width), x1 = -1, y0 = int(img->height), y1 = -1;
+            for (int y = 0; y < int(img->height); ++y)
+                for (int x = 0; x < int(img->width); ++x) {
+                    auto px = img->bytes.data() + (y * img->width + x) * 4;
+                    if (px[2-i] != 255 || px[0] + px[1] + px[2] != 255 || px[3] != 255) continue;
+                    x0 = min(x0, x); x1 = max(x1, x);
+                    y0 = min(y0, y); y1 = max(y1, y);
+                }
+            const int scale = img == &page ? 1 : 5;
+            if (std::abs(x0 + x1 + 1 - int(img->width)) > 1 || std::abs(y0 + y1 + 1 - int(img->height)) > 1 ||
+                std::abs(x1 - x0 + 1 - widths[i] / scale) > 1 || std::abs(y1 - y0 + 1 - heights[i] / scale) > 1)
+                return false;
+        }
+    }
+    return true;
+}
+
 bool posInsidePage(const Paper &p, const TextPos &pos) {
-    if (p.part != pos.part) return false;
-    return pos.offset >= p.textStart && (pos.offset < p.textEnd || (p.textStart == p.textEnd && pos.offset == p.textStart));
+    return p.contains(pos);
 }
 
 } // namespace
@@ -199,12 +336,42 @@ void App::checkFlow(const fs::path &out, const fs::path &fixtures, std::ostream 
               "flow style clamps out-of-range parameters");
 
         s = FlowStyle{};
+        string css = s.buildUserCSS();
+        check(css.find("line-height:") == string::npos && css.find("p{") == string::npos,
+              "default spacing lets publisher line height and paragraph margins win");
+
+        s.lineHeight = 1.9f;
+        css = s.buildUserCSS();
+        check(css.find("line-height:1.90!important") != string::npos && css.find("p{") == string::npos,
+              "line height alone preserves publisher margins and indent");
+
+        s = FlowStyle{};
+        s.paraSpacing = 0.f;
+        css = s.buildUserCSS();
+        check(css.find("margin-top:0!important;margin-bottom:0.00em!important") != string::npos &&
+              css.find("line-height:") == string::npos && css.find("text-indent:") == string::npos,
+              "zero paragraph spacing preserves publisher line height and indent");
+
+        s = FlowStyle{};
+        s.indent = 0;
+        css = s.buildUserCSS();
+        check(css.find("p{text-indent:0em!important}") != string::npos &&
+              css.find("line-height:") == string::npos,
+              "indent alone preserves publisher spacing");
+
+        s = FlowStyle{};
+        s.publisherCss = false;
+        css = s.buildUserCSS();
+        check(css.find("line-height:") != string::npos && css.find("margin-bottom:") != string::npos,
+              "disabling publisher CSS applies reader spacing");
+
+        s = FlowStyle{};
         s.theme = ReaderTheme::Sepia;
         s.indent = 2;
         s.align = TextAlignMode::Justify;
         s.cjkFont = 2;
         s.latinFont = 1;
-        string css = s.buildUserCSS();
+        css = s.buildUserCSS();
         check(css.find("letter-spacing") == string::npos &&
               css.find("text-indent:2em!important") != string::npos &&
               css.find("text-align:justify!important") != string::npos &&
@@ -684,6 +851,79 @@ void App::checkFlow(const fs::path &out, const fs::path &fixtures, std::ostream 
         settle(10000);
     }
 
+    // Image-only chapters may have several bookmarks at one UTF-8 offset.
+    {
+        const auto plates = createIllustratedEpub(out / L"flow-test");
+        if (!check(!plates.empty(), "write a synthetic illustrated EPUB")) return;
+        check(checkIllustrationPixels(plates, assetsFontsDir / L"NotoSans-Regular.ttf"),
+              "each full plate, tile and thumbnail is centered, uncropped and aspect-correct");
+        const auto heavy = createIllustratedEpub(out / L"flow-test", true);
+        check(!heavy.empty() && checkIllustrationPixels(heavy, assetsFontsDir / L"NotoSans-Regular.ttf", true),
+              "oversized chapter streams full-resolution plates and can seek backward within the image budget");
+        const auto state = out / L"plate-state";
+        App app(state, true);
+        app.init(nullptr);
+        app.settings.remember = true;
+        app.settings.globalFlow.mode = FlowMode::Paged;
+        app.resize(1180, 800, 1.f);
+        app.open(plates);
+        if (!check(app.settle(30000) && app.flowDoc() && app.doc->total() >= 10,
+                   "open illustrated EPUB and controls")) return;
+        auto exact = [](const App &a) {
+            bool ok = a.doc && a.doc->total() >= 10;
+            std::set<int> ordinary;
+            if (ok) {
+                for (int i = 0; i < a.doc->total(); ++i) {
+                    const auto &p = a.doc->pages[i];
+                    if (i < 3) {
+                        ok = ok && p.part == 0 && p.textStart == 0 && p.textEnd == 0 &&
+                             p.image == unsigned(i + 1);
+                    } else if (p.part >= 1 && !p.image) ordinary.insert(p.part);
+                    else ok = false;
+                }
+            }
+            return ok && ordinary.size() == 7 && a.doc->sourceTextBytes == a.doc->coveredTextBytes;
+        };
+        check(exact(app), "only plain independent illustrations become plates, preserving source bytes");
+        app.jump(1, false);
+        app.bookmark(1);
+        app.jump(2, false);
+        app.bookmark(2);
+        auto anchored = [](const App &a) {
+            return a.current == 2 && a.currentTextPos() == TextPos{0, 0, 3} && a.flowMarks.size() == 2 &&
+                   a.flowMarks[0].page == 1 && a.flowMarks[0].pos == TextPos{0, 0, 2} &&
+                   a.flowMarks[1].page == 2 && a.flowMarks[1].pos == TextPos{0, 0, 3};
+        };
+        auto style = app.activeFlow;
+        style.fontSize = 26;
+        app.applyFlowStyle(style, false, true);
+        check(app.settle(30000) && anchored(app), "reflow preserves two zero-byte illustration bookmarks");
+        app.resize(820, 1040, 1.f);
+        check(app.settle(30000) && exact(app) && anchored(app), "portrait resize preserves plate order and anchors");
+        app.shot(out / L"flow-plates.png");
+        app.closeBook();
+        app.settle(10000);
+        App reopened(state, true);
+        reopened.init(nullptr);
+        reopened.resize(1380, 820, 1.f);
+        reopened.open(plates);
+        check(reopened.settle(30000) && exact(reopened) && anchored(reopened),
+              "reopening restores the third illustration and both distinct bookmarks");
+        reopened.closeBook();
+        reopened.settle(10000);
+        // A partially written optional trailer must not erase legacy text positions.
+        const auto file = state / L"typography.dat";
+        std::error_code ec;
+        const auto size = fs::file_size(file, ec);
+        if (!ec && size > 0) fs::resize_file(file, size - 1, ec);
+        Settings partial(state);
+        partial.remember = true;
+        partial.loadTypography();
+        auto base = partial.findFlowState(plates);
+        check(!ec && base && base->pos == TextPos{0, 0} && base->marks.size() == 2 &&
+              base->marks[0].pos == TextPos{0, 0}, "truncated plate ordinals preserve legacy history");
+    }
+
     // Reading view: direction and novel mode belong to one book, never to the typography.
     {
         const auto viewState = out / L"view-state";
@@ -755,10 +995,85 @@ void App::checkFlow(const fs::path &out, const fs::path &fixtures, std::ostream 
               app.activeFlow.indent == 2 && app.settings.globalFlow == global &&
               app.doc->coveredTextBytes == app.doc->sourceTextBytes,
               "novel mode reflows this book for comfort and leaves global settings alone");
+        const auto novelCss = app.activeFlow.buildUserCSS();
+        check(novelCss.find("line-height:") != string::npos && novelCss.find("margin-bottom:") != string::npos &&
+              novelCss.find("text-indent:2em!important") != string::npos,
+              "novel mode applies its line height, paragraph spacing and indent");
         check(posInsidePage(app.doc->pages[app.current], anchor) && app.flowMarks.size() == 1 &&
               app.flowMarks[0].page == app.current, "novel mode keeps the reading position and bookmark");
         app.key(VK_ESCAPE, false, false, false);
         app.shot(out / L"view-02-novel.png");
+
+        if (check(app.facingFlow() && app.doc->total() > 5, "wide landscape novels show facing text pages")) {
+            const int savedPage = app.current;
+            const auto pinned = app.pinnedTextPos;
+            app.jump(3, false);
+            bool ok = app.settle(15000) && app.current == 3 && app.flowFirst() == 2 && app.flowLast() == 3;
+            const Rect left = app.paperRect(2), right = app.paperRect(3);
+            ok = ok && left.l >= app.viewport.l && left.r < right.l && right.r <= app.viewport.r &&
+                 app.pageAtPoint({left.cx(), left.cy()}) == 2 && app.pageAtPoint({right.cx(), right.cy()}) == 3;
+            check(ok, "exact jump to right column preserves page and both columns fit the window");
+            for (int i : {2, 3}) {
+                const auto it = app.texts.find(i);
+                bool hit = false;
+                if (it != app.texts.end() && it->second.text) {
+                    for (const auto &g : it->second.text->glyphs) {
+                        auto caret = app.hitText(app.screenPoint(i, {g.area.cx(), g.area.cy()}), true);
+                        if (caret.valid() && caret.page == i) { hit = true; break; }
+                    }
+                }
+                check(hit, i == 2 ? "left column glyph hit testing" : "right column glyph hit testing");
+            }
+            app.key(VK_NEXT, false, false, false);
+            bool pairs = app.current == 4;
+            app.key(VK_LEFT, false, false, false);
+            pairs = pairs && app.current == 2;
+            app.mouse = app.center();
+            app.wheel(-1, false);
+            pairs = pairs && app.current == 4;
+            tap({app.viewport.l + 5, app.viewport.cy()});
+            pairs = pairs && app.current == 2;
+            app.jump(1);
+            app.restoreJump();
+            check(pairs && app.current == 2, "keyboard, wheel, margin taps and history respect paired pages");
+            const int endPage = app.doc->total() - 1;
+            app.jump(endPage, false);
+            app.stepSpread(1);
+            check(app.current == endPage && app.flowLast() == endPage &&
+                  (endPage % 2 || std::fabs(app.paperRect(endPage).cx() - app.viewport.cx()) < 1.f),
+                  "last spread stays in bounds and a lone final page is centered");
+            app.jump(savedPage, false);
+            app.pinnedTextPos = pinned;
+            auto beforeJump = app.currentTextPos();
+            app.jump(0);
+            app.resize(1000, 838, 1.f);
+            app.settle(30000);
+            app.restoreJump();
+            check(app.settle(15000) && !app.facingFlow() && app.doc->pages[app.current].contains(beforeJump),
+                  "back after a width change returns to the same passage");
+            app.resize(1600, 838, 1.f);
+            app.settle(30000);
+            app.toggleSide(true);
+            check(app.settle(30000) && app.facingFlow(), "a wide novel can share the screen with a sidebar");
+            app.beginSearch();
+            app.find(L"typography");
+            if (check(app.settle(30000) && !app.facingFlow() && app.matches.size() >= 3,
+                      "the wider search panel can switch the novel to one column")) {
+                app.goMatch(2);
+                app.resize(1820, 838, 1.f);
+                check(app.settle(30000) && app.facingFlow() && app.activeMatch == 2 &&
+                      app.matches.size() >= 3 && app.current == app.matches[2].page,
+                      "crossing the spread threshold keeps the selected search occurrence");
+            }
+            app.endSearch();
+            app.settle(30000);
+            if (app.visibleSidebar) app.toggleSide();
+            app.resize(1336, 838, 1.f);
+            app.settle(30000);
+            app.jump(savedPage, false);
+            app.pinnedTextPos = pinned;
+            app.settle(15000);
+        }
 
         bool fits = true;
         for (int width : {779, 800, 1000, 1336}) {
@@ -780,6 +1095,7 @@ void App::checkFlow(const fs::path &out, const fs::path &fixtures, std::ostream 
 
         app.resize(810, 520, 1.f);
         app.settle(30000);
+        check(!app.facingFlow() && app.flowPaged(), "narrow novel windows return to single-page reading");
         app.doAction(Action::ViewOpen);
         app.shot(out / L"view-03-narrow-panel.png");
         check(app.popupRect.l >= 0 && app.popupRect.t >= 0 && app.popupRect.r <= app.W && app.popupRect.b <= app.H,
@@ -807,7 +1123,7 @@ void App::checkFlow(const fs::path &out, const fs::path &fixtures, std::ostream 
         app.settle(15000);
         const double from = app.offsetY;
         app.key(VK_NEXT, false, false, false);
-        check(!app.flowPaged() && app.focusView() && app.offsetY > from &&
+        check(!app.flowPaged() && !app.doc->flowParams.facing && app.focusView() && app.offsetY > from &&
               std::fabs(app.pages[1].top - app.pages[0].top - app.pages[0].h) < .01,
               "Ctrl+Shift+H switches novel mode to seamless vertical scrolling");
         app.settle(15000);
@@ -821,7 +1137,7 @@ void App::checkFlow(const fs::path &out, const fs::path &fixtures, std::ostream 
         app.settle(15000);
         app.key(VK_LEFT, false, false, false);
         app.settle(15000);
-        check(independent && app.current == 1 && !app.settings.globalFlow.verticalRL,
+        check(independent && !app.facingFlow() && app.current == 1 && !app.settings.globalFlow.verticalRL,
               "page direction and CJK vertical writing change independently");
         app.shot(out / L"view-05-novel-vertical-writing.png");
         app.doAction(Action::TypoVertical);
@@ -833,6 +1149,18 @@ void App::checkFlow(const fs::path &out, const fs::path &fixtures, std::ostream 
         const float ownSize = app.activeFlow.fontSize;
         check(app.bookView.ownNovel && app.settings.styleFor(epubPath).fontSize == global.fontSize &&
               app.settings.globalFlow == global, "novel adjustments stay out of the saved typography");
+        app.setAcross(false);
+        app.setAcross(true);
+        check(app.settle(30000) && app.facingFlow() && app.currentFlowParams().sameLayout(app.doc->flowParams),
+              "two quick direction changes keep the last choice and manual novel style");
+        app.scheduleRelayout(false, true);
+        const int editedPage = app.record.marks.contains(1) ? 2 : 1;
+        app.jump(editedPage, false);
+        const auto editedPos = app.currentTextPos();
+        app.bookmark(editedPage);
+        check(app.settle(30000) && app.currentTextPos() == editedPos && app.flowMarks.size() == 2 &&
+              app.record.marks.contains(app.current), "a pending layout preserves later jumps and bookmark edits");
+        if (app.record.marks.contains(app.current)) app.bookmark(app.current);
         const TextPos last = app.currentTextPos();
         app.closeBook();
         app.settle(10000);

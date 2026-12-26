@@ -525,12 +525,10 @@ void App::doAction(Action a,int arg){
         }break;
     case Action::Sidebar:toggleSide();break;
     case Action::Prev:
-        if(fixedDoc())stepSpread(isRTL()?1:-1);
-        else jump(current+(isRTL()?1:-1),false);
+        stepSpread(isRTL()?1:-1);
         break;
     case Action::Next:
-        if(fixedDoc())stepSpread(isRTL()?-1:1);
-        else jump(current+(isRTL()?-1:1),false);
+        stepSpread(isRTL()?-1:1);
         break;
     case Action::Page:requestEdit(Edit::Page);break;
     case Action::ZoomIn:zoomBy(1,center());break;
@@ -727,12 +725,10 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
     case VK_F3:if(tab!=Tab::Search)beginSearch();else goMatch(activeMatch+(shift?-1:1));break;
     case VK_F4:toggleSide();break;
     case VK_LEFT:
-        if(fixedDoc())stepSpread(isRTL()?1:-1);
-        else jump(current-1,false);
+        stepSpread(isRTL()?1:-1);
         break;
     case VK_RIGHT:
-        if(fixedDoc())stepSpread(isRTL()?-1:1);
-        else jump(current+1,false);
+        stepSpread(isRTL()?-1:1);
         break;
     case VK_HOME:jump(0);break;
     case VK_END:jump(doc->total()-1);break;
@@ -775,7 +771,7 @@ void App::wheel(float n,bool horizontal){
         }
         if(visibleSidebar && mouse.x<sidebarW){adjustSide(-n*83);return;}
         if(flowPaged() && !horizontal){
-            if(int turn=wheelTurn(n))jump(current-turn,false);
+            if(int turn=wheelTurn(n))stepSpread(-turn);
             return;
         }
         if(fixedPaged() && !horizontal){

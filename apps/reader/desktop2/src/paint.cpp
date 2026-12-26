@@ -240,7 +240,7 @@ void App::footer(){
     auto &c=colors;float y=H-30;
     if(focusView()){
         d.fill(box(0,H-4,W,4),c.border);
-        d.fill(box(0,H-4,W*float((current+1.)/doc->total()),4),c.brand);
+        d.fill(box(0,H-4,W*float((flowLast()+1.)/doc->total()),4),c.brand);
         return;
     }
     d.fill(box(0,y,W,30),c.panel);d.fill(box(0,y,W,1),c.border);
@@ -647,12 +647,21 @@ void App::canvas(){
     d.fill(viewport,bgCanvas);d.clip(viewport);
     int last=current;
     if(flowPaged()){
-        Rect r=paperRect(current);
-        if(!novel)d.shadow(r,2,activeFlow.colors().isDark?2.f:1.f);
-        d.fill(r,bgPage);
-        d.clip(intersected(r,viewport));
-        pageImage(current,r);
-        d.releaseClip();
+        const int first=flowFirst();
+        last=flowLast();
+        for(int i=first;i<=last;++i){
+            Rect r=paperRect(i);
+            if(!novel)d.shadow(r,2,activeFlow.colors().isDark?2.f:1.f);
+            d.fill(r,bgPage);
+            d.clip(intersected(r,viewport));
+            pageImage(i,r);
+            d.releaseClip();
+        }
+        if(first!=last){
+            const auto r=paperRect(first);
+            d.line(viewport.cx(),r.t+activeFlow.marginV,viewport.cx(),r.b-activeFlow.marginV,
+                   activeFlow.colors().ink,1.f,.10f);
+        }
     }else if(fixedPaged()){
         int si=activeSpread();
         if(si>=0 && si<int(spreads.size())){
@@ -700,6 +709,9 @@ void App::canvas(){
             int si=activeSpread();
             if(si+1<int(spreads.size()))for(int p:spreads[si+1].pages)nearby.push_back(p);
             if(si>0)for(int p:spreads[si-1].pages)nearby.push_back(p);
+        }else if(facingFlow()){
+            const int first=flowFirst();
+            nearby={last+1,last+2,first-1,first-2};
         }else{
             nearby.push_back(last+1);
             nearby.push_back(visibleFirst());

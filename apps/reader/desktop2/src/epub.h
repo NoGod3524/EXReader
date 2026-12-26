@@ -12,7 +12,16 @@ class FlowDocument {
     Owned<exr_publication,exr_publication_free> publication{nullptr,exr_publication_free};
     Owned<exr_document,exr_document_free> document{nullptr,exr_document_free};
     Owned<exr_layout,exr_layout_free> layout{nullptr,exr_layout_free};
-    struct Span { size_t chapter,page,start,end; };
+    // The pager borrows the document. Use one cached page when retaining all
+    // the decoded images of a chapter would exceed the SDK's memory budget.
+    Owned<exr_pager,exr_pager_free> pager{nullptr,exr_pager_free};
+    std::set<size_t> pagedParts;
+    struct Plate { exr_box box; unsigned width, height; };
+    struct Span {
+        size_t chapter,page,start,end;
+        size_t imageResource=SIZE_MAX;
+        unsigned image=0;
+    };
     struct TocItem { size_t part,offset; string fragment; wstring title; int depth; };
     vector<Span> pages;
     vector<TocItem> tocItems;
@@ -34,6 +43,9 @@ class FlowDocument {
     static bool cancelled(const exr_control &c){return c.cancelled && c.cancelled(c.context);}
     exr_layout_config makeConfig(exr_control control)const;
     exr_status select(size_t part,exr_control control);
+    exr_status pageView(const Span &span,exr_control ctrl,const exr_layout *&view,size_t &local);
+    static bool collectPlates(const exr_layout *view,size_t first,vector<Plate> &plates);
+    vector<Span> illustrationPages(const vector<Plate> &plates,exr_control control)const;
     exr_status paginate(Book &book,const FlowParams &nextParams,exr_font *nextFont,
                         exr_control control,bool initial);
     wstring snippetFromText(size_t part,size_t offset)const;

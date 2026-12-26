@@ -136,6 +136,9 @@ struct Paper {
     // Reflowable page source range (normalized UTF-8 bytes in part); unused for fixed docs.
     int part=-1;
     size_t textStart=0,textEnd=0;
+    unsigned image=0;
+    TextPos startPos() const {return {part,textStart,image};}
+    bool contains(TextPos pos) const {return pos.matches(part,textStart,textEnd,image);}
     float w(int rotation) const { return float(rotation%2 ? height : width); }
     float h(int rotation) const { return float(rotation%2 ? width : height); }
     // Render and hit-test in the same already-cropped, unit-scale viewport.
