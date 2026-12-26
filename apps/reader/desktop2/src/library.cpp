@@ -982,7 +982,7 @@ void Library::load(){
                it.coverHash!=coverKeyFor(it.path,it.size,it.stamp)){
                 it.coverHash.clear();it.coverAttempted=false;
             }
-            if(it.path.is_absolute() && supported(it.path)){
+            if(isFullFilePath(it.path) && supported(it.path)){
                 if(!it.id)it.id=nextId++;
                 else nextId=max(nextId,it.id+1);
                 if(it.title.empty())it.title=shortTitle(it.path);
@@ -1005,7 +1005,11 @@ void Library::load(){
             }catch(...){artwork.clear();}
         }
         items=std::move(loaded);
-        refreshMissing();
+        // Check plain drive paths only. An offline share would delay startup.
+        for(auto &it:items){
+            u64 sz=0,st=0;
+            if(it.path.native()[1]==L':')it.missing=!statFile(it.path,sz,st);
+        }
     }catch(...){items.clear();nextId=1;}
 }
 

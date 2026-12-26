@@ -368,7 +368,7 @@ void Settings::load(){
                    r.zoom<Zoom::Free || r.zoom>Zoom::Width)return;
                 r.fraction=clamp(r.fraction,0.f,1.f);r.pan=clamp(r.pan,0.f,1.f);r.ratio=clamp(r.ratio,.1f,8.f);
                 for(unsigned k=0;k<markCount;++k){int p=readValue<int>(stream);if(p>=0&&p<r.pages)r.marks.insert(p);}
-                if(r.path.is_absolute() && supported(r.path))
+                if(isFullFilePath(r.path) && supported(r.path))
                     records.push_back(std::move(r));
             }
             // Optional bitmap after legacy records. Only explicit image-ZIP opens set it.

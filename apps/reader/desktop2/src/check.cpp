@@ -356,6 +356,42 @@ void App::checkLibrary(const fs::path &out,const fs::path &fixtures,const std::f
             check(lib4.importPaths({fs::path(extended)}).added==1 && lib4.items.size()==1 &&
                   lib4.items[0].path.wstring()==extended && !lib4.items[0].missing,
                   "library import keeps both leading backslashes of a path");
+            // Saved books keep these paths after a restart. Shares are only classified as text.
+            const wstring gone=L"\\\\?\\"+(dir/L"gone.txt").wstring();
+            const u64 goneId=lib4.addOrFind(gone);
+            LibraryItem relative;relative.id=9002;relative.path=L"A.txt";
+            lib4.items.push_back(relative);
+            check(goneId && lib4.find(goneId)->missing && lib4.save(),"save library with extended paths");
+            Library lib5(dir);lib5.load();
+            check(lib5.items.size()==2 && lib5.items[0].path.wstring()==extended &&
+                  lib5.items[0].id==lib4.items[0].id && lib5.items[1].path.wstring()==gone,
+                  "library reload keeps extended paths and drops a relative path");
+            const bool unprobed=lib5.items.size()==2 && !lib5.items[1].missing;
+            lib5.refreshMissing();
+            check(unprobed && !lib5.items[0].missing && lib5.items[1].missing,
+                  "library reload checks extended paths only on a later refresh");
+            Settings recent(dir);
+            Record entry;entry.pages=6;entry.page=4;entry.marks={1,4};
+            for(const auto &p:{fs::path(L"A.txt"),fs::path(extended)}){entry.path=p;recent.update(entry);}
+            check(recent.items.size()==2 && recent.save(),"save history with an extended path");
+            Settings recent2(dir);recent2.load();
+            check(recent2.items.size()==1 && recent2.items[0].path.wstring()==extended &&
+                  recent2.items[0].page==4 && recent2.items[0].marks==std::set<int>{1,4},
+                  "history reload keeps an extended path and drops a relative path");
+            bool fullKept=true,othersRejected=true;
+            for(const wchar_t *p:{L"C:\\A.txt",L"c:/dir/A.txt",L"\\\\server\\share\\A.txt",L"//server/share/dir/A.txt",
+                                  L"\\\\?\\C:\\dir\\A.txt",L"\\\\?\\UNC\\server\\share\\A.txt",
+                                  L"\\\\?\\Volume{01234567-89ab-cdef-0123-456789ABCDEF}\\A.txt"})
+                fullKept=fullKept && isFullFilePath(p);
+            for(const wchar_t *p:{L"",L"A.txt",L"dir\\A.txt",L"..\\A.txt",L"C:A.txt",L"\\A.txt",L"/dir/A.txt",
+                                  L"C:\\",L"1:\\A.txt",L"\\\\",L"\\\\server",L"\\\\server\\A.txt",L"\\\\server\\share\\",
+                                  L"\\\\\\server\\share\\A.txt",L"\\\\server\\\\share\\A.txt",L"\\\\ser|ver\\share\\A.txt",
+                                  L"\\\\?\\",L"\\\\?\\A.txt",L"\\\\?\\C:A.txt",L"\\\\?\\C:/A.txt",L"\\\\?\\C:\\\\A.txt",
+                                  L"\\\\?\\UNC\\server\\A.txt",L"\\\\?\\Volume{0}\\A.txt",
+                                  L"\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\A.txt",
+                                  L"\\\\.\\C:\\A.txt",L"\\\\.\\pipe\\A.txt",L"\\??\\C:\\A.txt"})
+                othersRejected=othersRejected && !isFullFilePath(p);
+            check(fullKept && othersRejected,"only full drive, volume and share paths count as saved book paths");
             Settings states(dir);
             states.setFlowMarks(ascii,{{{0,1},0,L"ascii"}});
             states.setFlowMarks(wide,{{{0,2},0,L"wide"}});

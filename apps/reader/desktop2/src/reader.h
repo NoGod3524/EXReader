@@ -67,6 +67,9 @@ wstring restorePathKey(const wstring &key,const wstring &fileName);
 fs::path absolutePath(const fs::path &path);
 // Same, but reports a failure in ec and returns an empty path, like fs::absolute.
 fs::path absolutePath(const fs::path &path,std::error_code &ec);
+// True for a full path to a file on a drive, volume or share, with or without "\\?\".
+// Works on the text only. MinGW's is_absolute rejects every path with a leading "\\".
+bool isFullFilePath(const fs::path &path);
 // True only when Windows confirms that nothing exists at the path. A denied, busy or
 // offline location proves nothing and returns false. Only full paths on a present local
 // drive are probed, never UNC paths or mapped network drives.

@@ -80,6 +80,37 @@ fs::path absolutePath(const fs::path &path){
     auto full=absolutePath(path,ec);
     return ec?path:full;
 }
+bool isFullFilePath(const fs::path &path){
+    const wstring s=path.wstring();
+    const bool extended=s.starts_with(L"\\\\?\\");
+    // Windows takes the rest of a "\\?\" path literally: no "/" and no empty names.
+    if(extended && (s.find(L'/')!=wstring::npos || s.find(L"\\\\",4)!=wstring::npos))return false;
+    auto fileAfter=[&](size_t i){return slashAt(s,i) && s.find_first_not_of(L"\\/",i)!=wstring::npos;};
+    size_t at=extended?4:0;
+    if(s.size()>at+1 && s[at+1]==L':'){
+        const wchar_t drive=s[at];
+        return ((drive>=L'A' && drive<=L'Z') || (drive>=L'a' && drive<=L'z')) && fileAfter(at+2);
+    }
+    if(extended){
+        // Of the device names, only "Volume{GUID}" and "UNC" lead to ordinary files.
+        const wstring volume=L"volume{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}",hex=L"0123456789abcdef";
+        const wstring name=pathKey(s.substr(4,volume.size()));
+        if(std::equal(name.begin(),name.end(),volume.begin(),volume.end(),[&](wchar_t c,wchar_t v){
+            return v==L'x'?hex.find(c)!=wstring::npos:c==v;
+        }))return fileAfter(4+volume.size());
+        if(!name.starts_with(L"unc\\"))return false;
+        at=8;
+    }else if(slashAt(s,0) && slashAt(s,1))at=2;
+    else return false;
+    for(int part=0;part<2;++part){ // server, share
+        const size_t end=s.find_first_of(L"\\/",at);
+        if(end==wstring::npos)return false;
+        const wstring name=s.substr(at,end-at);
+        if(name.empty() || name==L"." || name==L".." || name.find_first_of(L"<>:\"|?*")!=wstring::npos)return false;
+        at=end+1;
+    }
+    return fileAfter(at-1);
+}
 bool confirmedAbsent(const fs::path &path){
     // An offline share or unmapped drive can answer "path not found", so check the drive first.
     const wstring s=path.wstring();
