@@ -2119,6 +2119,13 @@ struct PlacedGlyphItem {
     image_box: Option<(usize, Option<usize>, f32, f32, bool, u32)>,
 }
 
+impl PlacedGlyphItem {
+    /// A break of the markup, and neither a source newline nor a hyphen.
+    fn markup_break(&self) -> bool {
+        self.mandatory_break && self.glyph.codepoint == 0xa && self.glyph.start == self.glyph.end
+    }
+}
+
 pub(crate) struct FlowBuilder<'a> {
     source: Box<dyn FlowSource + 'a>,
     page_images: Option<std::rc::Rc<PageImages>>,
@@ -4243,7 +4250,7 @@ impl<'a> FlowBuilder<'a> {
         self.protect_spaces(&mut items, &head);
         // Text after a markup break starts a new boundary context.
         for i in 1..items.len() {
-            if items[i - 1].mandatory_break && items[i - 1].glyph.start == items[i - 1].glyph.end {
+            if items[i - 1].markup_break() {
                 items[i].glyph.boundaries &= u32::from(BOUNDARY_GRAPHEME);
             }
         }
@@ -4398,7 +4405,7 @@ impl<'a> FlowBuilder<'a> {
             // of a line it has nothing to flush. Preserve source newlines,
             // which have non-empty byte ranges, including in preformatted text.
             let first = &items[cursor];
-            if first.mandatory_break && first.glyph.start == first.glyph.end {
+            if first.markup_break() {
                 cursor += 1;
                 continue;
             }
@@ -4424,6 +4431,8 @@ impl<'a> FlowBuilder<'a> {
             let block_st = &style;
             self.prune_floats();
             let beside = !self.floats.is_empty();
+            // Another corridor needs the text without the hyphen of this one.
+            let unbroken = beside.then(|| Arc::clone(&items));
             let (cor_x, cor_w) = if beside {
                 let first = &items[cursor].glyph;
                 let height = slot_height.unwrap_or_else(|| self.item_height(first).0);
@@ -4498,22 +4507,34 @@ impl<'a> FlowBuilder<'a> {
                         east_asian,
                     );
                 if overflows {
-                    end = unit;
-                    if items[end].no_start
-                        && let Some(b) = last_break
-                    {
-                        end = b;
-                        break;
-                    }
-                    if let Some(pos) = self.try_hyphenate_break(
-                        &mut items, cursor, end, max_extent, block_st, control,
-                    )? {
-                        end = pos;
-                        forced_break = true;
-                    } else if let Some(b) = last_break
-                        && b > cursor
-                    {
-                        end = b;
+                    let mut line = hyphen::Overflow {
+                        start: cursor,
+                        floor: last_break.unwrap_or(cursor),
+                        at: end,
+                        width: max_extent,
+                        east_asian,
+                    };
+                    end = last_break.unwrap_or(unit);
+                    while self.config.hyphenator.is_some() {
+                        if let Some(pos) =
+                            self.try_hyphenate_break(&mut items, &line, block_st, control)?
+                        {
+                            end = pos;
+                            forced_break = true;
+                            break;
+                        }
+                        // The hyphen of a soft break can be too wide as well.
+                        let at = line.floor;
+                        let edges = self.finish_line(&items, cursor, at, true, control)?;
+                        if edges.is_none_or(|edges| {
+                            cjk::line_width(&edges, self.font.as_deref(), max_extent, east_asian)
+                                <= max_extent + 0.001
+                        }) {
+                            end = if at > cursor { at } else { end };
+                            break;
+                        }
+                        line.at = at;
+                        line.floor = opportunity(&items, cursor, at).unwrap_or(cursor);
                     }
                     break;
                 }
@@ -4532,10 +4553,10 @@ impl<'a> FlowBuilder<'a> {
             if end == cursor {
                 end = (cursor + 1).min(items.len());
             }
-            // A cut within a word removes the kerning at its edge, which can
-            // make the finished line too wide again.
+            // A cut within a word removes the kerning at its edge, and a soft
+            // one adds a hyphen. Either can make the line too wide again.
             while !forced_break
-                && let Some(edges) = self.shape_line_edges(&items, cursor, end, control)?
+                && let Some(edges) = self.finish_line(&items, cursor, end, true, control)?
                 && cjk::line_width(&edges, self.font.as_deref(), max_extent, east_asian)
                     > max_extent + 0.001
                 && let Some(at) = earlier_break(&items, cursor, end)
@@ -4554,7 +4575,7 @@ impl<'a> FlowBuilder<'a> {
             let mut max_ascent = 0.0_f32;
             let mut max_descent = 0.0_f32;
             for it in &items[cursor..end] {
-                if it.mandatory_break && it.glyph.start == it.glyph.end {
+                if it.markup_break() {
                     continue;
                 }
                 let (_, ascent, descent) = self.item_height(&it.glyph);
@@ -4583,16 +4604,21 @@ impl<'a> FlowBuilder<'a> {
                 if self.cursor_block > y || (x, room) != (cor_x, cor_w) {
                     attempts += 1;
                     slot_height = (self.cursor_block <= y).then_some(max_lh);
+                    if let Some(unbroken) = unbroken {
+                        items = unbroken;
+                    }
                     continue;
                 }
                 let limit = (line_capacity - indent).max(1.);
                 let font = self.font.as_deref();
-                let fits = |end: usize| {
-                    cjk::line_width(&items[cursor..end], font, limit, east_asian)
-                        <= max_extent + 0.001
+                let fits = |at: usize| -> Result<bool> {
+                    let wrapped = at < end || !forced_break;
+                    let edges = self.finish_line(&items, cursor, at, wrapped, control)?;
+                    let line = edges.as_deref().unwrap_or(&items[cursor..at]);
+                    Ok(cjk::line_width(line, font, limit, east_asian) <= max_extent + 0.001)
                 };
                 let mut fitted = end;
-                while !fits(fitted) {
+                while !fits(fitted)? {
                     let Some(at) = earlier_break(&items, cursor, fitted) else {
                         break;
                     };
@@ -4679,17 +4705,7 @@ impl<'a> FlowBuilder<'a> {
             }
             // A wrapping space remains part of the source range and line
             // advance, even though it has no ink.
-            let mut adjusted = self.shape_line_edges(&items, cursor, end, control)?;
-            if end < items.len()
-                && !forced_break
-                && items[end - 1].glyph.codepoint == 0xad
-                && items[end - 1].style_hyphens != HyphensMode::None
-            {
-                self.show_soft_hyphen(
-                    adjusted.get_or_insert_with(|| items[cursor..end].to_vec()),
-                    control,
-                )?;
-            }
+            let adjusted = self.finish_line(&items, cursor, end, !forced_break, control)?;
             let visual_slice = adjusted.as_deref().unwrap_or(&items[cursor..end]);
             let compressed = cjk::finish(
                 visual_slice,
@@ -4719,7 +4735,11 @@ impl<'a> FlowBuilder<'a> {
             let order = visual_order(visual_slice, line_level);
             let line_advance: f32 = visual_slice.iter().map(|i| i.glyph.advance + i.kern).sum();
             let slack = (max_extent - line_advance).max(0.0);
-            let is_last_line = (end >= items.len() && !mode.soft) || forced_break;
+            let is_last_line = if hyphen::inserted_hyphen(&items[end - 1]) {
+                false
+            } else {
+                (end >= items.len() && !mode.soft) || forced_break
+            };
             let leading_indent = if rtl { 0.0 } else { indent };
             let align_shift = match block_st.text_align {
                 TextAlign::Right => slack,
@@ -4760,12 +4780,7 @@ impl<'a> FlowBuilder<'a> {
 
             let line_start_glyph = self.glyphs.len();
             let first_line = self.lines.len();
-            let text = |it: &&PlacedGlyphItem| {
-                it.image_box.is_none()
-                    && !(it.mandatory_break
-                        && it.glyph.start == it.glyph.end
-                        && it.glyph.flags & GLYPH_HIDDEN != 0)
-            };
+            let text = |it: &&PlacedGlyphItem| it.image_box.is_none() && !it.markup_break();
             let first_node = order
                 .iter()
                 .map(|&i| &visual_slice[i])
@@ -5126,7 +5141,9 @@ impl<'a> FlowBuilder<'a> {
                 if fi2 != face_idx
                     || eff_lv2 != eff_level
                     || orientations.get(j).copied() != orientation
-                    || (segmented && boundaries[para_start + chars[j].0] & BOUNDARY_LINE != 0)
+                    || (segmented
+                        && boundaries[para_start + chars[j].0] & BOUNDARY_LINE != 0
+                        && !(run.style.hyphens == HyphensMode::None && chars[j - 1].1 == '\u{ad}'))
                 {
                     break;
                 }
@@ -5158,16 +5175,10 @@ impl<'a> FlowBuilder<'a> {
                 if is_rtl {
                     // Arabic joining continues through a decoration boundary,
                     // even when different styles need separate glyph runs.
-                    opts.context_before = paragraph[..para_start + local_b]
-                        .chars()
-                        .next_back()
-                        .filter(|c| matches!(c, '\u{600}'..='\u{8ff}'))
-                        .map_or(0, u32::from);
-                    opts.context_after = paragraph[para_start + slice_end..]
-                        .chars()
-                        .next()
-                        .filter(|c| matches!(c, '\u{600}'..='\u{8ff}'))
-                        .map_or(0, u32::from);
+                    let before = paragraph[..para_start + local_b].chars().rev();
+                    opts.context_before = line_shape::joining(before.map(u32::from));
+                    let after = paragraph[para_start + slice_end..].chars();
+                    opts.context_after = line_shape::joining(after.map(u32::from));
                 }
                 let mut upright =
                     orientation.is_some_and(|o| !matches!(o, ColumnOrientation::Rotated));
@@ -5213,20 +5224,7 @@ impl<'a> FlowBuilder<'a> {
                     if tab {
                         flags &= !GLYPH_SHAPED;
                     }
-                    // The shaper paints invisible controls as spaces. Layout
-                    // keeps the glyphs which the font maps them to.
-                    let hidden = flags & GLYPH_HIDDEN != 0 && layout_tables && !tab;
-                    let glyph = if hidden {
-                        let before = shaped[..gi].iter().rev();
-                        let before = before.take_while(|g| g.start == sg.start);
-                        let nth = before.filter(|g| g.flags & GLYPH_HIDDEN != 0).count();
-                        let mut controls =
-                            (slice[sg.start..sg.end].chars()).filter(|c| crate::text::hidden(*c));
-                        let control = controls.nth(nth).unwrap_or(ch_here);
-                        font.nominal_glyph(face_idx, u32::from(control))
-                    } else {
-                        sg.glyph
-                    };
+                    let glyph = line_shape::painted(font, face_idx, slice, &shaped, gi);
                     if vertical && !upright {
                         flags |= GLYPH_SIDEWAYS;
                     }
@@ -5448,16 +5446,20 @@ fn box_order(a: &LayoutBox, b: &LayoutBox) -> std::cmp::Ordering {
 
 /// The previous place to end a line, between words or else in a word.
 fn earlier_break(items: &[PlacedGlyphItem], start: usize, end: usize) -> Option<usize> {
-    let grapheme = |i: &usize| {
-        let g = &items[*i].glyph;
-        g.boundaries & u32::from(BOUNDARY_GRAPHEME) != 0
-            && g.boundaries & u32::from(crate::text::BOUNDARY_GLUE) == 0
-    };
-    let earlier = (start + 1..end).rev();
-    earlier
-        .clone()
-        .find(|i| items[*i].break_ok && grapheme(i))
-        .or_else(|| earlier.clone().find(grapheme))
+    let mut earlier = (start + 1..end).rev();
+    opportunity(items, start, end).or_else(|| earlier.find(|i| separable(&items[*i])))
+}
+
+/// The previous line-breaking opportunity.
+fn opportunity(items: &[PlacedGlyphItem], start: usize, end: usize) -> Option<usize> {
+    let mut earlier = (start + 1..end).rev();
+    earlier.find(|i| items[*i].break_ok && separable(&items[*i]))
+}
+
+fn separable(item: &PlacedGlyphItem) -> bool {
+    let boundaries = item.glyph.boundaries;
+    boundaries & u32::from(BOUNDARY_GRAPHEME) != 0
+        && boundaries & u32::from(crate::text::BOUNDARY_GLUE) == 0
 }
 
 fn has_box_decoration(st: &ComputedStyle) -> bool {

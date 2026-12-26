@@ -4,8 +4,15 @@
 //! already contains a shaped ligature. Rebuild both sides with their new
 //! contexts and map each output cluster back to the original word.
 
-use super::{Arc, Control, FlowBuilder, PlacedGlyphItem, Result, ShapeOptions};
-use crate::text::{GLYPH_GENERATED, GLYPH_HIDDEN, GLYPH_MISSING};
+use super::{
+    BOUNDARY_GRAPHEME, BOUNDARY_LINE, Control, FlowBuilder, PlacedGlyphItem, Result, ShapeOptions,
+    is_kinsoku_no_end, is_kinsoku_no_start, line_shape,
+};
+use crate::text::{
+    GLYPH_BOLD, GLYPH_GENERATED, GLYPH_HIDDEN, GLYPH_ITALIC, GLYPH_MISSING, GLYPH_SHAPED,
+    GLYPH_SIDEWAYS, HyphenBreak,
+};
+use std::ops::Range;
 
 #[derive(Clone, Copy)]
 struct Origin {
@@ -14,12 +21,12 @@ struct Origin {
     generated: bool,
 }
 #[derive(Default)]
-struct Display {
+pub(super) struct Display {
     text: String,
     bytes: Vec<Origin>,
 }
 impl Display {
-    fn original(&mut self, s: &str, offset: usize) {
+    pub(super) fn original(&mut self, s: &str, offset: usize) {
         self.text.push_str(s);
         for (byte, ch) in s.char_indices() {
             let start = offset + byte;
@@ -35,162 +42,201 @@ impl Display {
     }
 
     fn generated(&mut self, s: &str, start: usize, end: usize) {
+        self.insert(s, start, end, true);
+    }
+
+    /// Another spelling of a source range.
+    pub(super) fn replaced(&mut self, s: &str, start: usize, end: usize) {
+        self.insert(s, start, end, false);
+    }
+
+    fn insert(&mut self, s: &str, start: usize, end: usize, generated: bool) {
         self.text.push_str(s);
         self.bytes.extend(std::iter::repeat_n(
             Origin {
                 start,
                 end,
-                generated: true,
+                generated,
             },
             s.len(),
         ));
     }
-    fn shape(
+
+    /// Shape the text like the run it replaces. Source clusters keep the
+    /// properties of their item, and generated ones follow the `anchor`. The
+    /// `context` holds the scalars which join to either end.
+    pub(super) fn shape(
         &self,
         builder: &FlowBuilder<'_>,
-        template: &PlacedGlyphItem,
+        run: &[PlacedGlyphItem],
+        anchor: &PlacedGlyphItem,
+        context: [u32; 2],
         control: Option<&Control<'_>>,
     ) -> Result<Vec<PlacedGlyphItem>> {
-        let mut out = Vec::new();
-        if self.text.is_empty() {
-            return Ok(out);
-        }
-        let Some(font) = builder.font.as_ref() else {
+        let mut out: Vec<PlacedGlyphItem> = Vec::new();
+        let Some(font) = builder.font.as_ref().filter(|_| !self.text.is_empty()) else {
             return Ok(out);
         };
-        let g = template.glyph;
+        let g = anchor.glyph;
         let mut opts = ShapeOptions::new(g.size);
         opts.direction = if g.bidi_level & 1 == 0 {
             super::Direction::Ltr
         } else {
             super::Direction::Rtl
         };
+        opts.style_flags = g.flags & (GLYPH_BOLD | GLYPH_ITALIC);
+        if g.bidi_level & 1 == 1 {
+            [opts.context_before, opts.context_after] = context;
+        }
         opts.control = control;
-        let (run, kern) =
-            super::line_shape::shape_run(font, g.font_index, &self.text, &opts, false)?;
+        let (shaped, kern) =
+            line_shape::shape_for_line(font, g.font_index, &self.text, &opts, false)?;
+        let spacing = builder.source.style(g.node).letter_spacing;
         let map = super::text_analyze(&self.text)?;
-        for (i, sg) in run.into_iter().enumerate() {
-            let Some(origin) = self
-                .bytes
-                .get(sg.start..sg.end)
-                .filter(|slice| !slice.is_empty())
+        let whole = |at: &usize| map.get(*at).is_none_or(|b| b & BOUNDARY_GRAPHEME != 0);
+        for (i, sg) in shaped.iter().enumerate() {
+            let Some(origin) = (self.bytes.get(sg.start..sg.end)).filter(|bytes| !bytes.is_empty())
             else {
                 continue;
             };
-            let mut item = template.clone();
+            let start = origin[0].start;
+            let generated = origin.iter().any(|b| b.generated);
+            let base = if generated {
+                anchor
+            } else {
+                // The first of several glyphs carries the boundaries.
+                let at = run.partition_point(|it| it.glyph.start < start);
+                let exact = run.get(at).filter(|it| it.glyph.start == start);
+                exact.unwrap_or_else(|| &run[at.saturating_sub(1)])
+            };
+            let mut item = base.clone();
+            let continued = i > 0 && shaped[i - 1].start == sg.start;
+            let ch = self.text[sg.start..].chars().next().unwrap_or_default();
             let target = &mut item.glyph;
-            target.start = origin[0].start;
+            target.boundaries = if continued {
+                0
+            } else if !generated && base.glyph.start == start {
+                base.glyph.boundaries
+            } else {
+                u32::from(map[sg.start])
+            };
+            target.start = start;
             target.end = origin[origin.len() - 1].end;
-            target.cluster_start = target.start;
-            target.cluster_end = target.end;
-            target.flags = (g.flags & !(GLYPH_MISSING | GLYPH_HIDDEN)) | sg.flags;
-            if origin.iter().any(|b| b.generated) {
-                target.flags |= GLYPH_GENERATED;
-            }
-            target.boundaries = u32::from(map[sg.start]);
-            let cluster = &self.text[sg.start..sg.end];
-            target.codepoint = cluster.chars().next().unwrap_or_default() as u32;
-            target.glyph = sg.glyph;
+            let first = (0..=sg.start).rev().find(whole).unwrap_or(0);
+            let last = (sg.end..=self.text.len()).find(whole);
+            let last = last.unwrap_or(self.text.len());
+            target.cluster_start = self.bytes[first].start;
+            target.cluster_end = self.bytes[last - 1].end;
+            target.flags = (base.glyph.flags
+                & !(GLYPH_MISSING | GLYPH_HIDDEN | GLYPH_SHAPED | GLYPH_GENERATED))
+                | sg.flags
+                | if generated { GLYPH_GENERATED } else { 0 };
+            target.codepoint = u32::from(ch);
+            target.glyph = line_shape::painted(font, g.font_index, &self.text, &shaped, i);
             target.offset_x = sg.offset_x;
             target.offset_y = sg.offset_y;
-            // Grid fit nominal advances, preserving fractional GPOS deltas.
-            let single = font.shape_for_layout(g.font_index, cluster, &opts, false)?;
-            let nominal = single
-                .first()
-                .filter(|v| single.len() == 1 && v.glyph == sg.glyph)
-                .map_or(sg.advance_x, |v| v.advance_x);
-            target.advance = (super::line_shape::measured_advance(nominal, g.size, target.flags)
-                + (sg.advance_x - nominal)
-                + builder.source.style(g.node).letter_spacing)
-                .max(0.);
-            item.break_ok = map[sg.start] & super::BOUNDARY_LINE != 0;
+            target.advance = (sg.advance_x.max(0.) + spacing).max(0.);
+            item.break_ok = target.boundaries & u32::from(BOUNDARY_LINE) != 0;
             item.kern = kern.get(i).copied().unwrap_or_default();
+            item.is_space = ch == ' ';
+            item.no_start = is_kinsoku_no_start(ch);
+            item.no_end = is_kinsoku_no_end(ch);
             out.push(item);
         }
         Ok(out)
     }
 }
 
+/// A break with its places in the items. The source offsets are those of the
+/// replaced range and of the point.
+pub(super) struct Cut<'a> {
+    pub choice: &'a HyphenBreak,
+    /// Last item in front of the point, or the one which contains it.
+    pub anchor: usize,
+    pub items: Range<usize>,
+    pub source: [usize; 3],
+}
+
+/// A range of items, and what replaces it on either line.
+pub(super) type Sides = (Range<usize>, Vec<PlacedGlyphItem>, Vec<PlacedGlyphItem>);
+
 impl FlowBuilder<'_> {
-    pub(super) fn break_ligatures(
+    /// Shape both sides of a break again, from the start of the run in the
+    /// line to its next line-breaking opportunity. The result names the items
+    /// which both sides replace. Runs of simple fonts have no context.
+    pub(super) fn reshape_break(
         &self,
-        items: &mut Arc<Vec<PlacedGlyphItem>>,
-        range: std::ops::Range<usize>,
-        available: f32,
+        items: &[PlacedGlyphItem],
+        cursor: usize,
+        cut: &Cut<'_>,
+        dash: &str,
         control: Option<&Control<'_>>,
-    ) -> Result<Option<usize>> {
-        let slice = &items[range.clone()];
-        let first = &slice[0];
-        let start = first.glyph.start;
-        let end = slice[slice.len() - 1].glyph.end;
-        if end <= start
-            || end - start > 1024
-            || self.writing_mode.is_vertical()
-            || slice.iter().any(|it| {
-                it.glyph.node != first.glyph.node
-                    || it.glyph.font_index != first.glyph.font_index
-                    || it.glyph.flags & GLYPH_GENERATED != 0
-            })
+    ) -> Result<Option<Sides>> {
+        let anchor = &items[cut.anchor];
+        let index = anchor.glyph.font_index;
+        let Some(font) = (self.font.as_ref()).filter(|font| {
+            font.uses_layout_tables(index)
+                && (!self.writing_mode.is_vertical() || anchor.glyph.flags & GLYPH_SIDEWAYS != 0)
+                && anchor.glyph.flags & GLYPH_GENERATED == 0
+        }) else {
+            return Ok(None);
+        };
+        let joined = |i: usize| line_shape::adjacent(font, &items[i - 1], &items[i]);
+        let (mut low, mut high) = (cut.anchor, cut.anchor + 1);
+        while low > cursor && joined(low) {
+            low -= 1;
+        }
+        while high < items.len() && joined(high) {
+            high += 1;
+        }
+        for run in line_shape::runs(font, &items[low..high]) {
+            high = low + run.len();
+            if high > cut.anchor {
+                break;
+            }
+            low = high;
+        }
+        let run = &items[low..high];
+        let base = run[0].glyph.start;
+        let end = run[run.len() - 1].glyph.end;
+        let [start, point, finish] = cut.source;
+        if cut.items.start < low
+            || cut.items.end > high
+            || base > start
+            || finish > end
+            || end - base > 4096
         {
             return Ok(None);
         }
-        let word = self
-            .source
-            .text_slice_controlled(first.glyph.node, start, end, control);
-        let Some(dict) = self.config.hyphenator.as_deref() else {
+        let node = anchor.glyph.node;
+        let text = self.source.text_slice_controlled(node, base, end, control);
+        if text.len() != end - base {
             return Ok(None);
+        }
+        let mut left = Display::default();
+        left.original(&text[..start - base], base);
+        left.generated(&cut.choice.before, start, point);
+        let from = if cut.choice.before.is_empty() {
+            start
+        } else {
+            point
         };
-        if word.len() != end - start || word.chars().count() > 256 {
-            return Ok(None);
+        let shared = dash
+            .chars()
+            .all(|dash| font.has_glyph(index, u32::from(dash)));
+        if shared {
+            left.generated(dash, from, point);
         }
-        let mut choices = dict.layout_breaks(&first.style_lang, &word, control)?;
-        choices.sort_by_key(|b| b.point);
-        for op in choices.into_iter().rev() {
-            let mut left = Display::default();
-            left.original(&word[..op.start], start);
-            let point = start + op.point;
-            left.generated(&op.before, start + op.start, point);
-            let dash = if self
-                .font
-                .as_ref()
-                .is_some_and(|f| f.has_glyph(first.glyph.font_index, 0x2010))
-            {
-                "\u{2010}"
-            } else {
-                "-"
-            };
-            left.generated(
-                dash,
-                if op.before.is_empty() {
-                    start + op.start
-                } else {
-                    point
-                },
-                point,
-            );
-            let mut glyphs = left.shape(self, first, control)?;
-            if glyphs
-                .iter()
-                .map(|it| it.glyph.advance + it.kern)
-                .sum::<f32>()
-                > available + 0.01
-            {
-                continue;
-            }
-            let Some(last) = glyphs.last_mut() else {
-                continue;
-            };
-            last.mandatory_break = true;
-            last.changed_spelling =
-                op.start != op.end || !op.before.is_empty() || !op.after.is_empty();
-            let split = range.start + glyphs.len();
-            let mut right = Display::default();
-            right.generated(&op.after, point, start + op.end);
-            right.original(&word[op.end..], start + op.end);
-            glyphs.extend(right.shape(self, first, control)?);
-            Arc::make_mut(items).splice(range, glyphs);
-            return Ok(Some(split));
+        let context = line_shape::joining(line_shape::scalars(&items[cursor..low]).rev());
+        let mut before = left.shape(self, run, anchor, [context, 0], control)?;
+        if !shared {
+            before.extend(self.replacement(anchor, dash, from, point, control)?);
         }
-        Ok(None)
+        let mut right = Display::default();
+        right.generated(&cut.choice.after, point, finish);
+        right.original(&text[finish - base..], finish);
+        let context = line_shape::joining(line_shape::scalars(&items[high..]));
+        let after = right.shape(self, run, anchor, [0, context], control)?;
+        Ok(Some((low..high, before, after)))
     }
 }

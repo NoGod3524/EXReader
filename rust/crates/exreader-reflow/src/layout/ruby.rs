@@ -591,7 +591,7 @@ impl FlowBuilder<'_> {
                 pen += it.glyph.advance;
                 continue;
             }
-            if it.glyph.codepoint == 0xa && it.glyph.start == it.glyph.end {
+            if it.markup_break() {
                 continue;
             }
             pen += it.kern;

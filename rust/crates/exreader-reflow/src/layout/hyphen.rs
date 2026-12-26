@@ -5,9 +5,10 @@
 
 use super::{
     Arc, BidiAnalysis, ComputedStyle, Control, FlowBuilder, HyphensMode, InlineRun,
-    PlacedGlyphItem, Result, text_analyze,
+    PlacedGlyphItem, Result, cjk, ligatures::Cut, ligatures::Sides, text_analyze,
 };
 use crate::text::{GLYPH_GENERATED, GLYPH_HIDDEN};
+use std::ops::Range;
 
 /// Rebuild grapheme and break flags across the splice. Insertions can
 /// absorb the previous base, prepend to the next syllable or change RI parity.
@@ -79,25 +80,69 @@ pub(super) fn required_width(items: &[PlacedGlyphItem], at: usize) -> f32 {
     width
 }
 
-fn inserted_hyphen(item: &PlacedGlyphItem) -> bool {
+pub(super) fn inserted_hyphen(item: &PlacedGlyphItem) -> bool {
     item.mandatory_break
         && item.glyph.flags & GLYPH_GENERATED != 0
         && item.glyph.start == item.glyph.end
         && matches!(item.glyph.codepoint, 0x2010 | 0x2d)
 }
 
-fn is_word(item: &PlacedGlyphItem) -> bool {
-    !item.mandatory_break
-        && !item.is_space
-        && item.image_box.is_none()
-        && char::from_u32(item.glyph.codepoint).is_some_and(|ch| {
-            ch.is_alphanumeric()
-                || matches!(
-                    ch,
-                    '·' | '-' | '\u{2013}' | '\'' | '\u{2019}' | '\u{200c}' | '\u{200d}' | '\u{300}'
-                        ..='\u{36f}'
-                )
-        })
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Other,
+    Letter,
+    Mark,
+    Number,
+}
+
+fn kind(ch: char) -> Kind {
+    use icu_properties::props::{GeneralCategory, GeneralCategoryGroup as Group};
+    let category = icu_properties::CodePointMapData::<GeneralCategory>::new().get(ch);
+    // Joining controls stay inside the word.
+    if matches!(ch, '\u{200c}' | '\u{200d}') || Group::Mark.contains(category) {
+        Kind::Mark
+    } else if Group::Letter.contains(category) {
+        Kind::Letter
+    } else if Group::Number.contains(category) {
+        Kind::Number
+    } else {
+        Kind::Other
+    }
+}
+
+fn joiner(ch: char) -> bool {
+    matches!(ch, '\'' | '\u{2019}' | '-' | '\u{2013}' | '\u{b7}')
+}
+
+/// Words consist of letters, marks and digits, and of joiners between them.
+fn in_word(items: &[PlacedGlyphItem], at: usize) -> bool {
+    let ch = |i: usize| {
+        let item: Option<&PlacedGlyphItem> = items.get(i).filter(|it| !it.mandatory_break);
+        item.and_then(|it| char::from_u32(it.glyph.codepoint))
+    };
+    let inner = |i: usize| ch(i).is_some_and(|ch| kind(ch) != Kind::Other);
+    inner(at) || (at > 0 && ch(at).is_some_and(joiner) && inner(at - 1) && inner(at + 1))
+}
+
+/// One logical character of a word.
+#[derive(Clone, Copy)]
+struct Scalar {
+    ch: char,
+    item: usize,
+    source: usize,
+    /// Behind the first character of its glyph.
+    inside: bool,
+}
+
+/// A line which became too wide.
+pub(super) struct Overflow {
+    pub start: usize,
+    /// Its last ordinary opportunity, or its start.
+    pub floor: usize,
+    /// The first item which does not fit.
+    pub at: usize,
+    pub width: f32,
+    pub east_asian: bool,
 }
 
 impl FlowBuilder<'_> {
@@ -116,6 +161,7 @@ impl FlowBuilder<'_> {
         };
         if !self.floats.is_empty()
             || self.writing_mode.is_vertical()
+            || !dict.rewrites()
             // Even an ASCII spelling change can introduce a neutral or
             // a digit into a paragraph containing right-to-left text.
             || (!dict.directional_rewrites(&style.lang)
@@ -150,9 +196,14 @@ impl FlowBuilder<'_> {
                     && item.glyph.boundaries & u32::from(crate::text::BOUNDARY_GLUE) == 0
                     && used + required_width(items, end) > limit + 0.01
                 {
-                    if let Some(split) =
-                        self.try_hyphenate_break(items, cursor, end, limit, style, control)?
-                    {
+                    let line = Overflow {
+                        start: cursor,
+                        floor: soft.unwrap_or(cursor),
+                        at: end,
+                        width: limit,
+                        east_asian: false,
+                    };
+                    if let Some(split) = self.try_hyphenate_break(items, &line, style, control)? {
                         end = split;
                         changed = true;
                     } else if let Some(at) = soft {
@@ -194,44 +245,40 @@ impl FlowBuilder<'_> {
 
     /// A soft hyphen is invisible until its break is selected. Map the
     /// displayed dash to the original scalar, not an inserted character.
-    pub(super) fn show_soft_hyphen(
+    pub(super) fn soft_hyphen(
         &self,
-        line: &mut [PlacedGlyphItem],
+        line: &[PlacedGlyphItem],
         control: Option<&Control<'_>>,
-    ) -> Result<()> {
-        let Some((last, previous)) = line.split_last_mut() else {
-            return Ok(());
+    ) -> Result<Option<PlacedGlyphItem>> {
+        let Some((last, previous)) = line.split_last() else {
+            return Ok(None);
         };
-        let dash = if self
-            .font
-            .as_ref()
-            .is_some_and(|f| f.map_fallback(0x2010).is_some())
-        {
+        let g = last.glyph;
+        let shown = self.replacement(last, self.dash(), g.start, g.end, control)?;
+        let Some(shown) = shown.first() else {
+            return Ok(None);
+        };
+        let mut dash = last.clone();
+        dash.glyph = shown.glyph;
+        dash.glyph.flags &= !GLYPH_GENERATED;
+        dash.glyph.boundaries = g.boundaries;
+        let mut visible = previous.iter().rev();
+        if let Some(prior) = visible.find(|it| it.glyph.flags & GLYPH_HIDDEN == 0) {
+            dash.glyph.bidi_level = prior.glyph.bidi_level;
+        }
+        Ok(Some(dash))
+    }
+
+    /// The hyphen which the fonts can display.
+    fn dash(&self) -> &'static str {
+        if (self.font.as_ref()).is_some_and(|f| f.map_fallback(0x2010).is_some()) {
             "\u{2010}"
         } else {
             "-"
-        };
-        let g = last.glyph;
-        if let Some(shown) = self
-            .replacement(last, dash, g.start, g.end, control)?
-            .first()
-        {
-            last.glyph = shown.glyph;
-            last.glyph.flags &= !GLYPH_GENERATED;
-            last.glyph.codepoint = 0xad;
-            last.glyph.boundaries = g.boundaries;
-            if let Some(prior) = previous
-                .iter()
-                .rev()
-                .find(|it| it.glyph.flags & GLYPH_HIDDEN == 0)
-            {
-                last.glyph.bidi_level = prior.glyph.bidi_level;
-            }
         }
-        Ok(())
     }
 
-    fn replacement(
+    pub(super) fn replacement(
         &self,
         template: &PlacedGlyphItem,
         text: &str,
@@ -293,247 +340,359 @@ impl FlowBuilder<'_> {
         Ok(out)
     }
 
+    /// Find the widest line which ends in a word, after the last ordinary
+    /// opportunity `floor` and in front of the `overflow`.
     pub(super) fn try_hyphenate_break(
         &self,
         items: &mut Arc<Vec<PlacedGlyphItem>>,
-        cursor: usize,
-        overflow: usize,
-        max_width: f32,
+        line: &Overflow,
+        block: &ComputedStyle,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<usize>> {
+        if self.config.hyphenator.is_none() {
+            return Ok(None);
+        }
+        // Compressed marks can make room behind the first item as well.
+        let mut upper = (line.at + 2).min(items.len());
+        while let Some(at) = (line.floor + 1..upper).rev().find(|&i| in_word(items, i)) {
+            let mut first = at;
+            while first > line.start && in_word(items, first - 1) {
+                first -= 1;
+            }
+            let last = (at..items.len()).find(|&i| !in_word(items, i));
+            let word = first..last.unwrap_or(items.len());
+            if let Some(split) = self.break_word(items, line, word, block, control)? {
+                return Ok(Some(split));
+            }
+            upper = first;
+        }
+        Ok(None)
+    }
+
+    /// Find the narrowest part of a line which a hyphen can end.
+    pub(super) fn narrowest_break(
+        &self,
+        items: &mut Arc<Vec<PlacedGlyphItem>>,
+        line: Range<usize>,
+        block: &ComputedStyle,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<usize>> {
+        if self.config.hyphenator.is_none() {
+            return Ok(None);
+        }
+        let overflow = Overflow {
+            start: line.start,
+            floor: line.start,
+            at: line.end - 1,
+            width: f32::INFINITY,
+            east_asian: false,
+        };
+        let mut at = line.start;
+        while let Some(first) = (at..line.end).find(|&i| in_word(items, i)) {
+            let last = (first..line.end).find(|&i| !in_word(items, i));
+            at = last.unwrap_or(line.end);
+            if let Some(split) = self.break_word(items, &overflow, first..at, block, control)? {
+                return Ok(Some(split));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Scalars of a word. One glyph may represent several letters.
+    fn scalars(
+        &self,
+        items: &[PlacedGlyphItem],
+        word: Range<usize>,
+        control: Option<&Control<'_>>,
+    ) -> Vec<Scalar> {
+        let mut out: Vec<Scalar> = Vec::new();
+        let mut covered = None;
+        for item in word {
+            let g = &items[item].glyph;
+            let ch = char::from_u32(g.codepoint).unwrap_or_default();
+            if g.flags & GLYPH_GENERATED != 0 {
+                covered = None;
+            } else if covered.replace(g.end).is_some_and(|end| g.start < end) {
+                // Another glyph of the same scalar.
+                continue;
+            } else if g.end.saturating_sub(g.start) > ch.len_utf8() {
+                let text = self
+                    .source
+                    .text_slice_controlled(g.node, g.start, g.end, control);
+                out.extend(text.char_indices().map(|(byte, ch)| Scalar {
+                    ch,
+                    item,
+                    source: g.start + byte,
+                    inside: byte > 0,
+                }));
+                continue;
+            }
+            out.push(Scalar {
+                ch,
+                item,
+                source: g.cluster_start,
+                inside: false,
+            });
+        }
+        out
+    }
+
+    fn break_word(
+        &self,
+        items: &mut Arc<Vec<PlacedGlyphItem>>,
+        line: &Overflow,
+        word: Range<usize>,
         block: &ComputedStyle,
         control: Option<&Control<'_>>,
     ) -> Result<Option<usize>> {
         let Some(dictionary) = self.config.hyphenator.as_deref() else {
             return Ok(None);
         };
-        let at = &items[overflow];
-        if !is_word(at) {
+        let cursor = line.start;
+        let (first, last) = (word.start, word.end);
+        if !dictionary.supports_language(&items[last - 1].style_lang) {
             return Ok(None);
         }
-        let style = self.source.style(at.glyph.node);
-        let lang = &at.style_lang;
-        let automatic = at.style_hyphens == HyphensMode::Auto
-            || (!style.hyphens_specified
-                && at.style_hyphens == HyphensMode::Manual
-                && dictionary.auto_default()
-                && dictionary.supports_language(&block.lang));
-        if !automatic || !dictionary.supports_language(lang) {
-            return Ok(None);
-        }
-        let same_word = |it: &PlacedGlyphItem| is_word(it) && it.style_lang == *lang;
-        let mut first = overflow;
-        while first > cursor && same_word(&items[first - 1]) {
-            first -= 1;
-        }
-        if first == overflow {
-            return Ok(None);
-        }
-        let mut word = String::new();
-        let mut offsets = Vec::new();
-        let mut last = first;
-        for item in items.iter().skip(first).take_while(|it| same_word(it)) {
-            if offsets.len() == 256 {
-                return Ok(None);
-            }
-            offsets.push(word.len());
-            word.push(char::from_u32(item.glyph.codepoint).expect("checked word character"));
-            last += 1;
-        }
-        // One glyph may represent several letters. Resolve dictionary
-        // offsets against the source before splicing the shaped buffers.
-        if !self.writing_mode.is_vertical()
-            && items[first..last].iter().any(|it| {
-                let g = it.glyph;
-                g.flags & crate::text::GLYPH_SHAPED != 0
-                    && char::from_u32(g.codepoint)
-                        .is_some_and(|ch| g.end.saturating_sub(g.start) > ch.len_utf8())
-            })
-            && items[first..last]
-                .iter()
-                .all(|it| it.glyph.flags & GLYPH_GENERATED == 0)
-        {
-            let used = items[cursor..first]
-                .iter()
-                .map(|it| it.glyph.advance + it.kern)
-                .sum::<f32>();
-            return self.break_ligatures(items, first..last, max_width - used, control);
-        }
-        offsets.push(word.len());
-        let index = |byte| offsets.binary_search(&byte).ok().map(|i| i + first);
+        let mut letters = self.scalars(items, word, control);
         // An emergency wrap or a hyphen without a spelling change does not
         // start a new dictionary word. Preserve conditional stem breaks
         // across earlier lines, but re-query the new spelling after edits.
-        let mut prefix = Vec::new();
-        if first == cursor && cursor > 0 {
-            for item in items[..cursor].iter().rev() {
-                if inserted_hyphen(item) {
-                    if item.changed_spelling {
+        let mut begin = first;
+        if first == cursor {
+            for i in (0..cursor).rev() {
+                if inserted_hyphen(&items[i]) {
+                    if items[i].changed_spelling {
                         break;
                     }
-                    continue;
-                }
-                if !same_word(item) {
+                } else if !in_word(items, i) {
                     break;
+                } else {
+                    begin = i;
                 }
-                if prefix.len() + offsets.len() > 256 {
+                if cursor - i > 256 {
                     return Ok(None);
                 }
-                prefix.push(char::from_u32(item.glyph.codepoint).expect("word scalar"));
             }
         }
-        let mut full: String = prefix.into_iter().rev().collect();
-        let skipped = full.len();
-        full.push_str(&word);
-        if full.chars().any(char::is_numeric) || !full.starts_with(char::is_alphabetic) {
+        let mut prefix = String::new();
+        while begin < first {
+            let hyphen = (begin..first).find(|&i| inserted_hyphen(&items[i]));
+            let stop = hyphen.unwrap_or(first);
+            let part = self.scalars(items, begin..stop, control);
+            prefix.extend(part.iter().map(|s| s.ch));
+            begin = stop + 1;
+        }
+        let skipped = prefix.len();
+        let mut offsets = Vec::with_capacity(letters.len() + 1);
+        let mut full = prefix;
+        for scalar in &letters {
+            offsets.push(full.len());
+            full.push(scalar.ch);
+        }
+        offsets.push(full.len());
+        if full.chars().count() > 256
+            || full.chars().any(|ch| kind(ch) == Kind::Number)
+            || full.chars().next().map(kind) != Some(Kind::Letter)
+        {
             return Ok(None);
         }
+        letters.push(Scalar {
+            ch: ' ',
+            item: last,
+            source: items[last - 1].glyph.cluster_end,
+            inside: false,
+        });
+        let lang = items[last - 1].style_lang.clone();
         // A provider bitmap describes the complete word. Cache mapped
         // points on the logical items, including negative answers, so a
         // continuation line never asks the host about the same word twice.
-        let mut opportunities = if dictionary.bitmap_provider() {
+        let cached = dictionary.bitmap_provider() && letters.iter().all(|s| !s.inside);
+        let mut opportunities = if cached {
             if items[first].provider_break.is_none() {
-                let queried = dictionary.layout_breaks(lang, &full, control)?;
-                let dst = &mut Arc::make_mut(items)[first..last];
-                for (it, &offset) in dst.iter_mut().zip(&offsets) {
-                    it.provider_break = Some(queried.iter().any(|op| op.point == offset + skipped));
+                let queried = dictionary.layout_breaks(&lang, &full, control)?;
+                let dst = Arc::make_mut(items);
+                for (scalar, offset) in letters.iter().zip(&offsets).take(offsets.len() - 1) {
+                    dst[scalar.item].provider_break =
+                        Some(queried.iter().any(|op| op.point == *offset));
                 }
             }
-            items[first..last]
+            letters
                 .iter()
                 .zip(&offsets)
-                .filter(|(it, _)| it.provider_break == Some(true))
-                .map(|(_, &offset)| {
-                    let point = offset + skipped;
-                    crate::text::HyphenBreak {
-                        start: point,
-                        point,
-                        end: point,
-                        before: String::new(),
-                        after: String::new(),
-                    }
+                .filter(|(s, _)| s.item < last && items[s.item].provider_break == Some(true))
+                .map(|(_, &point)| crate::text::HyphenBreak {
+                    start: point,
+                    point,
+                    end: point,
+                    before: String::new(),
+                    after: String::new(),
                 })
                 .collect()
         } else {
-            dictionary.layout_breaks(lang, &full, control)?
+            dictionary.layout_breaks(&lang, &full, control)?
         };
-        let source = |i: usize| {
-            if i == last {
-                items[i - 1].glyph.cluster_end
-            } else {
-                items[i].glyph.cluster_start
-            }
-        };
-
-        opportunities.retain_mut(|op| {
-            if op.start < skipped || op.point <= skipped || op.end < skipped {
-                return false;
-            }
-            op.start -= skipped;
-            op.point -= skipped;
-            op.end -= skipped;
-            true
-        });
+        opportunities.retain(|op| op.start >= skipped && op.point > skipped && op.end >= skipped);
         opportunities.sort_by_key(|b| b.point);
-        for choice in opportunities.into_iter().rev() {
-            let (Some(left), Some(mid), Some(right)) =
-                (index(choice.start), index(choice.point), index(choice.end))
+        if line.width.is_finite() {
+            opportunities.reverse();
+        }
+        let dash = self.dash();
+        let place = |byte| offsets.binary_search(&byte).ok();
+        for choice in opportunities {
+            let (Some(left), Some(point), Some(right)) =
+                (place(choice.start), place(choice.point), place(choice.end))
             else {
                 continue;
             };
-            if mid <= first || mid >= last || left > mid || right < mid || left > overflow {
+            if point == 0 || point + 1 >= letters.len() || left > point || right < point {
                 continue;
             }
-            let joiner = |cp| matches!(cp, 0x27 | 0x2019 | 0x2d | 0x2013);
-            if joiner(items[mid - 1].glyph.codepoint)
-                || joiner(items[mid].glyph.codepoint)
-                || items[mid].style_hyphens == HyphensMode::None
-                || (items[mid].style_hyphens == HyphensMode::Manual
-                    && self.source.style(items[mid].glyph.node).hyphens_specified)
-            {
+            let (left, mid, right) = (letters[left], letters[point], letters[right]);
+            let place = 2 * mid.item + usize::from(mid.inside);
+            if place <= 2 * line.floor || mid.item > line.at + 1 || left.item > line.at {
                 continue;
             }
-            let (start, point, end) = (source(left), source(mid), source(right));
+            // A Catalan middle dot keeps the point behind it.
+            let it = &items[mid.item];
+            let joins = |ch| joiner(ch) && ch != '\u{b7}';
+            let bound = u32::from(crate::text::BOUNDARY_GRAPHEME | crate::text::BOUNDARY_GLUE);
+            let whole = mid.inside
+                || it.glyph.flags & GLYPH_GENERATED != 0
+                || it.glyph.boundaries & bound == u32::from(crate::text::BOUNDARY_GRAPHEME);
+            if !whole || joins(letters[point - 1].ch) || joins(mid.ch) || it.style_lang != lang {
+                continue;
+            }
+            let automatic = it.style_hyphens == HyphensMode::Auto
+                || (it.style_hyphens == HyphensMode::Manual
+                    && dictionary.auto_default()
+                    && !self.source.style(it.glyph.node).hyphens_specified
+                    && dictionary.supports_language(&block.lang));
+            if !automatic {
+                continue;
+            }
+            let anchor = mid.item - usize::from(!mid.inside);
             // A break inside an insertion can consume display graphemes
             // without advancing the source. Require the remaining generated
             // prefix to shrink so recursive rewrites cannot loop.
-            let consumes_inserted = mid > cursor
-                && items[mid - 1].glyph.flags & GLYPH_GENERATED != 0
-                && choice.after.chars().count() < right - cursor;
-            if start > point
-                || point > end
-                || point < source(cursor)
-                || (point == source(cursor) && !consumes_inserted)
+            let consumes_inserted = mid.item > cursor
+                && items[anchor].glyph.flags & GLYPH_GENERATED != 0
+                && choice.after.chars().count() < right.item - cursor;
+            let origin = items[cursor].glyph.cluster_start;
+            if left.source > mid.source
+                || mid.source > right.source
+                || mid.source < origin
+                || (mid.source == origin && !consumes_inserted)
             {
                 continue;
             }
-            let template = &items[mid - 1];
-            let mut before = self.replacement(template, &choice.before, start, point, control)?;
-            if choice.before.is_empty() {
-                before.clear();
+            let cut = Cut {
+                choice: &choice,
+                anchor,
+                items: left.item..right.item + usize::from(right.inside),
+                source: [left.source, mid.source, right.source],
+            };
+            let reshaped = self.reshape_break(items, cursor, &cut, dash, control)?;
+            let spliced = reshaped.is_none();
+            let (range, mut before, after) = match reshaped {
+                Some(sides) => sides,
+                None if left.inside || mid.inside || right.inside => continue,
+                None => self.splice_break(items, &cut, dash, control)?,
+            };
+            let Some(hyphen) = before.last_mut() else {
+                continue;
+            };
+            hyphen.mandatory_break = true;
+            hyphen.break_ok = false;
+            hyphen.glyph.bidi_level = items[anchor].glyph.bidi_level;
+            hyphen.changed_spelling =
+                choice.start != choice.end || !choice.before.is_empty() || !choice.after.is_empty();
+            if !hyphen.changed_spelling {
+                hyphen.glyph.boundaries = u32::from(crate::text::BOUNDARY_GRAPHEME);
             }
-            let mut hyphen = self.replacement(
-                template,
-                if self
-                    .font
-                    .as_ref()
-                    .is_some_and(|font| font.map_fallback(0x2010).is_some())
-                {
-                    "‐"
-                } else {
-                    "-"
-                },
-                if before.is_empty() { start } else { point },
-                point,
-                control,
-            )?;
-            if template.glyph.start == template.glyph.end
-                && template.glyph.flags & GLYPH_GENERATED != 0
-            {
-                for item in before.iter_mut().chain(&mut hyphen) {
-                    item.glyph.cluster_end = item.glyph.cluster_end.max(template.glyph.cluster_end);
-                }
-            }
-            if let Some(last) = hyphen.last_mut() {
-                last.mandatory_break = true;
-                last.changed_spelling = choice.start != choice.end
-                    || !choice.before.is_empty()
-                    || !choice.after.is_empty();
-            } else {
+            let mut fitted = items[cursor..range.start].to_vec();
+            fitted.extend_from_slice(&before);
+            let font = self.font.as_deref();
+            if cjk::line_width(&fitted, font, line.width, line.east_asian) > line.width + 0.001 {
                 continue;
             }
-            let width = items[cursor..left]
-                .iter()
-                .chain(&before)
-                .chain(&hyphen)
-                .map(|it| it.glyph.advance + it.kern)
-                .sum::<f32>();
-            if width > max_width + 0.01 {
-                continue;
-            }
-            let before_count = before.len();
-            before.append(&mut hyphen);
-            let split = left + before.len();
-            let mut after = self.replacement(&items[mid], &choice.after, point, end, control)?;
-            // A zero-cut insertion shares its source position with the
-            // following original grapheme. Preserve that grapheme's far
-            // edge for hit testing without changing the inserted byte span.
-            if point == end && items[mid].glyph.cluster_start == point {
-                for item in &mut after {
-                    item.glyph.cluster_end = items[mid].glyph.cluster_end;
-                }
-            }
-            let after_count = after.len();
+            let split = range.start + before.len();
             before.extend(after);
-            let buffer = Arc::make_mut(items);
-            buffer.splice(left..right, before);
-            if before_count > 0 {
-                rescan_join(&mut buffer[cursor..split - 1], left - cursor)?;
+            let start = range.start;
+            let items = Arc::make_mut(items);
+            items.splice(range, before);
+            if spliced && !choice.before.is_empty() {
+                rescan_join(&mut items[cursor..split - 1], start - cursor)?;
             }
-            if after_count > 0 && point != end {
-                rescan_join(&mut buffer[split..], after_count)?;
-                self.protect_spaces(&mut buffer[split..split + after_count], "");
+            let inserted = choice.after.chars().count();
+            if spliced && inserted > 0 && mid.source != right.source {
+                rescan_join(&mut items[split..], inserted)?;
+                self.protect_spaces(&mut items[split..split + inserted], "");
+            }
+            if dictionary.rewrites() {
+                let first = split - usize::from(items[split - 1].changed_spelling);
+                self.rescan_hyphen(items, cursor, first..split + 1, control)?;
             }
             return Ok(Some(split));
         }
         Ok(None)
+    }
+
+    /// Text with replacements has the boundaries of its displayed spelling.
+    fn rescan_hyphen(
+        &self,
+        items: &mut [PlacedGlyphItem],
+        cursor: usize,
+        range: Range<usize>,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        let end = (range.end + 8).min(items.len());
+        let line = self.scalars(items, cursor..end, control);
+        let text: String = line.iter().map(|s| s.ch).collect();
+        let map = text_analyze(&text)?;
+        for (scalar, (byte, _)) in line.iter().zip(text.char_indices()) {
+            if range.contains(&scalar.item) && !scalar.inside {
+                let item = &mut items[scalar.item];
+                item.glyph.boundaries = u32::from(map[byte]);
+                item.break_ok = map[byte] & crate::text::BOUNDARY_LINE != 0;
+            }
+        }
+        Ok(())
+    }
+
+    /// Insert the sides of a break between items which need no new shaping.
+    fn splice_break(
+        &self,
+        items: &[PlacedGlyphItem],
+        cut: &Cut<'_>,
+        dash: &str,
+        control: Option<&Control<'_>>,
+    ) -> Result<Sides> {
+        let choice = cut.choice;
+        let [start, point, end] = cut.source;
+        let template = &items[cut.anchor];
+        let mut before = Vec::new();
+        if !choice.before.is_empty() {
+            before = self.replacement(template, &choice.before, start, point, control)?;
+        }
+        let from = if before.is_empty() { start } else { point };
+        let mut hyphen = self.replacement(template, dash, from, point, control)?;
+        if template.glyph.start == template.glyph.end && template.glyph.flags & GLYPH_GENERATED != 0
+        {
+            for item in before.iter_mut().chain(&mut hyphen) {
+                item.glyph.cluster_end = item.glyph.cluster_end.max(template.glyph.cluster_end);
+            }
+        }
+        before.extend(hyphen);
+        let next = &items[cut.anchor + 1];
+        let mut after = self.replacement(next, &choice.after, point, end, control)?;
+        // A zero-cut insertion shares its source position with the
+        // following original grapheme. Preserve that grapheme's far
+        // edge for hit testing without changing the inserted byte span.
+        if point == end && next.glyph.cluster_start == point {
+            for item in &mut after {
+                item.glyph.cluster_end = next.glyph.cluster_end;
+            }
+        }
+        Ok((cut.items.clone(), before, after))
     }
 }

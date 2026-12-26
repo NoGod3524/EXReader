@@ -876,6 +876,10 @@ pub(super) struct PatternDict {
 }
 
 impl PatternDict {
+    pub(super) fn rewrites(&self) -> bool {
+        self.levels.iter().any(|level| level.trie.has_changes)
+    }
+
     pub(super) fn parse(
         input: &HyphenPatternInput,
         key: &str,

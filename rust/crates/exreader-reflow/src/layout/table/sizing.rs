@@ -452,23 +452,42 @@ fn measure_paragraph_intrinsic(
     };
     let [x, inset] = around;
     let (mut min, mut max) = (0_f64, 0_f64);
+    let mut first = indent;
     for line in items.split(|it| it.mandatory_break) {
-        if line.is_empty() {
+        if !line.is_empty() {
+            let indent = std::mem::take(&mut first);
+            max = max.max(f64::from(x) + (f64::from(indent) + unwrapped(line)) + f64::from(inset));
+        }
+    }
+    let mut items = std::sync::Arc::new(items);
+    let mut start = 0;
+    while start < items.len() {
+        if items[start].mandatory_break {
+            start += 1;
             continue;
         }
-        max = max.max(f64::from(x) + (f64::from(indent) + unwrapped(line)) + f64::from(inset));
-        let mut start = 0;
-        for end in 1..=line.len() {
-            let ends = line.get(end).is_none_or(|next| {
-                next.break_ok && !next.no_start && !next.is_space && !line[end - 1].no_end
-            });
-            if ends {
-                min = min.max(f64::from(x + width(&line[start..end]) + indent + inset));
-                indent = 0.;
-                start = end;
+        let ends = |end: &usize| {
+            let next = &items[*end];
+            next.mandatory_break
+                || (next.break_ok && !next.no_start && !next.is_space && !items[end - 1].no_end)
+        };
+        let mut end = (start + 1..items.len()).find(ends).unwrap_or(items.len());
+        loop {
+            let count = items.len();
+            let split = builder.narrowest_break(&mut items, start..end, block_st, control)?;
+            let stop = split.unwrap_or(end);
+            let indent = std::mem::take(&mut indent);
+            let next = items.get(stop).filter(|_| split.is_none());
+            let wrapped = next.is_some_and(|it| !it.mandatory_break);
+            let line = builder.finish_line(&items, start, stop, wrapped, control)?;
+            let line = line.as_deref().unwrap_or(&items[start..stop]);
+            min = min.max(f64::from(x + width(line) + indent + inset));
+            start = stop;
+            if split.is_none() {
+                break;
             }
+            end = end + items.len() - count;
         }
-        indent = 0.;
     }
     Ok((min, max))
 }

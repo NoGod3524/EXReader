@@ -4,17 +4,6 @@
 use super::{Control, Direction, FlowBuilder, PlacedGlyphItem, Result, ShapeOptions};
 use crate::text::{GLYPH_BOLD, GLYPH_GENERATED, GLYPH_ITALIC, GLYPH_SIDEWAYS, GLYPH_VERTICAL};
 
-/// Default horizontal advances are grid fitted. Synthetic emboldening
-/// adds one twenty-fourth of an em, truncated to a 26.6 pixel unit.
-pub(super) fn measured_advance(raw: f32, size: f32, flags: u32) -> f32 {
-    let base = raw.round().max(0.);
-    if base > 0. && flags & GLYPH_BOLD != 0 {
-        base + crate::text::embolden_strength(size)
-    } else {
-        base
-    }
-}
-
 /// Shape a single layout run. The second vector is empty or contains a
 /// horizontal pixel adjustment to apply before each glyph for legacy kerning.
 /// Ignore this adjustment on the first glyph of a new line.
@@ -163,7 +152,55 @@ pub(super) fn script_of(codepoint: u32) -> Option<icu_properties::props::Script>
     (!matches!(script, Script::Common | Script::Inherited | Script::Unknown)).then_some(script)
 }
 
-fn adjacent(font: &crate::text::FontSet, a: &PlacedGlyphItem, b: &PlacedGlyphItem) -> bool {
+/// The nearest scalar which decides on the joining form of a neighbour.
+pub(super) fn joining(mut scalars: impl Iterator<Item = u32>) -> u32 {
+    use icu_properties::{CodePointMapData, props::JoiningType};
+    let types = CodePointMapData::<JoiningType>::new();
+    scalars
+        .find(|cp| types.get32(*cp) != JoiningType::Transparent)
+        .filter(|cp| matches!(cp, 0x600..=0x8ff | 0x200d))
+        .unwrap_or(0)
+}
+
+pub(super) fn scalars(items: &[PlacedGlyphItem]) -> impl DoubleEndedIterator<Item = u32> {
+    items.iter().map(|it| it.glyph.codepoint)
+}
+
+/// The shaper paints invisible controls as spaces. Layout keeps the glyphs
+/// which the font maps them to.
+pub(super) fn painted(
+    font: &crate::text::FontSet,
+    face: usize,
+    text: &str,
+    shaped: &[crate::text::ShapedGlyph],
+    at: usize,
+) -> u32 {
+    let glyph = &shaped[at];
+    let hidden = |g: &crate::text::ShapedGlyph| g.flags & crate::text::GLYPH_HIDDEN != 0;
+    if !hidden(glyph) || !font.uses_layout_tables(face) {
+        return glyph.glyph;
+    }
+    let before = shaped[..at].iter().rev();
+    let before = before.take_while(|g| g.start == glyph.start);
+    let nth = before.filter(|g| hidden(g)).count();
+    let cluster = &text[glyph.start..glyph.end];
+    let mut controls = cluster.chars().filter(|c| crate::text::hidden(*c));
+    let control = controls.nth(nth).or_else(|| cluster.chars().next());
+    font.nominal_glyph(face, control.map_or(0x20, u32::from))
+}
+
+/// Whether a column first looks for a vertical form of a scalar.
+fn alternates(codepoint: u32) -> bool {
+    use icu_properties::{CodePointMapData, props::VerticalOrientation};
+    CodePointMapData::<VerticalOrientation>::new().get32(codepoint)
+        == VerticalOrientation::TransformedRotated
+}
+
+pub(super) fn adjacent(
+    font: &crate::text::FontSet,
+    a: &PlacedGlyphItem,
+    b: &PlacedGlyphItem,
+) -> bool {
     !(font.uses_layout_tables(a.glyph.font_index)
         && b.glyph.boundaries & u32::from(crate::text::BOUNDARY_LINE) != 0)
         && a.glyph.codepoint != 9
@@ -171,6 +208,8 @@ fn adjacent(font: &crate::text::FontSet, a: &PlacedGlyphItem, b: &PlacedGlyphIte
         && a.glyph.node == b.glyph.node
         && a.glyph.font_index == b.glyph.font_index
         && (a.glyph.flags ^ b.glyph.flags) & GLYPH_SIDEWAYS == 0
+        && (a.glyph.flags & GLYPH_VERTICAL == 0
+            || alternates(a.glyph.codepoint) == alternates(b.glyph.codepoint))
         && a.glyph.bidi_level == b.glyph.bidi_level
         && a.glyph.size.to_bits() == b.glyph.size.to_bits()
         && (a.glyph.flags | b.glyph.flags) & (GLYPH_GENERATED | super::ruby::GLYPH_RUBY) == 0
@@ -178,6 +217,26 @@ fn adjacent(font: &crate::text::FontSet, a: &PlacedGlyphItem, b: &PlacedGlyphIte
         && !b.mandatory_break
         && a.image_box.is_none()
         && b.image_box.is_none()
+}
+
+/// Items which are shaped together have one script as well.
+pub(super) fn runs<'a>(
+    font: &'a crate::text::FontSet,
+    items: &'a [PlacedGlyphItem],
+) -> impl Iterator<Item = &'a [PlacedGlyphItem]> {
+    let mut script = None;
+    items.chunk_by(move |a, b| {
+        let mut joined = adjacent(font, a, b);
+        if joined && font.uses_layout_tables(a.glyph.font_index) {
+            script = script_of(a.glyph.codepoint).or(script);
+            let next = script_of(b.glyph.codepoint);
+            joined = script.is_none() || next.is_none() || script == next;
+        }
+        if !joined {
+            script = None;
+        }
+        joined
+    })
 }
 
 impl FlowBuilder<'_> {
@@ -304,11 +363,15 @@ impl FlowBuilder<'_> {
         Ok(())
     }
 
-    pub(super) fn shape_line_edges(
+    /// Shape the edges of a line without the text beyond them. A soft hyphen
+    /// at the end of a `wrapped` line becomes visible. There is no result if
+    /// the line needs no change.
+    pub(super) fn finish_line(
         &self,
         items: &[PlacedGlyphItem],
         start: usize,
         end: usize,
+        wrapped: bool,
         control: Option<&Control<'_>>,
     ) -> Result<Option<Vec<PlacedGlyphItem>>> {
         let Some(font) = self.font.as_ref() else {
@@ -317,35 +380,55 @@ impl FlowBuilder<'_> {
         if end <= start {
             return Ok(None);
         }
-        let left = start > 0
-            && !items[start - 1].is_space
-            && adjacent(font, &items[start - 1], &items[start]);
-        let right = end < items.len()
-            && !items[end - 1].is_space
-            && adjacent(font, &items[end - 1], &items[end]);
-        if !left && !right {
+        let cuts = |at: usize| {
+            at > 0
+                && at < items.len()
+                && ((!items[at - 1].is_space && adjacent(font, &items[at - 1], &items[at]))
+                    || (joining(scalars(&items[..at]).rev()) != 0
+                        && joining(scalars(&items[at..])) != 0))
+        };
+        let (left, right) = (cuts(start), cuts(end));
+        let last = &items[end - 1];
+        let dash = if wrapped
+            && end < items.len()
+            && last.glyph.codepoint == 0xad
+            && last.style_hyphens != super::HyphensMode::None
+        {
+            self.soft_hyphen(&items[start..end], control)?
+        } else {
+            None
+        };
+        if !left && !right && dash.is_none() {
             return Ok(None);
         }
-        let mut result = Vec::new();
-        let mut script = None;
-        for run in items[start..end].chunk_by(|a, b| {
-            let mut joined = adjacent(font, a, b);
-            if joined && font.uses_layout_tables(a.glyph.font_index) {
-                script = script_of(a.glyph.codepoint).or(script);
-                let next = script_of(b.glyph.codepoint);
-                joined = script.is_none() || next.is_none() || script == next;
-            }
-            if !joined {
-                script = None;
-            }
-            joined
-        }) {
+        let shown = dash.is_some();
+        let mut line = items[start..end].to_vec();
+        if let (Some(dash), Some(last)) = (dash, line.last_mut()) {
+            *last = dash;
+        }
+        let mut result = Vec::with_capacity(line.len());
+        let mut high = 0;
+        for run in runs(font, &line) {
+            let low = high;
+            high += run.len();
             let first = run[0].glyph;
             let last = run[run.len() - 1].glyph;
-            let touches_left = left && first.start == items[start].glyph.start;
-            let touches_right = right && last.end == items[end - 1].glyph.end;
+            let shown = shown && high == line.len();
+            let context = [
+                joining(scalars(&line[..low]).rev()),
+                joining(scalars(&line[high..])),
+            ];
+            let original = [
+                joining(scalars(&items[..start + low]).rev()),
+                joining(scalars(&items[start + high..])),
+            ];
+            let changed = shown
+                || (left && low == 0)
+                || (right && high == line.len())
+                || (first.bidi_level & 1 == 1 && context != original);
             let upright = first.flags & (GLYPH_VERTICAL | GLYPH_SIDEWAYS) == GLYPH_VERTICAL;
-            if !(touches_left || touches_right)
+            let source_end = if shown { last.start } else { last.end };
+            if !changed
                 || upright
                 || first.cluster_start < first.start
                 || last.cluster_end > last.end
@@ -354,42 +437,22 @@ impl FlowBuilder<'_> {
                 result.extend_from_slice(run);
                 continue;
             }
-            let raw = self
-                .source
-                .text_slice_controlled(first.node, first.start, last.end, control);
-            if raw.len() != last.end - first.start {
+            let raw =
+                self.source
+                    .text_slice_controlled(first.node, first.start, source_end, control);
+            if raw.len() != source_end - first.start {
                 result.extend_from_slice(run);
                 continue;
             }
-            let mut opts = ShapeOptions::new(first.size);
-            opts.direction = if first.bidi_level & 1 == 1 {
-                Direction::Rtl
-            } else {
-                Direction::Ltr
-            };
-            opts.style_flags = first.flags & (GLYPH_BOLD | GLYPH_ITALIC);
-            opts.control = control;
-            let (shaped, kern) = shape_for_line(font, first.font_index, &raw, &opts, false)?;
-            let spacing = self.source.style(first.node).letter_spacing;
-            let mut i = 0;
-            for (k, sg) in shaped.into_iter().enumerate() {
-                let begin = first.start + sg.start;
-                while i + 1 < run.len() && run[i].glyph.end <= begin {
-                    i += 1;
-                }
-                let mut it = run[i].clone();
-                it.kern = kern.get(k).copied().unwrap_or_default();
-                let g = &mut it.glyph;
-                g.glyph = sg.glyph;
-                g.start = begin;
-                g.end = first.start + sg.end;
-                g.cluster_start = g.cluster_start.min(g.start);
-                g.cluster_end = g.cluster_end.max(g.end);
-                g.offset_x = sg.offset_x;
-                g.offset_y = sg.offset_y;
-                g.advance = (sg.advance_x.max(0.) + spacing).max(0.);
-                result.push(it);
+            let mut text = super::ligatures::Display::default();
+            text.original(&raw, first.start);
+            if shown && let Some(dash) = char::from_u32(last.codepoint) {
+                text.replaced(dash.encode_utf8(&mut [0; 4]), last.start, last.end);
             }
+            result.extend(text.shape(self, run, &run[0], context, control)?);
+        }
+        if shown && let Some(last) = result.last_mut() {
+            last.glyph.codepoint = 0xad;
         }
         Ok(Some(result))
     }

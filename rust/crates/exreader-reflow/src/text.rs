@@ -3038,6 +3038,15 @@ impl Hyphenator {
         matches!(&self.backend, HyphenBackend::Callback(_))
     }
 
+    /// Whether a break may change the spelling of a word.
+    pub(crate) fn rewrites(&self) -> bool {
+        match &self.backend {
+            HyphenBackend::Callback(_) => false,
+            HyphenBackend::Discretionary(_) => true,
+            HyphenBackend::Patterns { dicts, .. } => dicts.values().any(PatternDict::rewrites),
+        }
+    }
+
     pub(crate) fn directional_rewrites(&self, lang: &str) -> bool {
         matches!(&self.backend, HyphenBackend::Patterns{dicts,..} if find_pattern_dict(dicts,lang).is_some_and(|d|d.directional_rewrite))
     }

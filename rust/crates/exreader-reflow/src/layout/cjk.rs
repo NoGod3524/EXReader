@@ -35,9 +35,7 @@ fn han(cp: u32) -> bool {
 /// Han text selects East Asian spacing for all text around it, up to the next
 /// picture or markup break. Returns the source range it applies to.
 pub(super) fn paragraph(items: &[PlacedGlyphItem], at: usize) -> (std::ops::Range<usize>, bool) {
-    let edge = |it: &PlacedGlyphItem| {
-        it.image_box.is_some() || (it.mandatory_break && it.glyph.start == it.glyph.end)
-    };
+    let edge = |it: &PlacedGlyphItem| it.image_box.is_some() || it.markup_break();
     if edge(&items[at]) {
         return (0..0, false);
     }
