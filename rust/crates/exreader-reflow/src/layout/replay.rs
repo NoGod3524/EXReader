@@ -124,6 +124,9 @@ impl FlowCheckpoint {
         for pending in &mut self.pending_floats {
             Arc::make_mut(&mut pending.cursor).compact();
         }
+        if let Some(table) = &mut self.table_resume {
+            table.compact();
+        }
         if let Some(cursor) = self.beside.as_mut().and_then(|t| t.cursor.as_mut()) {
             Arc::make_mut(cursor).compact();
         }

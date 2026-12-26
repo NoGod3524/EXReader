@@ -114,6 +114,20 @@ pub enum ClearSide {
     Both,
 }
 
+/// CSS `ruby-align` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum RubyAlign {
+    /// Text keeps its spacing in the middle.
+    #[default]
+    Center,
+    /// Text keeps its spacing at the start.
+    Start,
+    /// Spare room goes between clusters.
+    SpaceBetween,
+    /// Spare room goes around every cluster.
+    SpaceAround,
+}
+
 /// CSS `vertical-align` values for table cells and inline boxes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum VerticalAlign {
@@ -304,6 +318,8 @@ pub struct ComputedStyle {
     pub ruby_note: bool,
     /// Ruby annotations are placed below or to the left of their base.
     pub ruby_under: bool,
+    /// Distribution of ruby text over its columns.
+    pub ruby_align: RubyAlign,
     /// Positioning scheme.
     pub position: PositionMode,
     /// Inset `[top, right, bottom, left]` for positioned elements.
@@ -370,6 +386,7 @@ impl ComputedStyle {
             ruby_root: None,
             ruby_note: false,
             ruby_under: false,
+            ruby_align: RubyAlign::Center,
             position: PositionMode::Static,
             inset: [CssLength::Auto; 4],
             hyphens: HyphensMode::Manual,
@@ -426,6 +443,7 @@ impl ComputedStyle {
             ruby_root: parent.ruby_root,
             ruby_note: parent.ruby_note,
             ruby_under: parent.ruby_under,
+            ruby_align: parent.ruby_align,
             position: PositionMode::Static,
             inset: [CssLength::Auto; 4],
             hyphens: parent.hyphens,
@@ -535,6 +553,11 @@ impl CssWorkspace {
             Err(_) => Ok(None),
         }
     }
+}
+
+/// Part of `basis` given in percent, rounded like the native length.
+pub(crate) fn share(percent: f32, basis: f32) -> f32 {
+    percent / 100. * basis
 }
 
 impl StyleSheet {
@@ -1776,8 +1799,6 @@ fn sdk_value(decl: &Decl, em: f32, parent_em: f32, root: f32) -> bool {
     match decl.prop.as_str() {
         "margin" => quad(true),
         "padding" => quad(false),
-        // Leave excessive heights to the row limit, which reports them.
-        "height" if parse_px(&value, em, root).is_some_and(|v| v > 10000.) => true,
         "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "width" | "height"
         | "max-width" | "max-height" => value == "auto" || length(&value).is_some(),
         "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
@@ -2279,6 +2300,13 @@ fn apply_declaration(
         "ruby-position" => match low.as_str() {
             "over" => st.ruby_under = false,
             "under" => st.ruby_under = true,
+            _ => {}
+        },
+        "ruby-align" => match low.as_str() {
+            "center" => st.ruby_align = RubyAlign::Center,
+            "start" => st.ruby_align = RubyAlign::Start,
+            "space-between" => st.ruby_align = RubyAlign::SpaceBetween,
+            "space-around" => st.ruby_align = RubyAlign::SpaceAround,
             _ => {}
         },
         "text-combine-upright" | "-webkit-text-combine" | "-epub-text-combine" => {

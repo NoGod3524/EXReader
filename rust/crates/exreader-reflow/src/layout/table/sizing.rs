@@ -5,156 +5,215 @@
 //! colspan distribution, overconstrained scaling, and 1 px column floors.
 
 use exreader_core::document::NodeKind;
-use exreader_core::error::{Control, Result, Stage, check_cancelled};
+use exreader_core::error::{Control, Error, Result, Stage, check_cancelled};
 
-use crate::css::{ComputedStyle, CssDisplay, CssLength, TableLayout};
-use crate::layout::{FlowBuilder, InlineAtom, border_width};
-use crate::text::{BOUNDARY_LINE, BidiAnalysis, text_analyze};
+use crate::css::{
+    BorderCollapse, BorderSide, ComputedStyle, CssDisplay, CssLength, TableLayout, share,
+};
+use crate::layout::floats::logical_sides;
+use crate::layout::orthogonal::UnitStyle;
+use crate::layout::{FlowBuilder, InlineAtom, PlacedGlyphItem, border_width, cjk, ruby};
+use crate::text::{BOUNDARY_LINE, BidiAnalysis, WritingMode, text_analyze};
 
 use super::TableGrid;
 use super::borders::CollapsedGrid;
 
-/// Compute `(min_content, max_content)` inline widths for an arbitrary subtree
-/// inside a table cell using actual font shaping and line-break opportunities.
-pub(in crate::layout) fn measure_node_intrinsic(
+/// Narrowest and preferred extents of the root block of a local context, with
+/// its padding and frame but without margins. `basis` resolves its padding
+/// percentages, and `borders` replaces its frame in a collapsed table.
+pub(in crate::layout) fn measure_root(
     builder: &FlowBuilder<'_>,
     node: usize,
-    vertical: bool,
+    width: f32,
+    basis: f32,
+    borders: Option<[f32; 4]>,
     control: Option<&Control<'_>>,
 ) -> Result<(f32, f32)> {
-    check_cancelled(control)?;
-    let _ = builder.source.prepare_node(node, control);
-    let st = builder.source.style(node);
-    if st.display == CssDisplay::None {
-        return Ok((0.0, 0.0));
-    }
-    let kind = builder.source.kind(node);
-
-    // Nested table: recursively compute its intrinsic min/max table width.
-    if st.display == CssDisplay::Table || kind == NodeKind::Table {
-        return measure_nested_table_intrinsic(builder, node, st, vertical, control);
-    }
-
-    // Image element: fixed px width wins; percentage width falls back to intrinsic size.
-    if kind == NodeKind::Image {
-        let (start, end) = if vertical { (0, 2) } else { (3, 1) };
-        let size = [start, end].into_iter().fold(
-            measure_image_intrinsic(builder, node, st, vertical),
-            |size, side| {
-                size + st.margin[side].max(0.)
-                    + st.padding[side].max(0.)
-                    + border_width(st.borders[side])
-            },
-        );
-        return Ok((size, size));
-    }
-
-    // Block container with explicit px inline size.
-    let (pad_start, pad_end, bord_start, bord_end, decl_inline) = if vertical {
-        (
-            st.padding[0].max(0.0),
-            st.padding[2].max(0.0),
-            border_width(st.borders[0]),
-            border_width(st.borders[2]),
-            st.height,
-        )
-    } else {
-        (
-            st.padding[3].max(0.0),
-            st.padding[1].max(0.0),
-            border_width(st.borders[3]),
-            border_width(st.borders[1]),
-            st.width,
-        )
-    };
-    let insets = pad_start + pad_end + bord_start + bord_end;
-
-    // For a cell itself we measure its children without applying the cell's own width/insets
-    // (the caller adds cell insets and handles cell declared widths separately).
-    let is_cell = st.display == CssDisplay::TableCell || kind == NodeKind::Cell;
-    let is_block = !is_cell
-        && matches!(
-            st.display,
-            CssDisplay::Block | CssDisplay::ListItem | CssDisplay::InlineBlock
-        );
-
-    let (mut child_min, mut child_max) = if builder.node_has_block_children(node) {
-        let mut cmin = 0.0f32;
-        let mut cmax = 0.0f32;
-        let mut inline_batch = Vec::new();
-        let mut c = builder.source.first_child(node);
-        while let Some(ci) = c {
-            if builder.contains_flow_blocks(ci) {
-                c = builder.source.first_child(ci);
-                continue;
-            }
-            let cst = builder.source.style(ci);
-            let is_blk = cst.display != CssDisplay::None
-                && (matches!(
-                    cst.display,
-                    CssDisplay::Block
-                        | CssDisplay::ListItem
-                        | CssDisplay::Table
-                        | CssDisplay::TableRow
-                        | CssDisplay::TableHeaderGroup
-                        | CssDisplay::TableRowGroup
-                ) || builder.source.kind(ci) == NodeKind::Image);
-            if is_blk {
-                if !inline_batch.is_empty() {
-                    let (imin, imax) = measure_paragraph_intrinsic(
-                        builder,
-                        Some(node),
-                        &inline_batch,
-                        st,
-                        vertical,
-                        control,
-                    )?;
-                    cmin = cmin.max(imin);
-                    cmax = cmax.max(imax);
-                    inline_batch.clear();
-                }
-                let (bmin, bmax) = measure_node_intrinsic(builder, ci, vertical, control)?;
-                cmin = cmin.max(bmin);
-                cmax = cmax.max(bmax);
-            } else if cst.display != CssDisplay::None {
-                builder.collect_inline_atoms(ci, &mut inline_batch, control);
-            }
-            c = builder.next_in_flow(node, ci);
+    let mut st = builder.source.style(node).clone();
+    let sides = logical_sides(builder.writing_mode);
+    for (i, side) in sides.into_iter().enumerate() {
+        st.margin[side] = 0.;
+        st.margin_pct[side] = 0.;
+        if let Some(p) = st.padding_pct[side].take() {
+            st.padding[side] = share(p, basis);
         }
-        if !inline_batch.is_empty() {
-            let (imin, imax) = measure_paragraph_intrinsic(
-                builder,
-                Some(node),
-                &inline_batch,
-                st,
-                vertical,
-                control,
-            )?;
-            cmin = cmin.max(imin);
-            cmax = cmax.max(imax);
+        if let Some(borders) = borders {
+            st.padding[side] = st.padding[side].max(0.) + borders[i];
+            st.borders[side] = BorderSide::default();
         }
-        (cmin, cmax)
-    } else {
-        let mut atoms = Vec::new();
-        builder.collect_inline_atoms(node, &mut atoms, control);
-        measure_paragraph_intrinsic(builder, Some(node), &atoms, st, vertical, control)?
-    };
-
-    if is_block {
-        if let CssLength::Px(px) = decl_inline {
-            let fixed = px.max(0.0);
-            child_min = child_min.max(fixed);
-            child_max = fixed.max(child_min);
-        }
-        let m_inline = if vertical {
-            st.margin[0].max(0.0) + st.margin[2].max(0.0)
-        } else {
-            st.margin[1].max(0.0) + st.margin[3].max(0.0)
+    }
+    (st.width, st.height) = (CssLength::Auto, CssLength::Auto);
+    (st.max_width, st.max_height) = (CssLength::Auto, CssLength::Auto);
+    if builder.local_mode(node, &st) {
+        let unit = UnitStyle {
+            style: &st,
+            shared: borders.is_some(),
         };
-        Ok((child_min + insets + m_inline, child_max + insets + m_inline))
-    } else {
-        Ok((child_min, child_max))
+        let extent = builder.measure_local(node, width, Some(unit), control)?;
+        return Ok((extent, extent));
     }
+    let extent = measure_block(builder, node, &st, width, [0.; 2], control)?;
+    Ok((extent.0 as f32, extent.1 as f32))
+}
+
+/// Extents of a margin box in a containing block of `width`, measured from
+/// the root with `[x, end]` around the containing block. A block with a
+/// definite size contributes it to both, and percentages of the undetermined
+/// width are ignored.
+fn measure_block(
+    builder: &FlowBuilder<'_>,
+    node: usize,
+    st: &ComputedStyle,
+    width: f32,
+    [x, end_inset]: [f32; 2],
+    control: Option<&Control<'_>>,
+) -> Result<(f64, f64)> {
+    check_cancelled(control)?;
+    builder.source.prepare_node(node, control)?;
+    if st.display == CssDisplay::None || builder.source.start(node).is_none() {
+        return Ok((0., 0.));
+    }
+    if builder.local_mode(node, st) {
+        let extent = f64::from(x + builder.measure_local(node, width, None, control)? + end_inset);
+        return Ok((extent, extent));
+    }
+    let vertical = builder.writing_mode.is_vertical();
+    let sides = logical_sides(builder.writing_mode);
+    let [_, end, _, start] = sides;
+    let used = |length: CssLength| match length {
+        CssLength::Px(px) => Some(px.max(0.)),
+        CssLength::Percent(p) => Some(share(p, width).max(0.)),
+        CssLength::Auto => None,
+    };
+    let collapsed =
+        st.display == CssDisplay::Table && st.border_collapse == BorderCollapse::Collapse;
+    let [[left, before], [right, after]] = [start, end].map(|i| {
+        let margin = if st.margin_auto[i] {
+            0.
+        } else if st.margin_pct[i] != 0. {
+            share(st.margin_pct[i], width)
+        } else {
+            st.margin[i]
+        };
+        let padding = st.padding_pct[i].map_or(st.padding[i], |p| share(p, width));
+        let frame = if collapsed {
+            0.
+        } else {
+            padding.max(0.) + border_width(st.borders[i])
+        };
+        [margin.max(0.), frame]
+    });
+    let mut content = width - left - right - before - after;
+    let (declared, limit) = if vertical {
+        (st.height, CssLength::Auto)
+    } else {
+        (st.width, st.max_width)
+    };
+    let image = builder.source.kind(node) == NodeKind::Image;
+    if !image {
+        if let CssLength::Px(px) = declared {
+            let content = content.min(px.max(0.));
+            let extent = x + left + before + after + right + content + end_inset;
+            return Ok((f64::from(extent), f64::from(extent)));
+        }
+        if let CssLength::Px(_) = limit {
+            content = content.min(used(limit).unwrap_or(content));
+        }
+    }
+    let content = FlowBuilder::content_measure(content)?;
+    let insets = f64::from(x + left + before + after + right + end_inset);
+    let around = [x + left + before, end_inset + (after + right)];
+    if image {
+        let size = measure_image_intrinsic(builder, node, st, vertical).min(content);
+        let extent = f64::from(around[0] + size + around[1]);
+        return Ok((extent.max(insets), extent.max(insets)));
+    }
+    if st.display == CssDisplay::Table {
+        let grid = TableGrid::extract(builder, node, control)?;
+        if grid.ncols == 0 || grid.rows.is_empty() {
+            return Ok((insets, insets));
+        }
+        let rl = builder.writing_mode == WritingMode::VerticalRl;
+        let borders = collapsed.then(|| CollapsedGrid::resolve(&grid, builder, st, vertical, rl));
+        let spacing = if collapsed {
+            0.
+        } else if vertical {
+            st.border_spacing_v.max(0.)
+        } else {
+            st.border_spacing.max(0.)
+        };
+        let outer = borders
+            .as_ref()
+            .map_or(0., |b| b.outer_col_start_half + b.outer_col_end_half);
+        let columns = measure_columns(
+            builder,
+            &grid,
+            st,
+            content - outer,
+            spacing,
+            borders.as_ref(),
+            true,
+            control,
+        )?;
+        let [first, last] = borders
+            .as_ref()
+            .map_or([0.; 2], |b| [b.outer_col_start_half, b.outer_col_end_half]);
+        let gaps = f64::from(spacing * (grid.ncols + 1) as f32);
+        let extent = |widths: &[f32]| {
+            let total: f64 = widths.iter().copied().map(f64::from).sum();
+            f64::from(around[0] + first) + total + gaps + f64::from(last) + f64::from(around[1])
+        };
+        return Ok((extent(&columns.widths), extent(&columns.preferred)));
+    }
+    let (min, max) = measure_children(builder, node, st, content, around, control)?;
+    Ok((min.max(insets), max.max(insets)))
+}
+
+fn measure_children(
+    builder: &FlowBuilder<'_>,
+    node: usize,
+    st: &ComputedStyle,
+    width: f32,
+    around: [f32; 2],
+    control: Option<&Control<'_>>,
+) -> Result<(f64, f64)> {
+    let vertical = builder.writing_mode.is_vertical();
+    let mut atoms = Vec::new();
+    let (mut min, mut max) = (0_f64, 0_f64);
+    let flush = |atoms: &mut Vec<InlineAtom>, min: &mut f64, max: &mut f64| -> Result<()> {
+        if !atoms.is_empty() {
+            let (low, high) =
+                measure_paragraph_intrinsic(builder, Some(node), atoms, st, vertical, control)?;
+            atoms.clear();
+            let extent = |line: f32| f64::from(around[0] + line + around[1]);
+            (*min, *max) = (min.max(extent(low)), max.max(extent(high)));
+        }
+        Ok(())
+    };
+    if !builder.node_has_block_children(node) {
+        builder.collect_inline_atoms(node, &mut atoms, control);
+        flush(&mut atoms, &mut min, &mut max)?;
+        return Ok((min, max));
+    }
+    let mut child = builder.source.first_child(node);
+    while let Some(at) = child {
+        if builder.contains_flow_blocks(at) {
+            child = builder.source.first_child(at);
+            continue;
+        }
+        let style = builder.source.style(at);
+        // Floats are measured in the flow, as blocks of their own.
+        if builder.is_flow_block(at, style) {
+            flush(&mut atoms, &mut min, &mut max)?;
+            let (low, high) = measure_block(builder, at, style, width, around, control)?;
+            (min, max) = (min.max(low), max.max(high));
+        } else if style.display != CssDisplay::None {
+            builder.collect_inline_atoms(at, &mut atoms, control);
+        }
+        child = builder.next_in_flow(node, at);
+    }
+    flush(&mut atoms, &mut min, &mut max)?;
+    Ok((min, max))
 }
 
 // Percentages have no basis until the columns are allocated.
@@ -181,59 +240,6 @@ fn measure_image_intrinsic(
         .inline
 }
 
-fn measure_nested_table_intrinsic(
-    builder: &FlowBuilder<'_>,
-    table_node: usize,
-    table_st: &ComputedStyle,
-    vertical: bool,
-    control: Option<&Control<'_>>,
-) -> Result<(f32, f32)> {
-    let grid = TableGrid::extract(builder, table_node)?;
-    if grid.ncols == 0 || grid.rows.is_empty() {
-        return Ok((0.0, 0.0));
-    }
-    let collapse = table_st.border_collapse == crate::css::BorderCollapse::Collapse;
-    let collapsed = collapse.then(|| {
-        CollapsedGrid::resolve(
-            &grid,
-            builder,
-            table_st,
-            vertical,
-            table_st.writing_mode == crate::text::WritingMode::VerticalRl,
-        )
-    });
-    let (col_min, col_max, extras) = compute_intrinsic_column_bounds(
-        builder,
-        &grid,
-        table_st,
-        collapsed.as_ref(),
-        vertical,
-        control,
-    )?;
-    let sum_min: f32 = col_min.iter().sum::<f32>() + extras;
-    let sum_max: f32 = col_max.iter().sum::<f32>() + extras;
-    let decl = if vertical {
-        table_st.height
-    } else {
-        table_st.width
-    };
-    if let CssLength::Px(px) = decl {
-        let v = (px + table_frame(table_st, vertical)).max(sum_min);
-        return Ok((v, v));
-    }
-    Ok((sum_min, sum_max))
-}
-
-pub(in crate::layout) fn measure_inline_atoms_intrinsic(
-    builder: &FlowBuilder<'_>,
-    atoms: &[InlineAtom],
-    block_st: &ComputedStyle,
-    vertical: bool,
-    control: Option<&Control<'_>>,
-) -> Result<(f32, f32)> {
-    measure_paragraph_intrinsic(builder, None, atoms, block_st, vertical, control)
-}
-
 fn measure_paragraph_intrinsic(
     builder: &FlowBuilder<'_>,
     owner: Option<usize>,
@@ -255,7 +261,7 @@ fn measure_paragraph_intrinsic(
         match atom {
             InlineAtom::Text(run) => para_text.push_str(&run.text),
             InlineAtom::Combined { text, .. } => para_text.push_str(text),
-            InlineAtom::Image { .. } => para_text.push('\u{fffc}'),
+            InlineAtom::Image { .. } | InlineAtom::Ruby { .. } => para_text.push('\u{fffc}'),
             InlineAtom::Break { .. } => para_text.push('\n'),
         }
         atom_ranges.push((p0, para_text.len(), atom));
@@ -267,8 +273,13 @@ fn measure_paragraph_intrinsic(
     let bidi = BidiAnalysis::analyze(&para_text, block_st.direction)?;
     let mut items = Vec::with_capacity(para_text.chars().count());
     let mut scalar_idx = 0usize;
+    let mut ruby = ruby::Groups::default();
     for (p_start, p_end, atom) in atom_ranges {
         match atom {
+            InlineAtom::Ruby { .. } => {
+                builder.push_ruby(&mut ruby, &mut items, atom, boundaries[p_start], 0, control)?;
+                scalar_idx += 1;
+            }
             InlineAtom::Break { node, offset } => {
                 items.push(crate::layout::PlacedGlyphItem {
                     provider_break: None,
@@ -420,89 +431,47 @@ fn measure_paragraph_intrinsic(
         }
         if !block_st.text_indent_declared
             && builder.source.kind(node) == NodeKind::Paragraph
-            && para_text
-                .chars()
-                .any(|c| matches!(c as u32,0x3400..=0x9fff|0xf900..=0xfaff|0x20000..=0x3347f))
+            && cjk::opens_paragraph(atoms)
         {
             return block_st.font_size * 2.;
         }
         block_st.text_indent.max(0.)
     });
+    builder.protect_spaces(&mut items);
+    for it in &mut items {
+        // A soft hyphen stays invisible unless the line breaks behind it.
+        if it.glyph.codepoint == 0xad {
+            (it.glyph.advance, it.kern) = (0., 0.);
+        }
+    }
+    let font = builder.font.as_deref();
+    let width = |items: &[PlacedGlyphItem]| {
+        let used = items.iter().rposition(|it| !it.is_space);
+        used.map_or(0., |last| {
+            cjk::line_width(&items[..=last], font, f32::INFINITY, false) - items[0].kern
+        })
+    };
     let mut min_w = 0.0f32;
     let mut max_w = 0.0f32;
-    let mut cur_line = 0.0f32;
-    let mut pending_space = 0.0f32;
-    let mut line_started = false;
-    let mut cur_word = 0.0f32;
-
-    for (idx, it) in items.iter().enumerate() {
-        if it.mandatory_break {
-            min_w = min_w.max(cur_word);
-            max_w = max_w.max(cur_line);
-            cur_word = 0.0;
-            cur_line = 0.0;
-            pending_space = 0.0;
-            line_started = false;
+    for line in items.split(|it| it.mandatory_break) {
+        if line.is_empty() {
             continue;
         }
-        // Soft hyphen U+00AD is invisible unless broken at; it provides a break opportunity.
-        if it.glyph.codepoint == 0x00ad {
-            min_w = min_w.max(cur_word);
-            cur_word = 0.0;
-            continue;
+        max_w = max_w.max(indent + width(line));
+        let mut start = 0;
+        for end in 1..=line.len() {
+            let ends = line.get(end).is_none_or(|next| {
+                next.break_ok && !next.no_start && !next.is_space && !line[end - 1].no_end
+            });
+            if ends {
+                min_w = min_w.max(indent + width(&line[start..end]));
+                indent = 0.;
+                start = end;
+            }
         }
-        let adv = it.glyph.advance + it.kern;
-        if it.is_space {
-            min_w = min_w.max(cur_word);
-            cur_word = 0.0;
-            pending_space += adv;
-            continue;
-        }
-        if idx > 0 && it.break_ok && !it.no_start && !items[idx - 1].no_end {
-            min_w = min_w.max(cur_word);
-            cur_word = 0.0;
-        }
-        cur_line += std::mem::take(&mut pending_space);
-        if !line_started {
-            cur_line += indent;
-            cur_word += indent;
-            indent = 0.;
-        }
-        line_started = true;
-        cur_line += adv;
-        cur_word += adv;
+        indent = 0.;
     }
-    min_w = min_w.max(cur_word);
-    max_w = max_w.max(cur_line);
     Ok((min_w, max_w))
-}
-
-fn cell_inline_insets(
-    cell: &super::CellSpec,
-    collapsed: Option<&CollapsedGrid>,
-    vertical: bool,
-) -> f32 {
-    let (p0, p1, b0, b1) = if vertical {
-        (
-            cell.st.padding[0].max(0.0),
-            cell.st.padding[2].max(0.0),
-            border_width(cell.st.borders[0]),
-            border_width(cell.st.borders[2]),
-        )
-    } else {
-        (
-            cell.st.padding[3].max(0.0),
-            cell.st.padding[1].max(0.0),
-            border_width(cell.st.borders[3]),
-            border_width(cell.st.borders[1]),
-        )
-    };
-    if let Some(cg) = collapsed {
-        let (_, _, cs, ce) = cg.cell_insets(cell.row, cell.rowspan, cell.col, cell.colspan);
-        p0 + p1 + cs + ce
-    } else {
-        p0 + p1 + b0 + b1
-    }
 }
 
 // Declared table widths include column spacing. In the separate border
@@ -519,339 +488,240 @@ pub(in crate::layout) fn table_frame(style: &ComputedStyle, vertical: bool) -> f
         .sum()
 }
 
-fn table_inline_extras(
-    grid: &TableGrid,
-    table_st: &ComputedStyle,
-    collapsed: Option<&CollapsedGrid>,
-    vertical: bool,
-) -> (f32, f32) {
-    if let Some(cg) = collapsed {
-        (0.0, cg.outer_col_start_half + cg.outer_col_end_half)
-    } else {
-        let col_spacing = if vertical {
-            table_st.border_spacing_v
-        } else {
-            table_st.border_spacing
-        }
-        .max(0.0);
-        let extra = table_frame(table_st, vertical) + col_spacing * (grid.ncols as f32 + 1.0);
-        (col_spacing, extra)
-    }
+/// Column widths before fitting, with the strength of their declarations.
+struct Columns {
+    widths: Vec<f32>,
+    preferred: Vec<f32>,
+    /// 0 for automatic, 1 for a share of a span and 2 for a declared column.
+    kinds: Vec<u8>,
+    fixed: bool,
 }
 
-fn compute_intrinsic_column_bounds(
-    builder: &FlowBuilder<'_>,
-    grid: &TableGrid,
-    table_st: &ComputedStyle,
-    collapsed: Option<&CollapsedGrid>,
-    vertical: bool,
-    control: Option<&Control<'_>>,
-) -> Result<(Vec<f32>, Vec<f32>, f32)> {
-    let ncols = grid.ncols;
-    let (col_spacing, extras) = table_inline_extras(grid, table_st, collapsed, vertical);
-    let mut col_min = vec![0.0f32; ncols];
-    let mut col_max = vec![0.0f32; ncols];
-    let total_cells = grid.cells.len().max(1) as u64;
-
-    // Pass 1: single-column cells.
-    for (ci, cell) in grid.cells.iter().enumerate() {
-        if let Some(ctrl) = control {
-            ctrl.poll(Stage::Layout, ci as u64, total_cells)?;
-        }
-        if cell.colspan != 1 {
-            continue;
-        }
-        let insets = cell_inline_insets(cell, collapsed, vertical);
-        let (mut cmin, mut cmax) = measure_node_intrinsic(builder, cell.node, vertical, control)?;
-        cmin += insets;
-        cmax += insets;
-        let decl = if vertical {
-            cell.st.height
-        } else {
-            cell.st.width
-        };
-        if let CssLength::Px(px) = decl {
-            let v = px.max(0.0) + insets;
-            cmax = cmax.max(v);
-        }
-        col_min[cell.col] = col_min[cell.col].max(cmin);
-        col_max[cell.col] = col_max[cell.col].max(cmax);
-    }
-
-    // Pass 2: multi-column spanning cells (sorted by increasing colspan).
-    let mut spans: Vec<usize> = (0..grid.cells.len())
-        .filter(|&i| grid.cells[i].colspan > 1)
-        .collect();
-    spans.sort_by_key(|&i| grid.cells[i].colspan);
-    for ci in spans {
-        check_cancelled(control)?;
-        let cell = &grid.cells[ci];
-        let insets = cell_inline_insets(cell, collapsed, vertical);
-        let (mut cmin, mut cmax) = measure_node_intrinsic(builder, cell.node, vertical, control)?;
-        cmin += insets;
-        cmax += insets;
-        let decl = if vertical {
-            cell.st.height
-        } else {
-            cell.st.width
-        };
-        if let CssLength::Px(px) = decl {
-            let v = px.max(0.0) + insets;
-            cmax = cmax.max(v);
-        }
-        let span_gap = col_spacing * (cell.colspan - 1) as f32;
-        let range = cell.col..(cell.col + cell.colspan).min(ncols);
-        let cur_min: f32 = range.clone().map(|k| col_min[k]).sum::<f32>() + span_gap;
-        if cmin > cur_min {
-            let add = (cmin - cur_min) / range.len().max(1) as f32;
-            for k in range.clone() {
-                col_min[k] += add;
-            }
-        }
-        let cur_max: f32 = range.clone().map(|k| col_max[k]).sum::<f32>() + span_gap;
-        if cmax > cur_max {
-            let add = (cmax - cur_max) / range.len().max(1) as f32;
-            for k in range.clone() {
-                col_max[k] += add;
-            }
-        }
-    }
-
-    for c in 0..ncols {
-        col_max[c] = col_max[c].max(col_min[c]);
-    }
-    Ok((col_min, col_max, extras))
-}
-
-/// Enforce the 1.0 px per-column floor while keeping the total sum equal to `target`.
-fn enforce_floor_and_fit(widths: &mut [f32], target: f32) {
-    let n = widths.len();
-    if n == 0 || target <= 0.0 {
+/// Share the part of `desired` which the columns of a span do not cover.
+fn widen(widths: &mut [f32], kinds: &mut [u8], desired: f32) {
+    let total: f32 = widths.iter().sum();
+    let free = kinds.iter().filter(|&&k| k < 2).count();
+    if desired <= total {
         return;
     }
-    let floor = 1.0f32.min(target / n as f32);
-    // Iteratively clamp small columns to `floor` and rescale remaining columns so sum == target.
-    let mut locked = vec![false; n];
-    loop {
-        let mut locked_sum = 0.0f32;
-        let mut free_sum = 0.0f32;
-        for i in 0..n {
-            if locked[i] {
-                locked_sum += widths[i];
-            } else {
-                free_sum += widths[i];
-            }
-        }
-        let remain = (target - locked_sum).max(0.0);
-        if free_sum <= 0.0 {
-            let free_count = locked.iter().filter(|&&l| !l).count();
-            if free_count > 0 {
-                let share = remain / free_count as f32;
-                for i in 0..n {
-                    if !locked[i] {
-                        widths[i] = share;
-                    }
-                }
-            }
-            break;
-        }
-        let mut newly_locked = false;
-        for i in 0..n {
-            if !locked[i] {
-                let scaled = widths[i] * (remain / free_sum);
-                if scaled < floor {
-                    widths[i] = floor;
-                    locked[i] = true;
-                    newly_locked = true;
-                }
-            }
-        }
-        if !newly_locked {
-            for i in 0..n {
-                if !locked[i] {
-                    widths[i] *= remain / free_sum;
-                }
-            }
-            break;
+    let share = (desired - total) / if free > 0 { free } else { widths.len() } as f32;
+    for (width, kind) in widths.iter_mut().zip(kinds) {
+        if free == 0 || *kind < 2 {
+            *width += share;
+            *kind = (*kind).max(1);
         }
     }
 }
 
-/// Compute `(table_outer_inline, col_widths)` for a table.
-pub(super) fn compute_column_widths(
+#[allow(clippy::too_many_arguments)]
+fn measure_columns(
     builder: &FlowBuilder<'_>,
     grid: &TableGrid,
-    table_st: &ComputedStyle,
-    avail_inline: f32,
+    st: &ComputedStyle,
+    width: f32,
+    spacing: f32,
     collapsed: Option<&CollapsedGrid>,
-    vertical: bool,
+    intrinsic: bool,
     control: Option<&Control<'_>>,
-) -> Result<(f32, Vec<f32>)> {
-    let ncols = grid.ncols;
-    let (col_spacing, extras) = table_inline_extras(grid, table_st, collapsed, vertical);
-    let table_decl = if vertical {
-        table_st.height
-    } else {
-        table_st.width
-    };
-    let frame = table_frame(table_st, vertical);
-    let explicit_table_outer = match table_decl {
-        CssLength::Px(v) => Some((v + frame).min(avail_inline).max(0.0)),
-        CssLength::Percent(p) => Some(
-            (avail_inline * p / 100.0 + frame)
-                .min(avail_inline)
-                .max(0.0),
-        ),
+) -> Result<Columns> {
+    let vertical = builder.writing_mode.is_vertical();
+    let sides = logical_sides(builder.writing_mode);
+    let count = grid.ncols;
+    let declared = if vertical { st.height } else { st.width };
+    let fixed = st.table_layout == TableLayout::Fixed
+        && match declared {
+            CssLength::Px(_) => true,
+            CssLength::Percent(_) => !intrinsic,
+            CssLength::Auto => false,
+        };
+    if width - spacing * ((count + 1) as f32) < count as f32 {
+        return Err(Error::limit(
+            "Table has less than one pixel per column after border spacing",
+        ));
+    }
+    let used = |length: CssLength| match length {
+        CssLength::Px(px) => Some(px.max(0.)),
+        CssLength::Percent(p) => Some(share(p, width).max(0.)),
         CssLength::Auto => None,
     };
-
-    // Collect explicit column widths from `<col>` / `<colgroup>` and row 0 cells.
-    let mut specified: Vec<Option<f32>> = vec![None; ncols];
-    let mut has_any_declared = false;
-    let ref_for_pct = (explicit_table_outer.unwrap_or(avail_inline) - extras).max(0.0);
-
-    // 1. `<col>` / `<colgroup>` widths.
-    for (c, spec) in grid.cols.iter().enumerate().take(ncols) {
-        let len = if vertical { spec.height } else { spec.width };
-        match len {
-            CssLength::Px(v) => {
-                specified[c] = Some(v.max(0.0));
-                has_any_declared = true;
-            }
-            CssLength::Percent(p) => {
-                specified[c] = Some((ref_for_pct * p / 100.0).max(0.0));
-                has_any_declared = true;
-            }
-            CssLength::Auto => {}
-        }
-    }
-
-    // 2. First-row cell widths (both single-col and colspan).
-    if !grid.rows.is_empty() {
-        for cell in &grid.cells {
-            if cell.row != 0 {
-                continue;
-            }
-            let len = if vertical {
-                cell.st.height
-            } else {
-                cell.st.width
-            };
-            let insets = cell_inline_insets(cell, collapsed, vertical);
-            let declared_border_box = match len {
-                CssLength::Px(v) => Some(v.max(0.0) + insets),
-                CssLength::Percent(p) => Some((ref_for_pct * p / 100.0).max(0.0) + insets),
-                CssLength::Auto => None,
-            };
-            let Some(total_w) = declared_border_box else {
-                continue;
-            };
-            has_any_declared = true;
-            if cell.colspan == 1 {
-                if specified[cell.col].is_none() {
-                    specified[cell.col] = Some(total_w);
-                }
-            } else {
-                let range = cell.col..(cell.col + cell.colspan).min(ncols);
-                let span_gap = col_spacing * (range.len().saturating_sub(1)) as f32;
-                let known: f32 = range.clone().filter_map(|k| specified[k]).sum();
-                let unspec: Vec<usize> = range.filter(|&k| specified[k].is_none()).collect();
-                if !unspec.is_empty() {
-                    let share = ((total_w - span_gap - known).max(0.0)) / unspec.len() as f32;
-                    for k in unspec {
-                        specified[k] = Some(share);
-                    }
-                }
-            }
-        }
-    }
-
-    // Fixed table layout (or explicit table width with explicit column/cell widths):
-    // resolve directly from `<col>` + first-row declarations without scanning later rows.
-    let use_fixed_distribution = (table_st.table_layout == TableLayout::Fixed
-        && explicit_table_outer.is_some())
-        || (explicit_table_outer.is_some() && has_any_declared);
-
-    if use_fixed_distribution {
-        let outer = explicit_table_outer.unwrap();
-        let usable = (outer - extras).max(ncols as f32);
-        let mut widths = vec![0.0f32; ncols];
-        let mut spec_sum = 0.0f32;
-        let mut auto_cols = Vec::new();
-        for c in 0..ncols {
-            if let Some(w) = specified[c] {
-                widths[c] = w.max(1e-4);
-                spec_sum += widths[c];
-            } else {
-                auto_cols.push(c);
-            }
-        }
-        if auto_cols.is_empty() {
-            // All columns declared: scale proportionally to fit `usable` with 1px floor.
-            enforce_floor_and_fit(&mut widths, usable);
-        } else if spec_sum + auto_cols.len() as f32 <= usable {
-            // Remaining space goes equally to auto columns.
-            let share = (usable - spec_sum) / auto_cols.len() as f32;
-            for c in auto_cols {
-                widths[c] = share;
-            }
-            enforce_floor_and_fit(&mut widths, usable);
+    let mut widths = vec![0.; count];
+    for (slot, column) in widths.iter_mut().zip(&grid.cols) {
+        let length = if vertical {
+            column.height
         } else {
-            // Overconstrained declared widths plus auto columns: give auto columns minimum floor
-            // and scale declared columns into the remaining space.
-            let floor = 1.0f32.min(usable / ncols as f32);
-            for c in auto_cols {
-                widths[c] = floor;
+            column.width
+        };
+        *slot = used(length).unwrap_or(0.);
+    }
+    let mut kinds: Vec<u8> = widths.iter().map(|&w| if w > 0. { 2 } else { 0 }).collect();
+    let mut preferred = widths.clone();
+    let mut order: Vec<_> = grid.cells.iter().filter(|c| !fixed || c.row == 0).collect();
+    order.sort_by_key(|c| c.colspan);
+    let total = order.len().max(1) as u64;
+    for (done, cell) in order.into_iter().enumerate() {
+        if let Some(ctrl) = control {
+            ctrl.poll(Stage::Layout, done as u64, total)?;
+        }
+        let borders = collapsed.map(|grid| {
+            let (start, end, left, right) =
+                grid.cell_insets(cell.row, cell.rowspan, cell.col, cell.colspan);
+            [start, right, end, left]
+        });
+        let insets: f32 = [1, 3]
+            .into_iter()
+            .map(|i| {
+                let side = sides[i];
+                let padding =
+                    cell.st.padding_pct[side].map_or(cell.st.padding[side], |p| share(p, width));
+                padding.max(0.)
+                    + borders.map_or_else(|| border_width(cell.st.borders[side]), |b| b[i])
+            })
+            .sum();
+        let length = if vertical {
+            cell.st.height
+        } else {
+            cell.st.width
+        };
+        let own = used(length).map_or(0., |v| (v + insets).min(width * 64.));
+        let (mut min, mut max) = (0., 0.);
+        if !fixed {
+            (min, max) = measure_root(builder, cell.node, width, width, borders, control)?;
+            // The cell cursor needs one content pixel besides its insets.
+            min = min.max(insets + 1.);
+        }
+        min = min.max(own);
+        max = max.max(min).max(own);
+        let gaps = spacing * (cell.colspan - 1) as f32;
+        min = (min - gaps).max(0.);
+        max = (max - gaps).max(min);
+        let range = cell.col..cell.col + cell.colspan;
+        if cell.colspan == 1 {
+            widths[cell.col] = widths[cell.col].max(min);
+            preferred[cell.col] = preferred[cell.col].max(max);
+            if own > 0. {
+                kinds[cell.col] = 2;
             }
-            enforce_floor_and_fit(&mut widths, usable);
+        } else {
+            widen(&mut widths[range.clone()], &mut kinds[range.clone()], min);
+            for (preferred, &width) in preferred.iter_mut().zip(&widths) {
+                *preferred = preferred.max(width);
+            }
+            widen(&mut preferred[range.clone()], &mut kinds[range], max);
         }
-        return Ok((outer, widths));
     }
-
-    // Automatic table layout (CSS 2.1 §17.5.2.2): measure intrinsic min/max across all rows.
-    let (col_min, col_max, _) =
-        compute_intrinsic_column_bounds(builder, grid, table_st, collapsed, vertical, control)?;
-    let sum_min: f32 = col_min.iter().sum();
-    let sum_max: f32 = col_max.iter().sum();
-
-    let (outer, usable) = if let Some(target_outer) = explicit_table_outer {
-        (target_outer, (target_outer - extras).max(ncols as f32))
-    } else {
-        // Shrink-to-fit within avail_inline.
-        let natural = (sum_max + extras).min(avail_inline).max(extras);
-        (natural, (natural - extras).max(0.0))
-    };
-
-    let mut widths = vec![0.0f32; ncols];
-    if usable <= 0.0 {
-        return Ok((outer, widths));
+    for (width, preferred) in widths.iter_mut().zip(&mut preferred) {
+        *width = width.max(1.);
+        *preferred = preferred.max(*width);
     }
-    if sum_max <= 0.0 {
-        let share = usable / ncols as f32;
-        widths.fill(share);
-    } else if usable <= sum_min + 1e-4 {
-        widths.copy_from_slice(&col_min);
-        enforce_floor_and_fit(&mut widths, usable);
-    } else if usable <= sum_max + 1e-4 {
-        let delta_total = sum_max - sum_min;
-        let extra = usable - sum_min;
-        for c in 0..ncols {
-            let grow = if delta_total > 1e-4 {
-                extra * ((col_max[c] - col_min[c]) / delta_total)
+    Ok(Columns {
+        widths,
+        preferred,
+        kinds,
+        fixed,
+    })
+}
+
+/// Scale the columns into `available`, keeping each at least one pixel wide.
+fn fit_columns(widths: &mut [f32], mut available: f32) {
+    let mut locked = vec![false; widths.len()];
+    loop {
+        let free = locked.iter().filter(|&&l| !l).count();
+        let total: f32 = widths
+            .iter()
+            .zip(&locked)
+            .filter(|(_, l)| !**l)
+            .map(|(w, _)| w)
+            .sum();
+        let scaled = |width: f32| {
+            if total > 0. {
+                width * available / total
             } else {
-                0.0
-            };
-            widths[c] = col_min[c] + grow;
+                available / free as f32
+            }
+        };
+        let narrow: Vec<usize> = (0..widths.len())
+            .filter(|&i| !locked[i] && scaled(widths[i]) < 1.)
+            .collect();
+        if narrow.is_empty() {
+            for (width, _) in widths.iter_mut().zip(&locked).filter(|(_, l)| !**l) {
+                *width = scaled(*width);
+            }
+            return;
         }
-    } else {
-        // Extra width beyond sum_max: distribute proportionally to max content width.
-        let ratio = usable / sum_max;
-        for c in 0..ncols {
-            widths[c] = col_max[c] * ratio;
+        for i in narrow {
+            locked[i] = true;
+            widths[i] = 1.;
+            available -= 1.;
+        }
+        if locked.iter().all(|&l| l) {
+            return;
         }
     }
-    if explicit_table_outer.is_some() {
-        enforce_floor_and_fit(&mut widths, usable);
+}
+
+/// Leading edges of all columns and the width of the table without its outer
+/// half borders. An automatic table shrinks, and the first value moves it
+/// for its automatic margins.
+pub(super) fn column_edges(
+    builder: &FlowBuilder<'_>,
+    grid: &TableGrid,
+    st: &ComputedStyle,
+    width: f32,
+    spacing: f32,
+    collapsed: Option<&CollapsedGrid>,
+    control: Option<&Control<'_>>,
+) -> Result<(f32, Vec<f32>)> {
+    let Columns {
+        mut widths,
+        preferred,
+        kinds,
+        fixed,
+    } = measure_columns(builder, grid, st, width, spacing, collapsed, false, control)?;
+    let count = widths.len();
+    let gaps = spacing * (count + 1) as f32;
+    let (mut width, mut shift) = (width, 0.);
+    let vertical = builder.writing_mode.is_vertical();
+    let declared = if vertical { st.height } else { st.width };
+    // Shares of the spare room are rounded once, from exact totals.
+    let sum = |widths: &[f32]| widths.iter().copied().map(f64::from).sum::<f64>();
+    let (min_total, max_total) = (sum(&widths), sum(&preferred));
+    if !fixed && declared == CssLength::Auto {
+        let shrink = f64::from(width).min(max_total + f64::from(gaps)) as f32;
+        let [_, end, _, start] = logical_sides(builder.writing_mode);
+        if st.margin_auto[start] {
+            shift = (width - shrink) / if st.margin_auto[end] { 2. } else { 1. };
+        }
+        width = shrink;
     }
-    Ok((outer, widths))
+    let available = width - gaps;
+    if !fixed && min_total < f64::from(available) && max_total > min_total {
+        let fraction = ((f64::from(available) - min_total) / (max_total - min_total)).min(1.);
+        for (width, preferred) in widths.iter_mut().zip(&preferred) {
+            *width += (f64::from(preferred - *width) * fraction) as f32;
+        }
+    }
+    let total: f32 = widths.iter().sum();
+    let lowest = kinds.iter().copied().min().unwrap_or(2);
+    if lowest < 2 && total < available {
+        // Spare room belongs to the columns without a declared width.
+        let weight = |i: usize| if fixed { 1. } else { f64::from(preferred[i]) };
+        let automatic = (0..count).filter(|&i| kinds[i] == lowest);
+        let weights: f64 = automatic.clone().map(weight).sum();
+        for i in automatic {
+            widths[i] += (f64::from(available - total) * (weight(i) / weights)) as f32;
+        }
+    }
+    fit_columns(&mut widths, available);
+    let mut edges = vec![spacing; count + 1];
+    for i in 0..count {
+        let rest = (count - i - 1) as f32 * (1. + spacing);
+        edges[i + 1] = (width - rest)
+            .min(edges[i] + widths[i] + spacing)
+            .max(edges[i] + 1. + spacing);
+    }
+    edges[count] = width;
+    for i in (2..=count).rev() {
+        edges[i - 1] = edges[i - 1].min(edges[i] - 1. - spacing);
+    }
+    Ok((shift, edges))
 }

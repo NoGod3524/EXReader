@@ -196,7 +196,7 @@ impl<'a> FlowBuilder<'a> {
         });
         let length = |value, extent| match value {
             CssLength::Px(px) => Some(px),
-            CssLength::Percent(percent) => Some(extent * percent / 100.0),
+            CssLength::Percent(percent) => Some(share(percent, extent)),
             CssLength::Auto => None,
         };
         let [top, right, bottom, left] = style.inset;
@@ -239,6 +239,10 @@ impl<'a> FlowBuilder<'a> {
         style.width = CssLength::Px(width);
         style.height = h.map_or(CssLength::Auto, CssLength::Px);
         style.float_side = FloatSide::None;
+        style.position = PositionMode::Static;
+        // Percentages are resolved against the containing block already.
+        style.margin_pct = [0.; 4];
+        style.padding_pct = [None; 4];
         let saved_cb = self.containing_block.replace(ContainingBlock {
             x: x + dx,
             y: y + dy,
@@ -249,7 +253,7 @@ impl<'a> FlowBuilder<'a> {
         let (line_start, glyph_start, box_start) =
             (self.lines.len(), self.glyphs.len(), self.boxes.len());
         self.cursor_block = y;
-        let result = self.layout_in_flow(node, x, outer_w, &style, control);
+        let result = self.layout_in_flow(node, x, outer_w, style, control);
         if let (None, None, Some(b)) = (h, top, bottom) {
             let shift = cb.y + cb.height - b - self.cursor_block;
             for line in &mut self.lines[line_start..] {

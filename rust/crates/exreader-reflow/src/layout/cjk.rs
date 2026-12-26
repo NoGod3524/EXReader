@@ -4,7 +4,8 @@
 //! mutate the paragraph, so a new page can lay out the same text afresh.
 
 use super::{
-    FontSet, GLYPH_COMBINED, GLYPH_HIDDEN, GLYPH_VERTICAL, Glyph, PlacedGlyphItem, hyphen,
+    FontSet, GLYPH_COMBINED, GLYPH_HIDDEN, GLYPH_VERTICAL, Glyph, InlineAtom, PlacedGlyphItem,
+    hyphen,
 };
 
 fn punctuation(cp: u32) -> bool {
@@ -62,12 +63,39 @@ fn cjk(cp: u32) -> bool {
       0xfe30..=0xfe4f | 0xff00..=0xffef | 0x2018..=0x201d | 0x2026 | 0x2014 | 0x2015 | 0xb7)
 }
 
-/// Han text selects East Asian spacing for its whole paragraph.
-pub(super) fn paragraph(items: &[PlacedGlyphItem]) -> bool {
-    items.iter().any(|it| {
-        matches!(it.glyph.codepoint,
-            0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x3347f)
-    })
+fn han(cp: u32) -> bool {
+    matches!(cp, 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x3347f)
+}
+
+/// Han text selects East Asian spacing for all text around it, up to the next
+/// picture or markup break. Returns the source range it applies to.
+pub(super) fn paragraph(items: &[PlacedGlyphItem], at: usize) -> (std::ops::Range<usize>, bool) {
+    let edge = |it: &PlacedGlyphItem| {
+        it.image_box.is_some() || (it.mandatory_break && it.glyph.start == it.glyph.end)
+    };
+    if edge(&items[at]) {
+        return (0..0, false);
+    }
+    let start = items[..at].iter().rposition(edge).map_or(0, |i| i + 1);
+    let end = items[at..].iter().position(edge).map(|i| at + i);
+    let text = &items[start..end.unwrap_or(items.len())];
+    (
+        items[at].glyph.cluster_start..end.map_or(usize::MAX, |i| items[i].glyph.cluster_start),
+        text.iter().any(|it| han(it.glyph.codepoint)),
+    )
+}
+
+/// Whether the text up to the first picture or markup break contains Han.
+pub(super) fn opens_paragraph(atoms: &[InlineAtom]) -> bool {
+    atoms
+        .iter()
+        .map_while(|atom| match atom {
+            InlineAtom::Text(run) => Some(run.text.as_str()),
+            InlineAtom::Combined { text, .. } => Some(text),
+            InlineAtom::Ruby { .. } => Some(""),
+            InlineAtom::Image { .. } | InlineAtom::Break { .. } => None,
+        })
+        .any(|text| text.chars().any(|c| han(c as u32)))
 }
 
 pub(super) fn gap(left: &PlacedGlyphItem, right: &PlacedGlyphItem) -> bool {

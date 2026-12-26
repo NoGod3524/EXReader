@@ -1947,7 +1947,7 @@ impl Pager {
             font,
             config.clone(),
             Arc::new(Vec::new()),
-            WritingMode::HorizontalTb,
+            Some(WritingMode::HorizontalTb),
         );
         let initial = flow.checkpoint();
         let node_count = 2 + 2 * index.paragraph_count;

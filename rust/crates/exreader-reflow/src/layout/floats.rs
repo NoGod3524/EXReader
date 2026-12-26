@@ -2,10 +2,44 @@
 
 //! Float margin boxes and available inline space in a formatting context.
 use super::fragment::Unit;
-use super::table::sizing::{measure_inline_atoms_intrinsic, measure_node_intrinsic};
+use super::table::sizing::measure_root;
 use super::*;
 
 const RETRIES: usize = 256;
+pub(super) const MAX_FLOATS: usize = 128;
+
+fn count_floats(
+    root: Option<super::fragment::Root>,
+    pending: &[PendingFloat],
+    table: Option<&super::table::TableContinuation>,
+    beside: Option<&BesideTable>,
+    local: Option<&super::orthogonal::Local>,
+) -> usize {
+    let nested = [
+        beside.and_then(|table| table.cursor.as_ref()),
+        local.map(|local| &local.checkpoint),
+    ];
+    usize::from(root.is_some_and(|root| root.floating))
+        + pending
+            .iter()
+            .map(|float| &float.cursor)
+            .chain(nested.into_iter().flatten())
+            .map(|cursor| cursor.float_cursors())
+            .sum::<usize>()
+        + table.map_or(0, super::table::TableContinuation::float_cursors)
+}
+
+impl FlowCheckpoint {
+    pub(super) fn float_cursors(&self) -> usize {
+        count_floats(
+            self.root,
+            &self.pending_floats,
+            self.table_resume.as_ref(),
+            self.beside.as_ref(),
+            self.local_resume.as_ref(),
+        )
+    }
+}
 
 /// Block start, inline end, block end and inline start in physical order.
 pub(super) fn logical_sides(mode: WritingMode) -> [usize; 4] {
@@ -74,34 +108,11 @@ impl FlowBuilder<'_> {
         }
     }
 
-    pub(super) fn can_keep_inline(
-        &self,
-        batch: &[InlineAtom],
-        parent: &ComputedStyle,
-        float: &ComputedStyle,
-        width: f32,
-        control: Option<&Control<'_>>,
-    ) -> Result<bool> {
-        if float.float_side == FloatSide::None
-            || batch.is_empty()
-            || self.writing_mode.is_vertical()
-        {
-            return Ok(false);
-        }
-        let reserved = match float.width {
-            CssLength::Px(px) => px,
-            CssLength::Percent(p) => width * p / 100.0,
-            CssLength::Auto => return Ok(false),
-        };
-        let (_, text) = measure_inline_atoms_intrinsic(self, batch, parent, false, control)?;
-        Ok(text + reserved <= width + 0.01)
-    }
-
     fn placed_box(&self, st: &ComputedStyle, basis: f32) -> PlacedBox {
         let sides = logical_sides(self.writing_mode);
         let used = |value: CssLength| match value {
             CssLength::Px(px) => Some(px.max(0.)),
-            CssLength::Percent(p) => Some((basis * p / 100.).max(0.)),
+            CssLength::Percent(p) => Some(share(p, basis).max(0.)),
             CssLength::Auto => None,
         };
         let collapsed = st.display == CssDisplay::Table
@@ -112,7 +123,7 @@ impl FlowBuilder<'_> {
             [sides[1], sides[3]]
                 .into_iter()
                 .map(|i| {
-                    let padding = st.padding_pct[i].map_or(st.padding[i], |p| basis * p / 100.);
+                    let padding = st.padding_pct[i].map_or(st.padding[i], |p| share(p, basis));
                     padding.max(0.) + border_width(st.borders[i])
                 })
                 .sum()
@@ -127,7 +138,7 @@ impl FlowBuilder<'_> {
                 if st.margin_auto[i] {
                     0.
                 } else if st.margin_pct[i] != 0. {
-                    (st.margin_pct[i] * basis / 100.).max(0.)
+                    share(st.margin_pct[i], basis).max(0.)
                 } else {
                     st.margin[i].max(0.)
                 }
@@ -137,38 +148,6 @@ impl FlowBuilder<'_> {
             declared: used(inline).map(|v| v + frame),
             limit: used(limit).map(|v| v + frame),
         }
-    }
-
-    /// Narrowest and preferred border box of a block, with its percentage
-    /// padding resolved against `basis`.
-    fn preferred_box(
-        &self,
-        node: usize,
-        basis: f32,
-        control: Option<&Control<'_>>,
-    ) -> Result<(f32, f32)> {
-        let vertical = self.writing_mode.is_vertical();
-        let (min, max) = measure_node_intrinsic(self, node, vertical, control)?;
-        let st = self.source.style(node);
-        let boxed = matches!(
-            st.display,
-            CssDisplay::Block | CssDisplay::ListItem | CssDisplay::InlineBlock
-        );
-        let sides = logical_sides(self.writing_mode);
-        let mut shift = 0.;
-        for i in [sides[1], sides[3]] {
-            if boxed {
-                shift -= st.margin[i].max(0.);
-            }
-            if let Some(p) = st.padding_pct[i] {
-                shift += (basis * p / 100.).max(0.) - st.padding[i].max(0.);
-            }
-            // A floating inline element generates a block of its own.
-            if st.display == CssDisplay::Inline {
-                shift += st.padding[i].max(0.) + border_width(st.borders[i]);
-            }
-        }
-        Ok(((min + shift).max(1.), (max + shift).max(1.)))
     }
 
     /// Find a place for a floating margin box. `None` asks for a new page.
@@ -198,7 +177,18 @@ impl FlowBuilder<'_> {
         }
     }
 
-    fn add_float(&mut self, side: FloatSide, x: f32, y: f32, width: f32, height: f32) {
+    fn add_float(
+        &mut self,
+        side: FloatSide,
+        [x, y]: [f32; 2],
+        [width, height]: [f32; 2],
+    ) -> Result<()> {
+        self.prune_floats();
+        if self.floats.len() == MAX_FLOATS {
+            return Err(Error::limit(
+                "More than 128 live floats in one formatting context",
+            ));
+        }
         self.floats.push(FloatRect {
             side,
             start_pos: y,
@@ -206,7 +196,7 @@ impl FlowBuilder<'_> {
             x,
             width,
         });
-        self.float_peak = self.float_peak.max(self.floats.len());
+        Ok(())
     }
 
     /// Place a floating image. Returns `false` if the page must advance first.
@@ -224,7 +214,7 @@ impl FlowBuilder<'_> {
         let place = self.placed_box(st, width);
         let [mt, mr, mb, ml] = place.margin;
         let inset = sides.map(|i| {
-            let padding = st.padding_pct[i].map_or(st.padding[i], |p| width * p / 100.);
+            let padding = st.padding_pct[i].map_or(st.padding[i], |p| share(p, width));
             padding.max(0.) + border_width(st.borders[i])
         });
         let around = ml + mr + inset[1] + inset[3];
@@ -254,7 +244,7 @@ impl FlowBuilder<'_> {
         }
         self.open_page_at(node);
         let saved = self.cursor_block;
-        if st.background != 0 || st.borders.iter().any(|b| border_width(*b) > 0.) {
+        if has_box_decoration(st) {
             self.cursor_block = y + height - mb;
             self.finalize_open_block(
                 &OpenBlockBox {
@@ -262,6 +252,7 @@ impl FlowBuilder<'_> {
                     inline_start: left + ml,
                     inline_size: outer - ml - mr,
                     start_pos: y + mt,
+                    parent_inset: self.bottom_inset,
                     box_insert_at: self.boxes.len(),
                     st: st.clone(),
                 },
@@ -272,7 +263,7 @@ impl FlowBuilder<'_> {
         self.push_image(node, left + ml + inset[3], size);
         self.cursor_block = saved;
         self.note_inline(left + outer);
-        self.add_float(st.float_side, left, y, outer, height);
+        self.add_float(st.float_side, [left, y], [outer, height])?;
         self.take_source_error()?;
         Ok(true)
     }
@@ -287,11 +278,7 @@ impl FlowBuilder<'_> {
         control: Option<&Control<'_>>,
     ) -> Result<bool> {
         if self.float_depth >= 8 {
-            return Err(Error::limit("Float nesting exceeds 8 levels"));
-        }
-        self.prune_floats();
-        if self.live_float_count() >= self.float_budget {
-            return Err(Error::limit("Layout exceeds 128 floating cursors"));
+            return Err(Error::limit("Cannot prepare BFC fragment cursor"));
         }
         let pending = self.settle_batch();
         if self.source.kind(node) == NodeKind::Image {
@@ -306,7 +293,7 @@ impl FlowBuilder<'_> {
         let mut extent = if let Some(declared) = place.declared {
             declared
         } else {
-            let (minimum, preferred) = self.preferred_box(node, width, control)?;
+            let (minimum, preferred) = measure_root(self, node, available, width, None, control)?;
             let minimum = minimum.min(place.limit.unwrap_or(minimum));
             let need = available.min(minimum) + ml + mr;
             let Some((_, y)) = self.float_slot(need, 1., st.clear_side, x, width)? else {
@@ -334,6 +321,7 @@ impl FlowBuilder<'_> {
             inline: extent.min(available).max(1.),
             basis: width,
             fixed,
+            borders: None,
         };
         let Some(mut slice) = self.flow_fragment(unit, None, room, 0., false, control)? else {
             return Err(Error::limit(
@@ -357,11 +345,11 @@ impl FlowBuilder<'_> {
             return Ok(false);
         };
         if long {
-            let budget = room - y - mt;
+            let budget = self.flow_bottom() - y - mt;
             // Reuse the initial probe when it already has this exact extent.
             if (budget - room).abs() > 0.001 || slice.finished {
                 let Some(next) = self.flow_fragment(unit, None, budget, mb, false, control)? else {
-                    if y > 0.001 {
+                    if y > self.margin + 0.001 {
                         self.advance_floats(control)?;
                         return Ok(false);
                     }
@@ -386,14 +374,17 @@ impl FlowBuilder<'_> {
             left += (space - outer).max(0.);
         }
         self.open_page_at(node);
-        self.paste(fragment, node, left + ml, y + mt);
+        self.paste(fragment, node, [left + ml, y + mt], 0., false);
         if height > 0. {
-            self.add_float(st.float_side, left, y, outer, height);
+            self.add_float(st.float_side, [left, y], [outer, height])?;
         }
         // The surrounding flow continues behind the whole float.
         let end = self.source.end(node).unwrap_or_default();
         self.last_offset = self.last_offset.max(end);
         if !slice.finished {
+            if self.pending_floats.len() == MAX_FLOATS {
+                self.check_float_cursors()?;
+            }
             self.pending_floats.push(PendingFloat {
                 side: st.float_side,
                 unit,
@@ -401,7 +392,7 @@ impl FlowBuilder<'_> {
                 margins: [ml, mb],
                 x,
                 width,
-                inset: self.open_bottom_inset(),
+                inset: self.bottom_inset,
                 cursor: slice.cursor,
             });
         }
@@ -427,14 +418,6 @@ pub(super) struct PendingFloat {
 }
 
 impl PendingFloat {
-    fn nested_count(&self) -> usize {
-        self.cursor
-            .pending_floats
-            .iter()
-            .map(|f| 1 + f.nested_count())
-            .sum()
-    }
-
     pub(super) fn bytes(&self) -> usize {
         FlowBuilder::checkpoint_memory(&self.cursor)
     }
@@ -460,13 +443,24 @@ impl BesideTable {
 }
 
 impl FlowBuilder<'_> {
-    pub(super) fn live_float_count(&self) -> usize {
-        self.floats.len().max(self.pending_floats.len())
-            + self
-                .pending_floats
-                .iter()
-                .map(PendingFloat::nested_count)
-                .sum::<usize>()
+    /// Unfinished floats of this flow and of every context within it.
+    fn float_cursors(&self) -> usize {
+        count_floats(
+            self.root,
+            &self.pending_floats,
+            self.table_resume.as_ref(),
+            self.beside.as_ref(),
+            self.local_resume.as_ref(),
+        )
+    }
+
+    pub(super) fn check_float_cursors(&self) -> Result<()> {
+        if self.float_cursors() > MAX_FLOATS {
+            return Err(Error::limit(
+                "More than 128 floating cursors in a pager tree",
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn advance_floats(&mut self, control: Option<&Control<'_>>) -> Result<()> {
@@ -504,16 +498,18 @@ impl FlowBuilder<'_> {
         while index < self.pending_floats.len() {
             check_cancelled(control)?;
             let flow = self.pending_floats[index].clone();
-            let bottom = self.block_capacity() - flow.inset;
-            let slot = self.float_slot(flow.outer, 1., ClearSide::None, flow.x, flow.width)?;
-            let Some((_, y)) = slot else {
+            let inset = std::mem::replace(&mut self.bottom_inset, flow.inset);
+            let bottom = self.flow_bottom();
+            let slot = self.float_slot(flow.outer, 1., ClearSide::None, flow.x, flow.width);
+            self.bottom_inset = inset;
+            let Some((_, y)) = slot? else {
                 break;
             };
             let [ml, mb] = flow.margins;
             let cursor = Some(&flow.cursor);
             let slice = self.flow_fragment(flow.unit, cursor, bottom - y, mb, false, control)?;
             let Some(slice) = slice else {
-                if y > 0.001 {
+                if y > self.margin + 0.001 {
                     break;
                 }
                 return Err(Error::limit(
@@ -526,8 +522,8 @@ impl FlowBuilder<'_> {
                 if flow.side == FloatSide::Right {
                     left += (space - flow.outer).max(0.);
                 }
-                // A line which did not fit was already read. Otherwise the
-                // page starts where the previous one stopped reading.
+                // The page starts where the previous one stopped reading,
+                // which can be behind a line that did not fit.
                 let read = flow.cursor.last_offset;
                 let start = fragment.layout.pages.first().map_or(read, |p| p.start);
                 self.open_page(if flow.cursor.resume.is_some() {
@@ -535,9 +531,9 @@ impl FlowBuilder<'_> {
                 } else {
                     read
                 });
-                self.paste(fragment, flow.unit.node, left + ml, y);
+                self.paste(fragment, flow.unit.node, [left + ml, y], 0., false);
                 if height > 0. {
-                    self.add_float(flow.side, left, y, flow.outer, height);
+                    self.add_float(flow.side, [left, y], [flow.outer, height])?;
                 }
             }
             if slice.finished {
@@ -553,18 +549,6 @@ impl FlowBuilder<'_> {
     /// Whether an unfinished float on the cleared side needs another page.
     pub(super) fn wait_for_float(&self, clear: ClearSide) -> bool {
         self.pending_floats.iter().any(|f| clears(clear, f.side))
-    }
-
-    pub(super) fn clear_pending(
-        &mut self,
-        clear: ClearSide,
-        control: Option<&Control<'_>>,
-    ) -> Result<()> {
-        while self.wait_for_float(clear) {
-            self.advance_floats(control)?;
-        }
-        self.clear_floats(clear);
-        Ok(())
     }
 
     /// Open a table as an independent context next to the current floats.
@@ -585,7 +569,7 @@ impl FlowBuilder<'_> {
         let (mut minimum, mut preferred) = if let Some(declared) = place.declared {
             (declared, declared)
         } else {
-            self.preferred_box(node, width, control)?
+            measure_root(self, node, available, width, None, control)?
         };
         if let Some(limit) = place.limit {
             minimum = minimum.min(limit);
@@ -608,6 +592,7 @@ impl FlowBuilder<'_> {
                 inline: minimum,
                 basis: width,
                 fixed,
+                borders: None,
             },
             x,
             width,
@@ -653,7 +638,7 @@ impl FlowBuilder<'_> {
                 preferred = widest;
                 continue;
             }
-            let budget = self.flow_room() - y - mt;
+            let budget = self.flow_bottom() - y - mt;
             let automatic = first && place.declared.is_none();
             let shrunk = automatic && !self.floats.is_empty() && inline + 0.001 < widest;
             let unit = Unit {
@@ -665,7 +650,7 @@ impl FlowBuilder<'_> {
             } else {
                 let cursor = table.cursor.as_ref();
                 let slice = self.flow_fragment(unit, cursor, budget, mb, shrunk, control)?;
-                if slice.is_none() && y <= 0.001 && !shrunk {
+                if slice.is_none() && y <= self.margin + 0.001 && !shrunk {
                     self.unfit = true;
                     return Err(Error::limit(
                         "Table fragment contains an item larger than a page",
@@ -702,7 +687,7 @@ impl FlowBuilder<'_> {
                 left += (room - outer).max(0.) / if place.auto_end { 2. } else { 1. };
             }
             self.open_page_at(node);
-            self.paste(fragment, node, left + ml, y + mt);
+            self.paste(fragment, node, [left + ml, y + mt], 0., true);
             self.cursor_block = y + height;
             if slice.finished {
                 let end = self.source.end(node).unwrap_or_default();
@@ -745,8 +730,6 @@ impl FlowBuilder<'_> {
             };
             glyph.clip_left += inline;
             glyph.clip_right += inline;
-            page.start = page.start.min(glyph.start);
-            page.end = page.end.max(glyph.end);
             self.glyphs.push(glyph);
         }
         for mut line in layout.lines {
@@ -754,12 +737,15 @@ impl FlowBuilder<'_> {
             line.glyph_start += glyph_start;
             line.x += dx;
             line.y += dy;
-            self.lines.push(line);
             page.line_count += 1;
+            page.end = page.end.max(line.end);
+            self.lines.push(line);
         }
         for mut block in layout.blocks {
             block.page = self.page;
             block.line_start += line_start;
+            self.chapter_started &= !block.starts_chapter;
+            self.cur_chapter = self.cur_chapter.max(block.chapter_index);
             self.blocks.push(block);
         }
     }

@@ -255,12 +255,14 @@ fn repeated_collapsed_header_keeps_both_grid_lines() {
         body_rows(6)
     );
     let (doc, layout) = layout_html(&body, &cfg);
-    assert_eq!(glyph_pages(&doc, &layout, "HEAD"), [4; 6]);
+    // The lines around the header leave room for one row on each page, and
+    // none next to the first header.
+    assert_eq!(glyph_pages(&doc, &layout, "HEAD"), [4; 7]);
     for page in 1..layout.pages().len() {
         let bmp = render_page_color(&layout, None, page).expect("render");
         assert_eq!(pixel(&bmp, 20, 5), RED, "page {page}");
         assert!(
-            (10..30).any(|y| pixel(&bmp, 20, y) == BLUE),
+            (10..34).any(|y| pixel(&bmp, 20, y) == BLUE),
             "page {page} lost the header's bottom line"
         );
     }
@@ -283,50 +285,48 @@ fn header_moved_to_a_new_page_is_not_printed_twice() {
 }
 
 #[test]
-fn a_line_taller_than_the_remaining_page_is_emitted_once() {
-    // Two header rows leave 8.4px, less than one 16.8px body line.
-    let cfg = config(200.0, 64.0, 5.0, "table {width:100px}");
+fn repeated_headers_leave_room_for_one_line() {
+    // Two header rows leave 20.4px, more than one 16.8px body line.
+    let cfg = config(200.0, 64.0, 5.0, &format!("{RESET} table {{width:100px}}"));
     let body = format!(
         "<table><thead><tr><th colspan=\"2\">TOP</th></tr><tr><th>L</th><th>R</th></tr></thead>{}</table>",
         body_rows(6)
     );
     let (doc, layout) = layout_html(&body, &cfg);
-    assert_eq!(glyph_pages(&doc, &layout, "TOP"), [3; 13]);
+    assert_eq!(glyph_pages(&doc, &layout, "TOP"), [3; 7]);
     for i in 0..6 {
         let pages = glyph_pages(&doc, &layout, &format!("b{i}"));
         assert_eq!(pages.iter().sum::<usize>(), 2, "row {i}: {pages:?}");
     }
     assert_paged_equals_whole(&doc, &layout, &cfg);
+
+    // Cell padding takes the rest. No line could ever be placed.
+    let css = format!("{RESET} table {{width:100px}} td,th {{padding:2px}}");
+    let err = try_layout(&body, &config(200.0, 64.0, 5.0, &css)).expect_err("too tall");
+    assert_eq!(err.status, Status::Limit);
 }
 
 #[test]
 fn oversized_rows_and_gaps_always_advance() {
-    let capacity = 50.0f32;
-    for (css, body) in [
-        ("td {height:20000px}", "<table><tr><td>A</td></tr></table>"),
+    let cell = "<table><tr><td>A</td></tr></table>";
+    let head = "<table><thead><tr><th>H</th></tr></thead><tr><td>A</td></tr></table>";
+    for (css, body, count) in [
+        ("td {height:9000px}", cell, 180),
+        ("th {height:20px} td {height:9000px}", head, 300),
+        ("table {border-spacing:10px} td {height:9000px}", cell, 181),
         (
-            "td {line-height:900px}",
-            "<table><tr><td>A B C</td></tr></table>",
+            "table {border-collapse:collapse} td {height:9000px;border:10px solid blue}",
+            cell,
+            201,
         ),
-        (
-            "table {border-spacing:4000px} td {height:20000px}",
-            "<table><tr><td>A</td></tr></table>",
-        ),
-        (
-            "table {border-collapse:collapse} td {height:20000px;border:900px solid blue}",
-            "<table><tr><td>A</td></tr></table>",
-        ),
-        (
-            "th {height:47px} td {height:20000px}",
-            "<table><thead><tr><th>H</th></tr></thead><tr><td>A</td></tr></table>",
-        ),
+        // Lengths above 10000px are not valid, so the row keeps its content.
+        ("td {height:10001px}", cell, 1),
+        ("td {height:1e30px}", cell, 1),
+        ("td {height:infpx}", cell, 1),
     ] {
         let cfg = config(120.0, 60.0, 5.0, &format!("{RESET} {css}"));
         let (doc, layout) = layout_html(body, &cfg);
-        // Each page takes at least an eighth of its height from the table.
-        let limit = (30_000.0 / (capacity / 8.0)) as usize;
-        let pages = layout.pages().len();
-        assert!(pages < limit, "{css}: {pages} pages");
+        assert_eq!(layout.pages().len(), count, "{css}");
         assert!(
             layout
                 .boxes()
@@ -339,23 +339,34 @@ fn oversized_rows_and_gaps_always_advance() {
     }
 }
 
+#[test]
+fn rows_which_can_never_fit_are_rejected() {
+    let head = "<table><thead><tr><th>H</th></tr></thead><tr><td>A</td></tr></table>";
+    for (css, body) in [
+        (
+            "td {line-height:900px}",
+            "<table><tr><td>A B C</td></tr></table>",
+        ),
+        (
+            "table {border-spacing:4000px}",
+            "<table><tr><td>A</td></tr></table>",
+        ),
+        (
+            "table {border-collapse:collapse} td {border:900px solid blue}",
+            "<table><tr><td>A</td></tr></table>",
+        ),
+        ("th {height:47px} td {height:9000px}", head),
+    ] {
+        let cfg = config(120.0, 60.0, 5.0, &format!("{RESET} {css}"));
+        let status = try_layout(body, &cfg).err().map(|e| e.status);
+        assert_eq!(status, Some(Status::Limit), "{css}");
+    }
+}
+
 /// Text of the only `<td>` in `body`.
 fn body_text(body: &str) -> &str {
     let start = body.find("<td>").expect("cell") + 4;
     &body[start..start + body[start..].find('<').expect("cell end")]
-}
-
-#[test]
-fn unbounded_row_extents_are_rejected() {
-    for height in ["2000000px", "1e30px", "infpx"] {
-        let cfg = config(120.0, 60.0, 5.0, &format!("td {{height:{height}}}"));
-        let result = try_layout("<table><tr><td>A</td></tr></table>", &cfg);
-        assert_eq!(
-            result.err().map(|e| e.status),
-            Some(Status::Limit),
-            "{height}"
-        );
-    }
 }
 
 #[test]
@@ -416,7 +427,7 @@ fn float_budget_counts_live_floats_of_a_formatting_context() {
     assert!(error(&float("i").repeat(128)).is_none());
     let err = error(&float("i").repeat(129)).expect("float limit");
     assert_eq!(err.status, Status::Limit);
-    assert!(err.message.contains("128 floating cursors"), "{err:?}");
+    assert!(err.message.contains("128 live floats"), "{err:?}");
 }
 
 #[test]

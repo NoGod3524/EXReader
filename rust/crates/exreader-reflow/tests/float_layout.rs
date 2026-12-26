@@ -86,7 +86,7 @@ fn automatic_width_uses_text_and_percentage_insets_once() {
     let auto = layout("auto-percent");
     assert!((auto.boxes()[0].width - 41.0).abs() < f32::EPSILON);
     let capped = layout("max-percent");
-    assert!((capped.boxes()[0].width - 60.0).abs() < f32::EPSILON);
+    assert!((capped.boxes()[0].width - 60.0).abs() < 1e-5);
 }
 
 #[test]

@@ -13,13 +13,44 @@ pub(super) struct Root {
     declared: Option<f32>,
     /// Part of the declared extent used on finished pages.
     consumed: f32,
+    /// The context has its own writing mode and keeps its margins.
+    context: bool,
+    pub(super) floating: bool,
+    /// A collapsed grid paints the borders of this cell.
+    pub(super) shared: bool,
+}
+
+impl Root {
+    pub(super) fn context() -> Self {
+        Self {
+            declared: None,
+            consumed: 0.,
+            context: true,
+            floating: false,
+            shared: false,
+        }
+    }
 }
 
 /// One page of a local context and the area it occupies.
+#[derive(Clone)]
 pub(super) struct Fragment {
     pub(super) layout: Layout,
     pub(super) block: f32,
     pub(super) inline: f32,
+    /// First line or table baseline on the block axis.
+    pub(super) baseline: Option<f32>,
+}
+
+impl Fragment {
+    pub(super) fn new(layout: Layout, extent: PageExtent) -> Self {
+        Self {
+            layout,
+            block: extent.block,
+            inline: extent.inline,
+            baseline: extent.baseline,
+        }
+    }
 }
 
 /// A laid out fragment with the cursor behind it.
@@ -27,6 +58,8 @@ pub(super) struct Slice {
     pub(super) fragment: Option<Fragment>,
     pub(super) cursor: Arc<FlowCheckpoint>,
     pub(super) finished: bool,
+    /// Source offset behind the content read so far.
+    pub(super) read: usize,
 }
 
 /// How a context is opened. Percentages resolve against the parent block.
@@ -37,6 +70,8 @@ pub(super) struct Unit {
     pub(super) basis: f32,
     /// Block extent of the viewport for content with another writing mode.
     pub(super) fixed: Option<f32>,
+    /// Half lines of a collapsed grid which replace the borders of a cell.
+    pub(super) borders: Option<[f32; 4]>,
 }
 
 pub(super) fn too_small() -> Error {
@@ -44,9 +79,31 @@ pub(super) fn too_small() -> Error {
 }
 
 impl FlowBuilder<'_> {
+    pub(super) fn block_extent(&self) -> f32 {
+        if self.writing_mode.is_vertical() {
+            self.page_w
+        } else {
+            self.page_h
+        }
+    }
+
     /// Block extent of an empty page inside the open blocks.
     pub(super) fn flow_room(&self) -> f32 {
-        self.block_capacity() - self.open_bottom_inset()
+        self.block_extent() - 2. * self.margin - self.bottom_inset
+    }
+
+    /// Last block position inside the open blocks of a page.
+    pub(super) fn flow_bottom(&self) -> f32 {
+        self.block_extent() - self.margin - self.bottom_inset
+    }
+
+    /// Physical rectangle at a position on the inline and block axes.
+    pub(super) fn physical(&self, [x, y]: [f32; 2], [width, height]: [f32; 2]) -> [f32; 4] {
+        match self.writing_mode {
+            WritingMode::HorizontalTb => [x, y, width, height],
+            WritingMode::VerticalRl => [self.origin_x - y - height, x, height, width],
+            WritingMode::VerticalLr => [y, x, height, width],
+        }
     }
 
     /// Whether content of `height` can be placed at `y` on this page. Taller
@@ -60,7 +117,7 @@ impl FlowBuilder<'_> {
             self.unfit = true;
             return Err(too_small());
         }
-        Ok(y <= 0. || self.margin + y + height <= self.margin + room)
+        Ok(y <= self.margin || y + height <= self.flow_bottom())
     }
 
     /// Whether the subtree contains a block set across the current flow.
@@ -103,37 +160,48 @@ impl FlowBuilder<'_> {
         let mut st = self.source.style(unit.node).clone();
         for (padding, percent) in st.padding.iter_mut().zip(st.padding_pct) {
             if let Some(p) = percent {
-                *padding = unit.basis * p / 100.;
+                *padding = share(p, unit.basis);
             }
         }
         st.padding_pct = [None; 4];
+        if let Some(borders) = unit.borders {
+            let sides = floats::logical_sides(self.writing_mode);
+            for (side, width) in sides.into_iter().zip(borders) {
+                st.padding[side] = st.padding[side].max(0.) + width;
+                st.borders[side] = BorderSide::default();
+            }
+        }
         let sides = if vertical { [1, 3] } else { [0, 2] };
         let insets: f32 = sides
             .into_iter()
             .map(|i| st.padding[i].max(0.) + border_width(st.borders[i]))
             .sum();
-        let declared = match if vertical { st.width } else { st.height } {
-            CssLength::Px(v) => Some(v.max(0.) + insets),
-            CssLength::Percent(p) => Some(self.flow_room() * p / 100. + insets),
+        let block = match if vertical { st.width } else { st.height } {
+            CssLength::Px(v) => Some(v.max(0.)),
+            CssLength::Percent(p) => Some(share(p, self.flow_room())),
             CssLength::Auto => None,
-        }
-        .filter(|_| st.float_side != FloatSide::None);
+        };
+        let declared = block
+            .map(|v| v + insets)
+            .filter(|_| st.float_side != FloatSide::None);
         (st.width, st.height) = (CssLength::Auto, CssLength::Auto);
         if st.display == CssDisplay::Table {
             // Columns fill the assigned width instead of shrinking again.
+            // The rows still share a declared block extent.
             let content = unit.inline - table::sizing::table_frame(&st, vertical);
-            let inline = if vertical {
-                &mut st.height
+            let inline = CssLength::Px(content.max(0.));
+            let block = block.map_or(CssLength::Auto, CssLength::Px);
+            (st.width, st.height) = if vertical {
+                (block, inline)
             } else {
-                &mut st.width
+                (inline, block)
             };
-            *inline = CssLength::Px(content.max(0.));
         }
         (st.max_width, st.max_height) = (CssLength::Auto, CssLength::Auto);
         st.margin = [0.; 4];
         st.margin_pct = [0.; 4];
         st.margin_auto = [false; 4];
-        st.float_side = FloatSide::None;
+        let floating = std::mem::take(&mut st.float_side) != FloatSide::None;
         st.clear_side = ClearSide::None;
         st.page_break_before = false;
         st.page_break_after = false;
@@ -144,6 +212,9 @@ impl FlowBuilder<'_> {
             Root {
                 declared,
                 consumed: 0.,
+                context: false,
+                floating,
+                shared: unit.borders.is_some(),
             },
         )
     }
@@ -175,12 +246,17 @@ impl FlowBuilder<'_> {
                 (unit.inline.max(1.), block)
             };
             let mut sub = self.sub_builder(config, self.writing_mode);
+            sub.origin_x = 0.;
             sub.float_depth = self.float_depth + 1;
-            sub.float_budget = self.float_budget.saturating_sub(self.live_float_count());
             sub.streaming = true;
             sub.stream_started = true;
             sub.allow_breaks = self.allow_breaks;
-            sub.defer_tall_rows = self.defer_tall_rows || defer_tall_rows;
+            sub.defer_tall_rows = defer_tall_rows;
+            sub.page_reference = if self.page_reference > 0. {
+                self.page_reference
+            } else {
+                self.flow_room()
+            };
             if let Some(source) = source {
                 let assets = sub.page_images.take();
                 sub.restore_checkpoint(FlowCheckpoint::clone(source));
@@ -196,15 +272,16 @@ impl FlowBuilder<'_> {
                 Err(error) => return Err(error),
             };
             let finished = sub.final_emitted;
-            let [block, inline] = sub.page_extent;
+            let area = sub.page_extent;
             let slice = Slice {
                 finished,
+                read: if finished {
+                    self.source.end(unit.node).unwrap_or(sub.last_offset)
+                } else {
+                    sub.last_offset
+                },
                 cursor: Arc::new(sub.checkpoint()),
-                fragment: page.map(|layout| Fragment {
-                    layout,
-                    block,
-                    inline,
-                }),
+                fragment: page.map(|layout| Fragment::new(layout, area)),
             };
             let used = slice.fragment.as_ref().map_or(0., |f| f.block);
             if !self.allow_breaks
@@ -220,6 +297,18 @@ impl FlowBuilder<'_> {
             return Ok(None);
         }
         Ok(None)
+    }
+
+    /// Lay out a whole local context without page breaks.
+    pub(super) fn flow_unit(
+        &mut self,
+        unit: Unit,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<Fragment>> {
+        let paged = std::mem::replace(&mut self.allow_breaks, false);
+        let slice = self.flow_fragment(unit, None, self.flow_room(), 0., false, control);
+        self.allow_breaks = paged;
+        Ok(slice?.and_then(|slice| slice.fragment))
     }
 
     /// Close the root block. Its floats and declared extent can need further
@@ -240,7 +329,7 @@ impl FlowBuilder<'_> {
             }
             let remaining = declared - root.consumed;
             if self.allow_breaks && remaining > self.block_capacity() + 0.01 {
-                self.cursor_block = self.flow_room();
+                self.cursor_block = self.flow_bottom();
                 self.advance_floats(control)?;
                 return Ok(false);
             }
@@ -251,17 +340,17 @@ impl FlowBuilder<'_> {
     }
 
     /// Account for the page being sealed, before its cursor is reset.
-    pub(super) fn measure_page(&mut self, partial: bool) -> [f32; 2] {
+    pub(super) fn measure_page(&mut self, partial: bool) -> PageExtent {
         let mut block = self.cursor_block;
-        if partial && self.root.is_some() && self.allow_breaks {
-            block = block.max(self.block_capacity());
+        if partial && self.root.is_some_and(|root| !root.context) && self.allow_breaks {
+            block = block.max(self.block_extent());
         }
         let page = self.pages[self.current_page_index()];
         for b in &self.boxes[page.box_start..] {
             let end = match self.writing_mode {
-                WritingMode::HorizontalTb => b.y + b.height - self.margin,
-                WritingMode::VerticalRl => self.page_w - self.margin - b.x,
-                WritingMode::VerticalLr => b.x + b.width - self.margin,
+                WritingMode::HorizontalTb => b.y + b.height,
+                WritingMode::VerticalRl => self.origin_x - b.x,
+                WritingMode::VerticalLr => b.x + b.width,
             };
             block = block.max(end);
         }
@@ -271,21 +360,55 @@ impl FlowBuilder<'_> {
                 root.consumed += used;
             }
         }
-        [block, self.used_inline]
+        PageExtent {
+            block,
+            inline: self.used_inline,
+            baseline: self.page_baseline,
+        }
     }
 
-    /// Copy a fragment to logical coordinates of this page.
-    pub(super) fn paste(&mut self, fragment: Fragment, node: usize, x: f32, y: f32) {
+    /// Copy a fragment to logical coordinates of this page, `inset` behind its
+    /// place on the block axis. Content in the flow can supply the first
+    /// baseline of the page.
+    pub(super) fn paste(
+        &mut self,
+        fragment: Fragment,
+        node: usize,
+        [x, y]: [f32; 2],
+        inset: f32,
+        in_flow: bool,
+    ) {
         let layout = &fragment.layout;
-        let (dx, dy) = match self.writing_mode {
-            WritingMode::HorizontalTb => (self.margin + x, self.margin + y),
-            WritingMode::VerticalRl => (
-                self.page_w - self.margin - y - layout.width,
-                self.margin + x,
-            ),
-            WritingMode::VerticalLr => (self.margin + y, self.margin + x),
+        let vertical = self.writing_mode.is_vertical();
+        let across = layout.writing_mode.is_vertical() != vertical;
+        let (inline, block) = if across {
+            (fragment.block, fragment.inline)
+        } else {
+            (fragment.inline, fragment.block)
         };
-        self.note_inline(x + fragment.inline);
+        let (mut dx, mut dy) = match self.writing_mode {
+            WritingMode::HorizontalTb => (x, y),
+            WritingMode::VerticalRl => (self.origin_x - y - block, x),
+            WritingMode::VerticalLr => (y, x),
+        };
+        if layout.writing_mode == WritingMode::VerticalRl {
+            dx += fragment.block;
+        }
+        match self.writing_mode {
+            WritingMode::HorizontalTb => dy += inset,
+            WritingMode::VerticalRl => dx -= inset,
+            WritingMode::VerticalLr => dx += inset,
+        }
+        if in_flow
+            && !across
+            && self.page_baseline.is_none()
+            && let Some(baseline) = fragment.baseline
+        {
+            let flipped = layout.writing_mode != self.writing_mode;
+            let baseline = if flipped { block - baseline } else { baseline };
+            self.page_baseline = Some(y + inset + baseline);
+        }
+        self.note_inline(x + inline);
         if let Some(page) = layout.pages.first() {
             let (start, end) = (page.start, page.end);
             self.open_page(start);
@@ -296,6 +419,112 @@ impl FlowBuilder<'_> {
             page.end = page.end.max(end.min(limit));
         }
         self.append_fragment(fragment.layout, dx, dy);
+    }
+}
+
+/// Occupied extents of one finished page.
+#[derive(Clone, Copy, Default)]
+pub(super) struct PageExtent {
+    pub(super) block: f32,
+    pub(super) inline: f32,
+    pub(super) baseline: Option<f32>,
+}
+
+impl FlowBuilder<'_> {
+    /// Append a box given in logical coordinates of the flow.
+    pub(super) fn flow_box(&mut self, mut b: LayoutBox) {
+        [b.x, b.y, b.width, b.height] = self.physical([b.x, b.y], [b.width, b.height]);
+        self.push_box(b);
+    }
+
+    /// Paint four independent sides of a box given in logical coordinates.
+    pub(super) fn flow_borders(
+        &mut self,
+        node: usize,
+        borders: [BorderSide; 4],
+        [x, y]: [f32; 2],
+        [width, height]: [f32; 2],
+    ) {
+        let sides = floats::logical_sides(self.writing_mode).map(|side| borders[side]);
+        let [top, right, bottom, left] = sides.map(border_width);
+        let inner = (height - top - bottom).max(0.);
+        for (side, at, size) in [
+            (sides[0], [x, y], [width, top]),
+            (sides[2], [x, y + height - bottom], [width, bottom]),
+            (sides[3], [x, y + top], [left, inner]),
+            (sides[1], [x + width - right, y + top], [right, inner]),
+        ] {
+            self.flow_edge(node, side, at, size);
+        }
+    }
+
+    /// Paint one border side as solid rectangles. Dash patterns scale with
+    /// the border, and a double line leaves its middle third free.
+    pub(super) fn flow_edge(
+        &mut self,
+        node: usize,
+        side: BorderSide,
+        [x, y]: [f32; 2],
+        [width, height]: [f32; 2],
+    ) {
+        let line = border_width(side);
+        if line <= 0. || side.color.trailing_zeros() >= 8 || width <= 0. || height <= 0. {
+            return;
+        }
+        let along = width >= height;
+        let border_color = self.uniform_border(node).map_or(0, |side| side.color);
+        let mut strip = |x: f32, y: f32, width: f32, height: f32| {
+            self.flow_box(LayoutBox {
+                kind: BoxKind::Block,
+                node,
+                page: self.page,
+                resource: usize::MAX,
+                start: self.source.start(node).unwrap_or(self.last_offset),
+                end: self.source.end(node).unwrap_or(self.last_offset),
+                x,
+                y,
+                width,
+                height,
+                border_width: 0.,
+                background: side.color,
+                border_color,
+                flags: BOX_BORDER,
+            });
+        };
+        match side.style {
+            BorderStyle::Dashed | BorderStyle::Dotted => {
+                let dash = if side.style == BorderStyle::Dotted {
+                    line
+                } else {
+                    3. * line
+                };
+                let length = if along { width } else { height };
+                let mut at = 0.;
+                for _ in 0..4096 {
+                    if at >= length {
+                        break;
+                    }
+                    let part = dash.min(length - at);
+                    if along {
+                        strip(x + at, y, part, height);
+                    } else {
+                        strip(x, y + at, width, part);
+                    }
+                    at += dash + 2. * line;
+                }
+            }
+            BorderStyle::Double => {
+                let third = line / 3.;
+                if along {
+                    strip(x, y, width, third);
+                    strip(x, y + 2. * third, width, third);
+                } else {
+                    strip(x, y, third, height);
+                    strip(x + 2. * third, y, third, height);
+                }
+            }
+            _ => strip(x, y, width, height),
+        }
     }
 }
 

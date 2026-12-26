@@ -173,13 +173,7 @@ impl FlowBuilder<'_> {
         }
         let display: String = items
             .iter()
-            .map(|it| {
-                if self.source.style(it.glyph.node).ruby_root.is_some() {
-                    '\u{fffc}'
-                } else {
-                    char::from_u32(it.glyph.codepoint).unwrap_or_default()
-                }
-            })
+            .map(|it| char::from_u32(it.glyph.codepoint).unwrap_or_default())
             .collect();
         let resolved = BidiAnalysis::analyze(&display, style.direction)?;
         // X9 controls survive for source mapping, but may not interrupt a

@@ -226,57 +226,61 @@ fn deeply_wrapped_rows_and_row_group_containers_work() {
 }
 
 #[test]
-fn thead_tbody_tfoot_order_and_header_repetition_with_wrapped_rows() {
-    let mut body_rows = String::new();
-    for i in 0..10 {
-        let _ = write!(body_rows, "<div><tr><td>BodyRow{i}</td></tr></div>");
-    }
-    let xhtml = format!(
-        r#"<html xmlns="http://www.w3.org/1999/xhtml">
-            <body>
-                <table>
-                    <tfoot><div><tr><td>FooterRow</td></tr></div></tfoot>
-                    <thead><div><tr><th>HeaderRow</th></tr></div></thead>
-                    <tbody>{body_rows}</tbody>
-                </table>
-            </body>
-        </html>"#
-    );
-    let doc = build_epub(&xhtml, None, &[]);
+fn rows_keep_document_order_and_a_leading_header_repeats() {
+    let body_rows = (0..10).fold(String::new(), |mut rows, i| {
+        let _ = write!(rows, "<div><tr><td>BodyRow{i}</td></tr></div>");
+        rows
+    });
+    let head = "<thead><div><tr><th>HeaderRow</th></tr></div></thead>";
+    let foot = "<tfoot><div><tr><td>FooterRow</td></tr></div></tfoot>";
+    let body = format!("<tbody>{body_rows}</tbody>");
     let cfg = layout_cfg(300.0, 140.0, Some("table{width:200px}td,th{height:24px}"));
-    let layout = Layout::create_ex(&doc, Some(fixture_font()), &cfg, None).unwrap();
-
-    assert!(layout.pages().len() >= 3);
-    // Repeated header appears on every page.
-    let head_start = doc.text().find("HeaderRow").unwrap();
-    let head_end = head_start + "HeaderRow".len();
-    for page in 0..layout.pages().len() {
-        let on_page = layout
+    let open = |rows: &str| {
+        let doc = build_epub(
+            &format!(
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><table>{rows}</table></body></html>"#
+            ),
+            None,
+            &[],
+        );
+        let layout = Layout::create_ex(&doc, Some(fixture_font()), &cfg, None).unwrap();
+        assert!(layout.pages().len() >= 3);
+        (doc, layout)
+    };
+    let glyphs = |doc: &Document, layout: &Layout, text: &str, page: usize| {
+        let start = doc.text().find(text).unwrap();
+        let range = start..start + text.len();
+        layout
             .glyphs()
             .iter()
-            .filter(|g| g.page == page && g.start >= head_start && g.end <= head_end)
-            .count();
-        assert_eq!(on_page, "HeaderRow".len(), "header missing on page {page}");
-    }
+            .filter(|g| g.page == page && range.contains(&g.start))
+            .count()
+    };
 
-    // Footer renders after the last body row (on the final page, below BodyRow9 or on a later page).
-    let foot_start = doc.text().find("FooterRow").unwrap();
-    let last_body_start = doc.text().find("BodyRow9").unwrap();
-    let foot_glyph = layout
-        .glyphs()
-        .iter()
-        .find(|g| g.start == foot_start)
-        .expect("footer glyph");
-    let body9_glyph = layout
-        .glyphs()
-        .iter()
-        .find(|g| g.start == last_body_start)
-        .expect("last body glyph");
-    assert!(
-        foot_glyph.page > body9_glyph.page
-            || (foot_glyph.page == body9_glyph.page && foot_glyph.baseline > body9_glyph.baseline),
-        "footer must render after body rows"
+    let (doc, layout) = open(&format!("{head}{body}{foot}"));
+    for page in 0..layout.pages().len() {
+        assert_eq!(glyphs(&doc, &layout, "HeaderRow", page), 9, "page {page}");
+    }
+    assert_eq!(
+        glyphs(&doc, &layout, "FooterRow", layout.pages().len() - 1),
+        9
     );
+
+    // Like the native reader, a footer in front stays there. The header is
+    // then an ordinary row.
+    let (doc, layout) = open(&format!("{foot}{head}{body}"));
+    assert_eq!(
+        layout.lines()[0].start,
+        doc.text().find("FooterRow").unwrap()
+    );
+    for page in 0..layout.pages().len() {
+        let expected = if page == 0 { 9 } else { 0 };
+        assert_eq!(
+            glyphs(&doc, &layout, "HeaderRow", page),
+            expected,
+            "page {page}"
+        );
+    }
 }
 
 #[test]

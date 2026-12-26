@@ -5,9 +5,7 @@
 use exreader_core::text::Direction;
 
 use crate::css::{BorderSide, BorderStyle, ComputedStyle};
-use crate::layout::{
-    BOX_BORDER, BoxKind, FlowBuilder, LayoutBox, border_style_flags, border_width,
-};
+use crate::layout::{FlowBuilder, border_width};
 
 use super::TableGrid;
 
@@ -24,16 +22,6 @@ struct BorderCandidate {
     side: BorderSide,
     origin: u8,
     tie_rank: u8,
-}
-
-fn style_rank(style: BorderStyle) -> u8 {
-    match style {
-        BorderStyle::Double => 4,
-        BorderStyle::Solid => 3,
-        BorderStyle::Dashed => 2,
-        BorderStyle::Dotted => 1,
-        BorderStyle::None | BorderStyle::Hidden => 0,
-    }
 }
 
 fn pick_winner(candidates: &[BorderCandidate]) -> BorderSide {
@@ -56,20 +44,13 @@ fn pick_winner(candidates: &[BorderCandidate]) -> BorderSide {
         let wins = match best {
             None => true,
             Some(prev) => {
-                let cw = c.side.width;
-                let pw = prev.side.width;
-                if (cw - pw).abs() > 1e-4 {
-                    cw > pw
-                } else {
-                    let sr_c = style_rank(c.side.style);
-                    let sr_p = style_rank(prev.side.style);
-                    if sr_c != sr_p {
-                        sr_c > sr_p
-                    } else if c.origin != prev.origin {
-                        c.origin < prev.origin
-                    } else {
-                        c.tie_rank < prev.tie_rank
+                // Equal widths are decided by the origin and then by the
+                // position, regardless of the line style.
+                match c.side.width.total_cmp(&prev.side.width) {
+                    std::cmp::Ordering::Equal => {
+                        (c.origin, c.tie_rank) < (prev.origin, prev.tie_rank)
                     }
+                    order => order.is_gt(),
                 }
             }
         };
@@ -78,19 +59,6 @@ fn pick_winner(candidates: &[BorderCandidate]) -> BorderSide {
         }
     }
     best.map_or_else(BorderSide::default, |b| b.side)
-}
-
-/// Part of a collapsed table row placed on the current page.
-///
-/// Block positions are relative to the page margin and advance along block progression.
-/// `draw_start`/`draw_end` are false where a page break cuts the row.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct PlacedRow {
-    pub(super) row: usize,
-    pub(super) block_start: f32,
-    pub(super) block_end: f32,
-    pub(super) draw_start: bool,
-    pub(super) draw_end: bool,
 }
 
 /// Resolved collapsed border grid for a table.
@@ -383,208 +351,4 @@ impl CollapsedGrid {
         }
         (r_start, r_end, c_start, c_end)
     }
-
-    /// Maximum perpendicular half-border meeting vertex `(r, c)` along the row-boundary axis.
-    fn vertex_col_half(&self, r: usize, c: usize) -> f32 {
-        let mut w = 0.0f32;
-        if r > 0 {
-            w = w.max(border_width(self.col_edges[r - 1][c]) * 0.5);
-        }
-        if r < self.col_edges.len() {
-            w = w.max(border_width(self.col_edges[r][c]) * 0.5);
-        }
-        w
-    }
-}
-
-/// Emit one collapsed border segment (`EXR_BOX_BORDER`, `border_width = 0`, `background = color`).
-#[allow(clippy::too_many_arguments)]
-pub(super) fn push_border_segment(
-    builder: &mut FlowBuilder<'_>,
-    table_node: usize,
-    start: usize,
-    end: usize,
-    left: f32,
-    top: f32,
-    width: f32,
-    height: f32,
-    side: BorderSide,
-    horizontal: bool,
-) {
-    if border_width(side) <= 0.0 || width <= 0.0 || height <= 0.0 {
-        return;
-    }
-    let page_x0 = builder.margin;
-    let page_y0 = builder.margin;
-    let page_x1 = builder.page_w - builder.margin;
-    let page_y1 = builder.page_h - builder.margin;
-    let cx0 = left.max(page_x0);
-    let cy0 = top.max(page_y0);
-    let cx1 = (left + width).min(page_x1);
-    let cy1 = (top + height).min(page_y1);
-    let cw = cx1 - cx0;
-    let ch = cy1 - cy0;
-    if cw <= 0.0 || ch <= 0.0 {
-        return;
-    }
-    // The renderer splits double rules. Only pre-split when a short
-    // segment would make it infer the wrong axis from the aspect ratio.
-    if side.style == BorderStyle::Double && horizontal != (cw >= ch) {
-        let thickness = if horizontal { ch } else { cw };
-        if thickness >= 3.0 {
-            let t = (thickness / 3.0).floor().max(1.0);
-            let rects = if horizontal {
-                [(cx0, cy0, cw, t), (cx0, cy0 + ch - t, cw, t)]
-            } else {
-                [(cx0, cy0, t, ch), (cx0 + cw - t, cy0, t, ch)]
-            };
-            for (rx, ry, rw, rh) in rects {
-                builder.push_box(LayoutBox {
-                    kind: BoxKind::Block,
-                    node: table_node,
-                    page: builder.page,
-                    resource: 0,
-                    start,
-                    end,
-                    x: rx,
-                    y: ry,
-                    width: rw,
-                    height: rh,
-                    border_width: 0.0,
-                    background: side.color,
-                    border_color: 0,
-                    flags: BOX_BORDER,
-                });
-            }
-            return;
-        }
-    }
-    builder.push_box(LayoutBox {
-        kind: BoxKind::Block,
-        node: table_node,
-        page: builder.page,
-        resource: 0,
-        start,
-        end,
-        x: cx0,
-        y: cy0,
-        width: cw,
-        height: ch,
-        border_width: 0.0,
-        background: side.color,
-        border_color: 0,
-        flags: BOX_BORDER | border_style_flags(side.style),
-    });
-}
-
-/// Emit all collapsed border segments for the rows placed on one page.
-///
-/// `col_lines` holds the page-space inline coordinates of the `ncols + 1` column lines.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn emit_collapsed_page_borders(
-    builder: &mut FlowBuilder<'_>,
-    collapsed: &CollapsedGrid,
-    table_node: usize,
-    col_lines: &[f32],
-    placed_rows: &[PlacedRow],
-    vertical: bool,
-    rl: bool,
-    start_off: usize,
-    end_off: usize,
-) {
-    if col_lines.len() < 2 {
-        return;
-    }
-    let first_border = builder.boxes.len();
-    let (page_w, margin) = (builder.page_w, builder.margin);
-    let to_phys_block = |pos: f32| {
-        if vertical && rl {
-            page_w - margin - pos
-        } else {
-            margin + pos
-        }
-    };
-    // Segments are described by inline and block ranges; vertical modes swap the axes.
-    let mut push = |inline: (f32, f32), block: (f32, f32), side: BorderSide, along_inline: bool| {
-        let (inline_size, block_size) = (inline.1 - inline.0, block.1 - block.0);
-        let (left, top, width, height) = if vertical {
-            (block.0, inline.0, block_size, inline_size)
-        } else {
-            (inline.0, block.0, inline_size, block_size)
-        };
-        push_border_segment(
-            builder,
-            table_node,
-            start_off,
-            end_off,
-            left,
-            top,
-            width,
-            height,
-            side,
-            along_inline != vertical,
-        );
-    };
-
-    let mut previous: Option<&PlacedRow> = None;
-    for placed in placed_rows {
-        let row = placed.row;
-        let block_start = to_phys_block(placed.block_start);
-        let block_end = to_phys_block(placed.block_end);
-        // The previous row on this page already drew a shared boundary.
-        let shared = previous.is_some_and(|prev| {
-            prev.row + 1 == row
-                && prev.draw_end
-                && (prev.block_end - placed.block_start).abs() < 0.05
-        });
-        previous = Some(placed);
-
-        let row_edge = |edge: usize, position: f32| {
-            let sides = collapsed.row_edges[edge].iter().enumerate();
-            sides.map(move |(c, &side)| {
-                let half = border_width(side) * 0.5;
-                let inline = (
-                    col_lines[c] - collapsed.vertex_col_half(edge, c),
-                    col_lines[c + 1] + collapsed.vertex_col_half(edge, c + 1),
-                );
-                (inline, (position - half, position + half), side)
-            })
-        };
-
-        // 1. Row-start edge.
-        if placed.draw_start && !shared {
-            for (inline, block, side) in row_edge(row, block_start) {
-                push(inline, block, side, true);
-            }
-        }
-
-        // Row rules already span the junction. The perpendicular rule
-        // starts on the boundary and keeps the row's own dash phase.
-        for (&side, &line) in collapsed.col_edges[row].iter().zip(col_lines) {
-            let half = border_width(side) * 0.5;
-            push(
-                (line - half, line + half),
-                (block_start.min(block_end), block_start.max(block_end)),
-                side,
-                false,
-            );
-        }
-
-        // 3. Row-end edge.
-        if placed.draw_end {
-            for (inline, block, side) in row_edge(row + 1, block_end) {
-                push(inline, block, side, true);
-            }
-        }
-    }
-    // Border junctions paint weaker strokes first. Resolve equal widths
-    // in device coordinates so writing mode does not change precedence.
-    builder.boxes[first_border..].sort_by(|left, right| {
-        left.width
-            .min(left.height)
-            .total_cmp(&right.width.min(right.height))
-            .then_with(|| left.y.total_cmp(&right.y))
-            .then_with(|| left.x.total_cmp(&right.x))
-            .then_with(|| left.background.cmp(&right.background))
-    });
 }

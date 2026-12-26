@@ -164,7 +164,7 @@ fn adjacent(font: &crate::text::FontSet, a: &PlacedGlyphItem, b: &PlacedGlyphIte
         && (a.glyph.flags ^ b.glyph.flags) & GLYPH_SIDEWAYS == 0
         && a.glyph.bidi_level == b.glyph.bidi_level
         && a.glyph.size.to_bits() == b.glyph.size.to_bits()
-        && (a.glyph.flags | b.glyph.flags) & GLYPH_GENERATED == 0
+        && (a.glyph.flags | b.glyph.flags) & (GLYPH_GENERATED | super::ruby::GLYPH_RUBY) == 0
         && !a.mandatory_break
         && !b.mandatory_break
         && a.image_box.is_none()

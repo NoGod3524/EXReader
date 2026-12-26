@@ -486,73 +486,10 @@ fn draw_border_layer(
         return Err(Error::limit("Border layer exceeds memory limit"));
     }
     let mut layer = Bitmap::new(lw, lh, PixelFormat::Rgba8)?;
+    // Layout already splits dashed and double lines into solid strips.
     for b in run {
-        let color = if b.border_color != 0 {
-            b.border_color
-        } else {
-            b.background
-        };
-        if color.trailing_zeros() >= 8 {
-            continue;
-        }
-        let bx = b.x - lx as f32;
-        let by0 = b.y - ly as f32;
-        if b.border_width > 0.0 && b.width > b.border_width * 2.0 && b.height > b.border_width * 2.0
-        {
-            paint_border_to_layer(
-                &mut layer,
-                bx,
-                by0,
-                b.width,
-                b.height,
-                b.border_width,
-                color,
-                b.flags,
-            );
-        } else if (b.flags & BOX_DOUBLE) != 0 {
-            if b.width >= b.height {
-                let third = (b.height / 3.0).floor().max(1.0);
-                if b.height >= 3.0 {
-                    replace_rect(&mut layer, bx, by0, b.width, third, color);
-                    replace_rect(
-                        &mut layer,
-                        bx,
-                        by0 + b.height - third,
-                        b.width,
-                        third,
-                        color,
-                    );
-                } else {
-                    replace_rect(&mut layer, bx, by0, b.width, b.height, color);
-                }
-            } else {
-                let third = (b.width / 3.0).floor().max(1.0);
-                if b.width >= 3.0 {
-                    replace_rect(&mut layer, bx, by0, third, b.height, color);
-                    replace_rect(
-                        &mut layer,
-                        bx + b.width - third,
-                        by0,
-                        third,
-                        b.height,
-                        color,
-                    );
-                } else {
-                    replace_rect(&mut layer, bx, by0, b.width, b.height, color);
-                }
-            }
-        } else if (b.flags & (BOX_DASHED | BOX_DOTTED)) != 0 {
-            let thickness = b.width.min(b.height).max(1.0);
-            let dash = if (b.flags & BOX_DOTTED) != 0 {
-                thickness
-            } else {
-                3.0 * thickness
-            };
-            let gap = 2.0 * thickness;
-            dashed_side_layer(&mut layer, bx, by0, b.width, b.height, color, dash, gap);
-        } else {
-            replace_rect(&mut layer, bx, by0, b.width, b.height, color);
-        }
+        let (x, y) = (b.x - lx as f32, b.y - ly as f32);
+        replace_rect(&mut layer, x, y, b.width, b.height, b.background);
     }
     canvas.draw_image_rect(
         &layer, lx as f32, ly as f32, lw as f32, lh as f32, 1.0, false, control,
@@ -577,105 +514,6 @@ fn replace_rect(layer: &mut Bitmap, left: f32, top: f32, width: f32, height: f32
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_border_to_layer(
-    layer: &mut Bitmap,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    bw: f32,
-    color: u32,
-    flags: u32,
-) {
-    let bw = bw.min(w.min(h) * 0.5);
-    let top = (y + bw).ceil();
-    let bottom = (y + h - bw).floor().max(top);
-    let right = (x + w - bw).floor().max((x + bw).ceil());
-    if (flags & BOX_DOUBLE) != 0 {
-        let third = bw / 3.0;
-        replace_rect(layer, x, y, w, third, color);
-        replace_rect(layer, x, y + 2.0 * third, w, third, color);
-        let inn = y + h - bw;
-        replace_rect(layer, x, inn, w, third, color);
-        replace_rect(layer, x, inn + 2.0 * third, w, third, color);
-        let ix = x + w - bw;
-        replace_rect(layer, x, y, third, h, color);
-        replace_rect(layer, x + 2.0 * third, y, third, h, color);
-        replace_rect(layer, ix, y, third, h, color);
-        replace_rect(layer, ix + 2.0 * third, y, third, h, color);
-    } else if (flags & (BOX_DASHED | BOX_DOTTED)) != 0 {
-        let dash = if (flags & BOX_DOTTED) != 0 {
-            bw
-        } else {
-            3.0 * bw
-        };
-        let gap = 2.0 * bw;
-        dashed_side_layer(layer, x, y, w, bw, color, dash, gap);
-        dashed_side_layer(
-            layer,
-            x,
-            bottom,
-            w,
-            (y + h).ceil() - bottom,
-            color,
-            dash,
-            gap,
-        );
-        dashed_side_layer(layer, x, top, bw, bottom - top, color, dash, gap);
-        dashed_side_layer(
-            layer,
-            right,
-            top,
-            (x + w).ceil() - right,
-            bottom - top,
-            color,
-            dash,
-            gap,
-        );
-    } else {
-        replace_rect(layer, x, y, w, bw, color);
-        replace_rect(layer, x, bottom, w, (y + h).ceil() - bottom, color);
-        replace_rect(layer, x, top, bw, bottom - top, color);
-        replace_rect(
-            layer,
-            right,
-            top,
-            (x + w).ceil() - right,
-            bottom - top,
-            color,
-        );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn dashed_side_layer(
-    layer: &mut Bitmap,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    color: u32,
-    dash: f32,
-    gap: f32,
-) {
-    if w >= h {
-        let mut at = x;
-        while at < x + w {
-            let len = dash.min(x + w - at);
-            replace_rect(layer, at, y, len, h, color);
-            at += dash + gap;
-        }
-    } else {
-        let mut at = y;
-        while at < y + h {
-            let len = dash.min(y + h - at);
-            replace_rect(layer, x, at, w, len, color);
-            at += dash + gap;
-        }
-    }
-}
-
 fn paint_border_box(canvas: &mut Canvas, b: &LayoutBox, color: u32) -> Result<()> {
     let bw = b.border_width.min(b.width.min(b.height) * 0.5);
     if bw <= 0.0 || color.trailing_zeros() >= 8 {
@@ -691,6 +529,35 @@ fn paint_border_box(canvas: &mut Canvas, b: &LayoutBox, color: u32) -> Result<()
         for start in [b.x, b.x + b.width - bw] {
             for left in [start, start + 2. * third] {
                 canvas.fill_rect(left, b.y, third, b.height, color)?;
+            }
+        }
+        return Ok(());
+    }
+    if b.flags & (BOX_DASHED | BOX_DOTTED) != 0 {
+        let dash = if b.flags & BOX_DOTTED != 0 {
+            bw
+        } else {
+            3. * bw
+        };
+        let top = (b.y + bw).ceil();
+        let bottom = (b.y + b.height - bw).floor().max(top);
+        let right = (b.x + b.width - bw).floor().max((b.x + bw).ceil());
+        let (end_x, end_y) = ((b.x + b.width).ceil(), (b.y + b.height).ceil());
+        for [x, y, w, h] in [
+            [b.x, b.y, b.width, bw],
+            [b.x, bottom, b.width, end_y - bottom],
+            [b.x, top, bw, bottom - top],
+            [right, top, end_x - right, bottom - top],
+        ] {
+            let mut at = 0.;
+            while at < w.max(h) {
+                let len = dash.min(w.max(h) - at);
+                if w >= h {
+                    canvas.fill_rect(x + at, y, len, h, color)?;
+                } else {
+                    canvas.fill_rect(x, y + at, w, len, color)?;
+                }
+                at += dash + 2. * bw;
             }
         }
         return Ok(());

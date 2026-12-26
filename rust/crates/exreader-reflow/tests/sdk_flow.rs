@@ -484,7 +484,8 @@ fn a_title_element_opens_one_chapter() {
         .filter(|b| b.kind == BlockKind::Title)
         .map(|b| (b.chapter_index, b.starts_chapter))
         .collect::<Vec<_>>();
-    assert_eq!(opening, [(2, true), (2, false)]);
+    // Lines below one title element share its record, like in the C SDK.
+    assert_eq!(opening, [(2, true)]);
     // A title class makes a block of an inline element.
     check(
         "<p>AB <span class=\"title\">CD</span> EF</p>",
@@ -554,4 +555,60 @@ fn svg_pictures_use_their_namespaced_reference() {
     assert_eq!(picture(&all), (36., 36., 90., 60.));
     let missing = layout("<img src=\"none.png\" alt=\"\"/>", "");
     assert_eq!(picture(&missing), (36., 36., 160., 80.));
+}
+
+#[test]
+fn explicit_ruby_bases_share_their_annotation_levels() {
+    // Every base and annotation is a line of its own, centered in its columns.
+    let ruby = "<ruby><rb>C</rb><rb>D</rb><rt>x</rt><rt>yyyy</rt>\
+                <rtc><rt rbspan=\"2\">z</rt></rtc></ruby>";
+    let all = check(
+        &format!("<p>AB{ruby}EF</p>"),
+        "p{margin:0}",
+        &[
+            (0, 0, 2, 36., 74.8),
+            (0, 2, 3, 67., 74.8),
+            (0, 3, 4, 85., 74.8),
+            (0, 4, 5, 71.5, 55.4),
+            (0, 5, 9, 82., 55.4),
+            (0, 9, 10, 83.5, 36.),
+            (0, 10, 12, 106., 74.8),
+        ],
+    );
+    let [block] = all.blocks() else {
+        panic!("{:?}", all.blocks())
+    };
+    assert_eq!((block.start, block.end, block.line_count), (0, 12, 7));
+}
+
+#[test]
+fn a_block_with_another_writing_mode_keeps_its_margins() {
+    let css = "p{margin:0}.v{writing-mode:vertical-rl;margin:5px 10px;padding:3px;\
+               height:60px;background:#eee}";
+    let all = check(
+        "<p>AB</p><div class=\"v\">CD EF</div><p>GH</p>",
+        css,
+        &[
+            (0, 0, 2, 36., 36.),
+            (0, 3, 6, 83., 78.),
+            (0, 6, 8, 49., 78.),
+            (0, 9, 11, 36., 146.),
+        ],
+    );
+    let b = &all.boxes()[0];
+    assert_eq!((b.x, b.y, b.width, b.height), (46., 75., 74., 66.));
+}
+
+#[test]
+fn a_picture_beside_a_float_shrinks_its_frame() {
+    let css = "p{margin:0}.f{float:left}\
+               img{border:2px solid red;padding:3px;margin:5px;width:90px}";
+    let all = check(
+        "<div class=\"f\">AB</div><img src=\"i.png\"/><p>CD</p>",
+        css,
+        &[(0, 0, 2, 36., 36.), (0, 3, 5, 36., 116.)],
+    );
+    let rects = all.boxes().iter().map(|b| (b.x, b.y, b.width, b.height));
+    let expected = [(72., 41., 100., 70.), (77., 46., 90., 60.)];
+    assert!(rects.eq(expected), "{:?}", all.boxes());
 }

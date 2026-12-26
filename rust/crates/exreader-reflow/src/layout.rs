@@ -29,8 +29,9 @@ mod table;
 mod vertical;
 
 use crate::css::{
-    BorderSide, BorderStyle, ClearSide, CombineUpright, ComputedStyle, CssDisplay, CssLength,
-    FloatSide, HyphensMode, PositionMode, StyleSheet, TextAlign, title_element,
+    BorderCollapse, BorderSide, BorderStyle, ClearSide, CombineUpright, ComputedStyle, CssDisplay,
+    CssLength, FloatSide, HyphensMode, PositionMode, RubyAlign, StyleSheet, TextAlign, share,
+    title_element,
 };
 use crate::graphics::decode_image;
 use crate::pager::images::{Dimensions, IMAGE_BYTES, PageImages};
@@ -741,8 +742,8 @@ impl Layout {
         let effective_font = resolve_effective_font(doc, font, &styles, config.embedded_fonts)?;
         let images = decode_document_images(doc, config.decode_image.as_ref(), control)?;
 
-        let writing_mode = detect_writing_mode(doc, &styles);
-        let source = DocumentFlowSource::borrowed(doc, styles);
+        let mut source = DocumentFlowSource::borrowed(doc, styles);
+        let writing_mode = orthogonal::resolve_viewport(&mut source);
         let builder = FlowBuilder::new(
             Box::new(source),
             effective_font,
@@ -1473,55 +1474,6 @@ pub(crate) fn decode_document_images(
     Ok(Arc::new(out))
 }
 
-fn detect_writing_mode(doc: &Document, styles: &StyleSheet) -> WritingMode {
-    let nodes = doc.nodes();
-    // Choose the viewport from the first visible content. A later local
-    // writing-mode declaration cannot rotate preceding paragraphs.
-    for (idx, node) in nodes.iter().enumerate() {
-        if node.kind != NodeKind::Image
-            && (node.kind != NodeKind::Text
-                || node
-                    .text
-                    .as_deref()
-                    .is_none_or(|text| text.trim().is_empty()))
-        {
-            continue;
-        }
-        let mut at = Some(idx);
-        let mut mode = None;
-        while let Some(i) = at {
-            let st = styles.get(i);
-            if st.display == CssDisplay::None {
-                mode = None;
-                break;
-            }
-            if matches!(
-                st.display,
-                CssDisplay::Block | CssDisplay::ListItem | CssDisplay::Table
-            ) && !matches!(nodes[i].kind, NodeKind::Chapter | NodeKind::Document)
-                && nodes[i]
-                    .name
-                    .as_deref()
-                    .is_none_or(|tag| !matches!(local_name(tag), "html" | "body"))
-            {
-                mode = Some(st.writing_mode);
-            }
-            if nodes[i].kind == NodeKind::Chapter {
-                if st.writing_mode_declared {
-                    mode = Some(st.writing_mode);
-                } else {
-                    mode.get_or_insert(st.writing_mode);
-                }
-            }
-            at = nodes[i].parent;
-        }
-        if let Some(mode) = mode {
-            return mode;
-        }
-    }
-    WritingMode::HorizontalTb
-}
-
 pub(crate) trait FlowSource {
     fn node_count(&self) -> usize;
     fn text_len(&self) -> usize;
@@ -1543,6 +1495,11 @@ pub(crate) trait FlowSource {
         control: Option<&Control<'_>>,
     ) -> String;
     fn style(&self, node: usize) -> &ComputedStyle;
+    fn set_writing_mode(&mut self, _node: usize, _mode: WritingMode) {}
+    /// Whether a text node has no visible characters.
+    fn is_blank(&self, node: usize) -> bool {
+        self.kind(node) == NodeKind::Text && self.end(node) <= self.start(node)
+    }
     fn spine_chapters(&self) -> Vec<(usize, usize)>;
     fn chapter_path(&self, chapter: usize) -> Option<String>;
     fn resource_by_path(&self, path: &str) -> Option<usize>;
@@ -1668,6 +1625,19 @@ impl FlowSource for DocumentFlowSource<'_> {
         self.styles.get(node)
     }
 
+    fn set_writing_mode(&mut self, node: usize, mode: WritingMode) {
+        self.styles.styles[node].writing_mode = mode;
+    }
+
+    fn is_blank(&self, node: usize) -> bool {
+        let doc = self.doc.get();
+        let range = self.start(node).zip(self.end(node));
+        self.kind(node) == NodeKind::Text
+            && range
+                .and_then(|(start, end)| doc.text().get(start..end))
+                .is_none_or(|text| text.trim_ascii().is_empty())
+    }
+
     fn spine_chapters(&self) -> Vec<(usize, usize)> {
         self.doc
             .get()
@@ -1782,6 +1752,8 @@ struct OpenBlockBox {
     inline_start: f32,
     inline_size: f32,
     start_pos: f32,
+    /// Padding and borders below the enclosing blocks.
+    parent_inset: f32,
     box_insert_at: usize,
     st: ComputedStyle,
 }
@@ -1834,7 +1806,9 @@ enum FramePhase {
 /// A raw line that introduces a new block within a single projected text node.
 #[derive(Clone, Copy)]
 struct SourceBreak {
+    node: usize,
     start: usize,
+    end: usize,
     kind: BlockKind,
     indented: bool,
 }
@@ -1870,6 +1844,7 @@ fn source_breaks(raw: &str, run: &InlineRun, breaks: &mut Vec<SourceBreak>) {
     for line in raw.lines() {
         let line = line.trim_start_matches([' ', '\t', '\r']);
         let mut begin = None;
+        let mut end = run.source_start;
         for ch in line.chars().filter(|c| !is_projection_space(*c)) {
             let Some((offset, actual)) = projected.next() else {
                 return;
@@ -1878,13 +1853,16 @@ fn source_breaks(raw: &str, run: &InlineRun, breaks: &mut Vec<SourceBreak>) {
                 return;
             }
             begin.get_or_insert(run.source_start + offset);
+            end = run.source_start + offset + ch.len_utf8();
         }
         let Some(start) = begin else { continue };
         let kind = source_line_kind(line);
         let indented = line.starts_with("　　");
         if kind != BlockKind::Body || indented || previous_special {
             breaks.push(SourceBreak {
+                node: run.node,
                 start,
+                end,
                 kind,
                 indented,
             });
@@ -1935,7 +1913,6 @@ struct LineContinuation {
     ruby: Arc<ruby::Groups>,
     cursor: usize,
     first_line: bool,
-    starts_chapter: bool,
     block_kind: BlockKind,
     breaks: Arc<[SourceBreak]>,
     next_break: usize,
@@ -1964,6 +1941,7 @@ pub(crate) struct FlowCheckpoint {
     packed: Option<Arc<replay::PackedLine>>,
     page: usize,
     cursor_block: f32,
+    bottom_inset: f32,
     floats: Vec<FloatRect>,
     pending_floats: Vec<floats::PendingFloat>,
     local_resume: Option<orthogonal::Local>,
@@ -1973,7 +1951,8 @@ pub(crate) struct FlowCheckpoint {
     root: Option<fragment::Root>,
     used_inline: f32,
     inline_end: f32,
-    ready_extents: VecDeque<[f32; 2]>,
+    ready_extents: VecDeque<fragment::PageExtent>,
+    page_baseline: Option<f32>,
     pages: Vec<Page>,
     lines: Vec<Line>,
     glyphs: Vec<Glyph>,
@@ -2036,6 +2015,13 @@ enum InlineAtom {
         placeholder: bool,
         style: ComputedStyle,
     },
+    /// One base of a ruby element, or all of them.
+    Ruby {
+        node: usize,
+        part: u32,
+        source_start: usize,
+        source_end: usize,
+    },
     Break {
         node: usize,
         offset: usize,
@@ -2051,7 +2037,7 @@ impl InlineAtom {
         match self {
             Self::Text(run) => run.text.chars().next_back(),
             Self::Combined { text, .. } => text.chars().next_back(),
-            Self::Image { .. } => char::from_u32(0xfffc),
+            Self::Image { .. } | Self::Ruby { .. } => char::from_u32(0xfffc),
             Self::Break { .. } => None,
         }
     }
@@ -2061,7 +2047,7 @@ impl InlineAtom {
             Self::Text(run) => run.text.capacity() + style_heap(&run.style),
             Self::Combined { text, style, .. } => text.capacity() + style_heap(style),
             Self::Image { style, .. } => style_heap(style),
-            Self::Break { .. } => 0,
+            Self::Break { .. } | Self::Ruby { .. } => 0,
         }
     }
 }
@@ -2110,8 +2096,13 @@ pub(crate) struct FlowBuilder<'a> {
     fixed_page: Option<FixedViewport>,
     containing_block: Option<fixed::ContainingBlock>,
     page: usize,
-    cursor_block: f32, // Y down in horizontal, X progression from margin in vertical
-    fragment_top: f32, // first local page may start below the outer page origin
+    /// Block position on the page, including its margin.
+    cursor_block: f32,
+    /// Padding and borders below the open blocks, which stay free on a page.
+    bottom_inset: f32,
+    /// Physical block start of a `vertical-rl` page. Local contexts count
+    /// from zero to the left.
+    origin_x: f32,
     floats: Vec<FloatRect>,
     pending_floats: Vec<floats::PendingFloat>,
     local_resume: Option<orthogonal::Local>,
@@ -2128,12 +2119,13 @@ pub(crate) struct FlowBuilder<'a> {
     /// Inline extent used on this page, and the insets after the current block.
     used_inline: f32,
     inline_end: f32,
-    /// Block and inline extents of the ready pages and of the last one taken.
-    ready_extents: VecDeque<[f32; 2]>,
-    page_extent: [f32; 2],
-    /// Most floats that may be live at once; table cells receive the unused share of their row.
-    float_budget: usize,
-    float_peak: usize,
+    /// Extents of the ready pages and of the last one taken.
+    ready_extents: VecDeque<fragment::PageExtent>,
+    page_extent: fragment::PageExtent,
+    /// First line or table baseline in the flow of this page.
+    page_baseline: Option<f32>,
+    /// Room of the page which a local context belongs to, or zero.
+    page_reference: f32,
     float_depth: usize,
     context_depth: usize,
     pages: Vec<Page>,
@@ -2193,8 +2185,9 @@ impl<'a> FlowBuilder<'a> {
             fixed_page: None,
             containing_block: None,
             page: 0,
-            cursor_block: 0.0,
-            fragment_top: 0.0,
+            cursor_block: margin,
+            bottom_inset: 0.,
+            origin_x: page_w,
             floats: Vec::new(),
             pending_floats: Vec::new(),
             local_resume: None,
@@ -2208,9 +2201,9 @@ impl<'a> FlowBuilder<'a> {
             used_inline: 0.,
             inline_end: 0.,
             ready_extents: VecDeque::new(),
-            page_extent: [0.; 2],
-            float_budget: 128,
-            float_peak: 0,
+            page_extent: fragment::PageExtent::default(),
+            page_baseline: None,
+            page_reference: 0.,
             float_depth: 0,
             context_depth: 0,
             pages: vec![Page {
@@ -2254,9 +2247,10 @@ impl<'a> FlowBuilder<'a> {
             writing_mode,
         );
         sub.page_images.clone_from(&self.page_images);
-        sub.context_depth = self.context_depth + 1;
+        sub.context_depth = self.context_depth;
         sub.allow_breaks = false;
         sub.cur_chapter = self.cur_chapter;
+        sub.chapter_started = self.chapter_started;
         sub
     }
 
@@ -2290,8 +2284,8 @@ impl<'a> FlowBuilder<'a> {
         )?;
         let effective_font = resolve_effective_font(&doc, font, &styles, config.embedded_fonts)?;
         let images = Arc::new(Vec::new());
-        let writing_mode = detect_writing_mode(&doc, &styles);
-        let source = DocumentFlowSource::owned(doc, styles);
+        let mut source = DocumentFlowSource::owned(doc, styles);
+        let writing_mode = orthogonal::resolve_viewport(&mut source);
         let mut builder = Self::new(
             Box::new(source),
             effective_font,
@@ -2322,20 +2316,23 @@ impl<'a> FlowBuilder<'a> {
             WritingMode::HorizontalTb,
         );
         builder.allow_breaks = false;
-        let x = style.margin[3];
-        let width = (builder.content_w - x - style.margin[1]).max(1.0);
+        let x = builder.margin + style.margin[3];
+        let width = (builder.content_w - style.margin[3] - style.margin[1]).max(1.0);
         builder.layout_inline_or_children(0, x, width, &style, control)?;
         check_cancelled(control)?;
         Ok((builder.lines, builder.glyphs))
     }
 
+    /// Stream a bounded source. Without a mode the content decides it.
     pub(crate) fn from_stream_source(
-        source: Box<dyn FlowSource + 'a>,
+        mut source: Box<dyn FlowSource + 'a>,
         font: Option<Arc<FontSet>>,
         config: LayoutConfig,
         images: Arc<Vec<(usize, Bitmap)>>,
-        writing_mode: WritingMode,
+        writing_mode: Option<WritingMode>,
     ) -> Self {
+        let writing_mode =
+            writing_mode.unwrap_or_else(|| orthogonal::resolve_viewport(source.as_mut()));
         let mut builder = Self::new(source, font, config, images, writing_mode);
         builder.streaming = true;
         if builder.source.image_document().is_some() {
@@ -2470,6 +2467,7 @@ impl<'a> FlowBuilder<'a> {
             self.stream_advance(control)?;
             self.take_source_error()?;
             if let Some(page) = self.ready_pages.pop_front() {
+                self.check_float_cursors()?;
                 self.page_extent = self.ready_extents.pop_front().unwrap_or_default();
                 self.stream_page_count += 1;
                 if let Some(ctrl) = control {
@@ -2528,6 +2526,7 @@ impl<'a> FlowBuilder<'a> {
             packed: None,
             page: self.page,
             cursor_block: self.cursor_block,
+            bottom_inset: self.bottom_inset,
             floats: self.floats.clone(),
             pending_floats: self.pending_floats.clone(),
             local_resume: self.local_resume.clone(),
@@ -2538,6 +2537,7 @@ impl<'a> FlowBuilder<'a> {
             used_inline: self.used_inline,
             inline_end: self.inline_end,
             ready_extents: self.ready_extents.clone(),
+            page_baseline: self.page_baseline,
             pages: self.pages.clone(),
             lines: self.lines.clone(),
             glyphs: self.glyphs.clone(),
@@ -2575,6 +2575,7 @@ impl<'a> FlowBuilder<'a> {
         }
         self.page = cp.page;
         self.cursor_block = cp.cursor_block;
+        self.bottom_inset = cp.bottom_inset;
         self.floats = cp.floats;
         self.pending_floats = cp.pending_floats;
         self.local_resume = cp.local_resume;
@@ -2585,6 +2586,7 @@ impl<'a> FlowBuilder<'a> {
         self.used_inline = cp.used_inline;
         self.inline_end = cp.inline_end;
         self.ready_extents = cp.ready_extents;
+        self.page_baseline = cp.page_baseline;
         self.pages = cp.pages;
         self.lines = cp.lines;
         self.glyphs = cp.glyphs;
@@ -2649,7 +2651,7 @@ impl<'a> FlowBuilder<'a> {
     fn stream_advance(&mut self, control: Option<&Control<'_>>) -> Result<()> {
         self.resume_due(control)?;
         if self.table_resume.is_some() {
-            return table::step_table_streaming(self, control);
+            return self.step_table(control);
         }
         if let Some(job) = self.resume.take() {
             return self.place_lines(job, control);
@@ -2660,16 +2662,17 @@ impl<'a> FlowBuilder<'a> {
         }
         if self.frames.is_empty() {
             if self.spine_pos < self.spine.len() {
-                let (ch_idx, root) = self.spine[self.spine_pos];
+                let (_, root) = self.spine[self.spine_pos];
                 if self.spine_pos > 0 && self.has_page_content() && self.allow_breaks {
                     self.advance_floats(control)?;
                 }
-                self.cur_chapter = if ch_idx == usize::MAX { 1 } else { ch_idx + 1 };
+                self.cur_chapter += 1;
                 self.chapter_started = true;
                 self.spine_pos += 1;
                 let st = self.source.style(root).clone();
+                let width = self.inline_capacity();
                 self.frames
-                    .push(FlowFrame::new(root, 0., self.inline_capacity(), st));
+                    .push(FlowFrame::new(root, self.margin, width, st));
                 return Ok(());
             }
             if !self.pending_floats.is_empty() {
@@ -2700,7 +2703,8 @@ impl<'a> FlowBuilder<'a> {
     // last (incomplete) line in the next segment.
     fn long_leaf(&self, mut node: usize) -> Option<(usize, usize, usize)> {
         loop {
-            if self.source.style(node).display == CssDisplay::None {
+            let style = self.source.style(node);
+            if style.display == CssDisplay::None || style.ruby_root.is_some() {
                 return None;
             }
             if self.source.kind(node) == NodeKind::Text {
@@ -2849,14 +2853,14 @@ impl<'a> FlowBuilder<'a> {
         for side in 0..4 {
             let percentage = style.margin_pct[side];
             if percentage != 0. {
-                style.margin[side] = (percentage * 0.01) * basis;
+                style.margin[side] = share(percentage, basis);
             }
             // Floating boxes resolve percentage padding only after intrinsic
             // sizing. Its unresolved value is needed for the intrinsic inset.
             if style.float_side == FloatSide::None
                 && let Some(percent) = style.padding_pct[side]
             {
-                style.padding[side] = (percent * 0.01) * basis;
+                style.padding[side] = share(percent, basis);
             }
         }
     }
@@ -2864,7 +2868,7 @@ impl<'a> FlowBuilder<'a> {
     fn break_before_block(&self, style: &ComputedStyle) -> bool {
         self.allow_breaks
             && (self.pending_break_after
-                || (style.page_break_before && self.cursor_block > self.fragment_top))
+                || (style.page_break_before && self.cursor_block > self.margin))
     }
 
     fn can_break_page(&self) -> bool {
@@ -2967,6 +2971,15 @@ impl<'a> FlowBuilder<'a> {
             }
             return Ok(());
         }
+        if self.local_mode(node_idx, &st) {
+            if self.local_resume.is_none() && self.break_before_block(&st) {
+                return self.break_above_frame(idx, control);
+            }
+            if self.local_block(idx, control)? {
+                self.frames.pop();
+            }
+            return Ok(());
+        }
         let title = !self.frames[idx].title_seen && self.opens_title(node_idx, &st);
         if title {
             self.start_chapter();
@@ -2988,15 +3001,10 @@ impl<'a> FlowBuilder<'a> {
             self.frames.pop();
             return Ok(());
         }
-        if self.local_mode(node_idx, &st) {
-            if self.local_block(node_idx, avail_x, avail_w, control)? {
-                self.frames.pop();
-            }
-            return Ok(());
-        }
         let kind = self.source.kind(node_idx);
         // Table markup may be restyled as an ordinary block. Its rows and
         // cells then participate in normal flow, without column allocation.
+        let decorated = has_box_decoration(&st);
         if st.display == CssDisplay::Table {
             if !self.floats.is_empty() && self.root.is_none_or(|_| idx > 0) {
                 let raw = self.source.style(node_idx).clone();
@@ -3005,13 +3013,11 @@ impl<'a> FlowBuilder<'a> {
                 self.step_beside(table, control)?;
                 return Ok(());
             }
-            if idx == 0 && self.root.is_some() {
-                self.frames[idx].phase = FramePhase::Exit;
-            } else {
-                self.frames.pop();
+            if st.border_collapse == BorderCollapse::Collapse {
+                // The grid paints the outer border as well.
+                st.padding = [0.; 4];
+                st.borders = [BorderSide::default(); 4];
             }
-            self.layout_table(node_idx, avail_x, avail_w, &st, control)?;
-            return Ok(());
         }
         if kind == NodeKind::Image {
             return self.enter_block_image(idx, &st, control);
@@ -3090,10 +3096,6 @@ impl<'a> FlowBuilder<'a> {
         if mt > 0.0 {
             self.cursor_block += mt;
         }
-        let has_box = (pad_blk_end > 0. && self.allow_breaks)
-            || st.display == CssDisplay::TableCell
-            || st.background != 0
-            || st.borders.iter().any(|b| border_width(*b) > 0.0);
         if self.block_needs_break(min_block_size, pad_blk_start + pad_blk_end) {
             self.break_above_frame(idx, control)?;
             return Ok(());
@@ -3101,22 +3103,24 @@ impl<'a> FlowBuilder<'a> {
         self.open_page_at(node_idx);
         let start_page = self.page;
         let start_pos = self.cursor_block;
-        if has_box {
+        if decorated {
             self.open_blocks.push(OpenBlockBox {
                 node: node_idx,
                 inline_start: box_inline_start,
                 inline_size: box_inline_size,
                 start_pos,
+                parent_inset: self.bottom_inset,
                 box_insert_at: self.boxes.len(),
                 st: st.clone(),
             });
         }
-        if pad_blk_start > 0.0 {
-            self.cursor_block += pad_blk_start;
+        if self.allow_breaks {
+            self.bottom_inset += pad_blk_end;
         }
+        self.cursor_block += pad_blk_start;
         let sides = floats::logical_sides(self.writing_mode);
         let inline_end = mr + st.padding[sides[1]].max(0.) + border_width(st.borders[sides[1]]);
-        let sized = has_box_decoration(&st) || declares_inline(&st, vertical);
+        let sized = decorated || declares_inline(&st, vertical);
         let min_inline = if sized {
             box_inline_start + box_inline_size + mr + self.inline_end
         } else {
@@ -3124,43 +3128,36 @@ impl<'a> FlowBuilder<'a> {
         };
         self.used_inline = self.used_inline.max(min_inline);
         self.inline_end += inline_end;
-        let has_block_child = self.node_has_block_children(node_idx);
-        if has_block_child {
+        let frame = &mut self.frames[idx];
+        frame.start_page = start_page;
+        frame.start_pos = start_pos;
+        frame.min_block_size = min_block_size;
+        frame.pad_b = pad_blk_end;
+        frame.mb = mb;
+        frame.inline_end = inline_end;
+        frame.min_inline = min_inline;
+        frame.has_open_box = decorated;
+        frame.inner_x = inner_x;
+        frame.inner_w = inner_w;
+        if st.display == CssDisplay::Table {
+            frame.phase = FramePhase::Exit;
+            let used = self.open_table(node_idx, inner_x, inner_w, &st, control)?;
+            if let (Some((x, width)), true) = (used, decorated)
+                && let Some(ob) = self.open_blocks.last_mut()
             {
-                let frame = &mut self.frames[idx];
-                frame.start_page = start_page;
-                frame.start_pos = start_pos;
-                frame.min_block_size = min_block_size;
-                frame.pad_b = pad_blk_end;
-                frame.mb = mb;
-                frame.inline_end = inline_end;
-                frame.min_inline = min_inline;
-                frame.has_open_box = has_box;
-                frame.inner_x = inner_x;
-                frame.inner_w = inner_w;
-                frame.inline_batch.clear();
-                frame.phase = FramePhase::Children(self.source.first_child(node_idx));
+                ob.inline_start += x - inner_x;
+                ob.inline_size -= inner_w - width;
             }
+        } else if self.node_has_block_children(node_idx) {
+            let child = self.source.first_child(node_idx);
+            let frame = &mut self.frames[idx];
+            frame.inline_batch.clear();
+            frame.phase = FramePhase::Children(child);
+        } else if let Some((node, at, end)) = self.long_leaf(node_idx) {
+            self.frames[idx].phase = FramePhase::LongRun { node, at, end };
         } else {
-            {
-                let frame = &mut self.frames[idx];
-                frame.start_page = start_page;
-                frame.start_pos = start_pos;
-                frame.min_block_size = min_block_size;
-                frame.pad_b = pad_blk_end;
-                frame.mb = mb;
-                frame.inline_end = inline_end;
-                frame.min_inline = min_inline;
-                frame.has_open_box = has_box;
-                frame.inner_x = inner_x;
-                frame.inner_w = inner_w;
-            }
-            if let Some((node, at, end)) = self.long_leaf(node_idx) {
-                self.frames[idx].phase = FramePhase::LongRun { node, at, end };
-            } else {
-                self.frames[idx].phase = FramePhase::Exit;
-                self.layout_inline_or_children(node_idx, inner_x, inner_w, &st, control)?;
-            }
+            self.frames[idx].phase = FramePhase::Exit;
+            self.layout_inline_or_children(node_idx, inner_x, inner_w, &st, control)?;
         }
         Ok(())
     }
@@ -3201,20 +3198,7 @@ impl<'a> FlowBuilder<'a> {
             if cst.display == CssDisplay::None {
                 return Ok(());
             }
-            let is_blk = matches!(
-                cst.display,
-                CssDisplay::Block
-                    | CssDisplay::ListItem
-                    | CssDisplay::Table
-                    | CssDisplay::TableRow
-                    | CssDisplay::TableHeaderGroup
-                    | CssDisplay::TableRowGroup
-                    | CssDisplay::TableCell
-            ) || self.source.kind(c) == NodeKind::Image
-                || cst.float_side != FloatSide::None
-                || (cst.clear_side != ClearSide::None && self.source.kind(c) == NodeKind::Break)
-                || (self.honor_absolute && cst.position == PositionMode::Absolute);
-            if is_blk {
+            if self.is_flow_block(c, &cst) {
                 if cst.float_side == FloatSide::None {
                     self.flush_batch(idx, false, control)?;
                 } else if !self.frames[idx].inline_batch.is_empty() {
@@ -3290,7 +3274,8 @@ impl<'a> FlowBuilder<'a> {
                     .iter()
                     .position(|atom| match atom {
                         InlineAtom::Text(run) => run.source_end > line.start,
-                        InlineAtom::Combined { source_end, .. } => *source_end > line.start,
+                        InlineAtom::Combined { source_end, .. }
+                        | InlineAtom::Ruby { source_end, .. } => *source_end > line.start,
                         InlineAtom::Image { node, .. } => start(*node) >= line.start,
                         InlineAtom::Break { offset, .. } => *offset >= line.start,
                     })
@@ -3330,11 +3315,16 @@ impl<'a> FlowBuilder<'a> {
         if idx == 0 && !self.close_root(control)? {
             return Ok(());
         }
+        if self.allow_breaks {
+            // Margins at the end of a page do not displace the block's frame.
+            self.cursor_block = self.cursor_block.min(self.flow_bottom());
+        }
         let frame = self.frames.pop().expect("frame exists");
         self.inline_end -= frame.inline_end;
-        if frame.pad_b > 0.0 {
-            self.cursor_block += frame.pad_b;
+        if self.allow_breaks {
+            self.bottom_inset -= frame.pad_b;
         }
+        self.cursor_block += frame.pad_b;
         if self.page == frame.start_page && frame.min_block_size > 0.0 {
             self.cursor_block = self
                 .cursor_block
@@ -3372,15 +3362,9 @@ impl<'a> FlowBuilder<'a> {
         match declared {
             _ if !self.honor_absolute => 0.,
             CssLength::Px(v) if v > 0. => v + insets,
-            CssLength::Percent(p) if p > 0. => basis * p / 100. + insets,
+            CssLength::Percent(p) if p > 0. => share(p, basis) + insets,
             _ => 0.,
         }
-    }
-
-    fn inside_flow_cell(&self) -> bool {
-        self.open_blocks
-            .last()
-            .is_some_and(|ob| ob.st.display == CssDisplay::TableCell)
     }
 
     fn block_needs_break(&self, min_size: f32, insets: f32) -> bool {
@@ -3391,103 +3375,50 @@ impl<'a> FlowBuilder<'a> {
         // If that step overflowed, resume on a new page with the block's
         // padding and bottom margin still to come.
         let required = min_size.max(insets);
-        self.margin + self.cursor_block + required
-            > self.margin + self.block_capacity() - self.open_bottom_inset()
-            && (self.has_page_content() || self.cursor_block > self.fragment_top)
-    }
-
-    fn block_end_inset(&self, st: &ComputedStyle) -> f32 {
-        let side = match self.writing_mode {
-            WritingMode::HorizontalTb => 2,
-            WritingMode::VerticalRl => 3,
-            WritingMode::VerticalLr => 1,
-        };
-        st.padding[side].max(0.) + border_width(st.borders[side])
-    }
-
-    // Padding and borders below every open block stay free on each page.
-    fn open_bottom_inset(&self) -> f32 {
-        self.open_blocks
-            .iter()
-            .map(|ob| self.block_end_inset(&ob.st))
-            .sum()
+        self.cursor_block + required > self.flow_bottom() && self.cursor_block > self.margin
     }
 
     fn finalize_open_block(&mut self, ob: &OpenBlockBox, is_last: bool) {
-        if ob.st.display != CssDisplay::TableCell
-            && ob.st.background == 0
-            && !ob.st.borders.iter().any(|b| border_width(*b) > 0.)
-        {
-            return;
-        }
-        let mut end_pos = self.cursor_block.min(self.block_capacity());
-        if !is_last {
-            let inset: f32 = self
-                .open_blocks
-                .iter()
-                .take_while(|parent| parent.node != ob.node)
-                .map(|parent| self.block_end_inset(&parent.st))
-                .sum();
-            end_pos = self.block_capacity() - inset;
-        }
-        // An empty block still owns a decoration of no height.
-        let end_pos = end_pos.max(ob.start_pos);
-        let vertical = self.writing_mode.is_vertical();
-        let rl = self.writing_mode == WritingMode::VerticalRl;
-        let (bx, by, bw, bh) = if vertical {
-            let w = end_pos - ob.start_pos;
-            let x = if rl {
-                self.page_w - self.margin - end_pos
-            } else {
-                self.margin + ob.start_pos
-            };
-            (x, self.margin + ob.inline_start, w, ob.inline_size)
+        let end_pos = if is_last {
+            self.cursor_block
         } else {
-            (
-                self.margin + ob.inline_start,
-                self.margin + ob.start_pos,
-                ob.inline_size,
-                end_pos - ob.start_pos,
-            )
+            self.block_extent() - self.margin - ob.parent_inset
         };
-        let borders = ob.st.borders;
+        // An empty block still owns a decoration of no height.
+        let block = (end_pos - ob.start_pos).max(0.);
+        let at = [ob.inline_start, ob.start_pos];
+        let size = [ob.inline_size, block];
+        let [x, y, width, height] = self.physical(at, size);
         // Sealing restricts the range to the text of the finished page.
         let s_off = self.source.start(ob.node).unwrap_or(self.last_offset);
         let e_off = self.source.end(ob.node).unwrap_or(s_off);
-        let double = borders[0].style == BorderStyle::Double
-            && borders.iter().all(|side| *side == borders[0]);
-        let compact = if double {
-            Some((borders[0].width, borders[0].color))
-        } else {
-            can_use_compact_border(borders)
-        };
-        let (box_bw, box_bc) = compact.unwrap_or((0.0, 0));
+        let cell = ob.st.display == CssDisplay::TableCell;
+        let shared =
+            ob.st.display == CssDisplay::Table && ob.st.border_collapse == BorderCollapse::Collapse;
+        let uniform = self.uniform_border(ob.node);
         let insert_at = ob.box_insert_at.min(self.boxes.len());
         self.insert_box(
             insert_at,
             LayoutBox {
-                kind: if ob.st.display == CssDisplay::TableCell {
-                    BoxKind::Cell
-                } else {
-                    BoxKind::Block
-                },
+                kind: if cell { BoxKind::Cell } else { BoxKind::Block },
                 node: ob.node,
                 page: self.page,
                 resource: usize::MAX,
                 start: s_off,
                 end: e_off,
-                x: bx,
-                y: by,
-                width: bw,
-                height: bh,
-                border_width: box_bw,
+                x,
+                y,
+                width,
+                height,
+                border_width: uniform.filter(|_| !shared).map_or(0., border_width),
                 background: ob.st.background,
-                border_color: box_bc,
-                flags: if double { BOX_DOUBLE } else { 0 },
+                border_color: 0,
+                flags: 0,
             },
         );
-        if compact.is_none() {
-            self.emit_rect_borders(ob.node, self.page, s_off, e_off, bx, by, bw, bh, borders);
+        // The rows of a table paint the borders of their cells.
+        if uniform.is_none() && !cell && !shared {
+            self.flow_borders(ob.node, ob.st.borders, at, size);
         }
     }
 
@@ -3530,7 +3461,7 @@ impl<'a> FlowBuilder<'a> {
         let room = (available - left - right).max(0.);
         let outer = |length| match length {
             CssLength::Px(px) => px + insets,
-            CssLength::Percent(p) => available * p / 100. + insets,
+            CssLength::Percent(p) => share(p, available) + insets,
             CssLength::Auto => room,
         };
         let width = room.min(outer(style.width)).min(outer(style.max_width));
@@ -3556,7 +3487,7 @@ impl<'a> FlowBuilder<'a> {
         let room = (available - top - bottom).max(0.);
         let outer = |length| match length {
             CssLength::Px(px) => px + insets,
-            CssLength::Percent(p) => available * (p / 100.) + insets,
+            CssLength::Percent(p) => share(p, available) + insets,
             CssLength::Auto => room,
         };
         let height = room.min(outer(style.height)).min(outer(style.max_height));
@@ -3598,6 +3529,9 @@ impl<'a> FlowBuilder<'a> {
 
     /// Line height, ascent and descent of one inline item.
     fn item_height(&self, glyph: &Glyph) -> (f32, f32, f32) {
+        if glyph.flags & ruby::GLYPH_RUBY != 0 {
+            return (glyph.line_height, glyph.offset_x, glyph.offset_y);
+        }
         let (ascent, descent) = self
             .font
             .as_ref()
@@ -3632,16 +3566,16 @@ impl<'a> FlowBuilder<'a> {
         });
         self.last_offset = self.last_offset.max(prev_end);
         let forced = std::mem::take(&mut self.pending_break_after);
-        self.fragment_top = 0.;
         let sealed = self.streaming.then(|| self.seal_current_page(forced));
         self.page_opened = false;
+        self.page_baseline = None;
         self.used_inline = self
             .frames
             .iter()
             .fold(0., |used: f32, frame| used.max(frame.min_inline));
         if sealed.is_some() {
             self.page += 1;
-            self.cursor_block = 0.0;
+            self.cursor_block = self.margin;
             self.floats.clear();
             self.pages.clear();
             self.pages.push(Page {
@@ -3653,13 +3587,13 @@ impl<'a> FlowBuilder<'a> {
                 box_count: 0,
             });
             for ob in &mut self.open_blocks {
-                ob.start_pos = 0.0;
+                ob.start_pos = self.margin;
                 ob.box_insert_at = 0;
             }
             return;
         }
         self.page += 1;
-        self.cursor_block = 0.0;
+        self.cursor_block = self.margin;
         self.floats.clear();
         let next_box_start = self.boxes.len();
         self.pages.push(Page {
@@ -3671,7 +3605,7 @@ impl<'a> FlowBuilder<'a> {
             box_count: 0,
         });
         for ob in &mut self.open_blocks {
-            ob.start_pos = 0.0;
+            ob.start_pos = self.margin;
             ob.box_insert_at = next_box_start;
         }
     }
@@ -3680,15 +3614,20 @@ impl<'a> FlowBuilder<'a> {
         if b.kind != BoxKind::Image {
             b.resource = usize::MAX;
         }
-        if b.flags & (BOX_BORDER | BOX_IMAGE_PLACEHOLDER) != 0
-            || b.border_width > 0.
-            || b.border_color != 0
-        {
+        if b.flags & (BOX_BORDER | BOX_IMAGE_PLACEHOLDER) != 0 || b.border_color != 0 {
             return;
         }
-        // exr_flow_box retains the top color even for a zero-width frame.
-        // With four "none" styles the widths and colors need not agree.
-        let st = self.source.style(b.node);
+        // The top color stays even for a frame without any width.
+        if let Some(top) = self.uniform_border(b.node) {
+            b.border_color = top.color;
+            b.flags |= border_style_flags(top.style);
+        }
+    }
+
+    /// The common border of all four sides, which one box can represent.
+    /// With four "none" styles the widths and colors need not agree.
+    fn uniform_border(&self, node: usize) -> Option<BorderSide> {
+        let st = self.source.style(node);
         let side = |i: usize| {
             let mut border = st.borders[i];
             if !st.border_color_set[i] {
@@ -3702,10 +3641,7 @@ impl<'a> FlowBuilder<'a> {
         } else {
             (1..4).all(|i| side(i) == top)
         };
-        if uniform {
-            b.border_color = top.color;
-            b.flags |= border_style_flags(top.style);
-        }
+        uniform.then_some(top)
     }
 
     fn push_box(&mut self, mut b: LayoutBox) {
@@ -3800,7 +3736,7 @@ impl<'a> FlowBuilder<'a> {
 
     fn prune_floats(&mut self) {
         let y = self.cursor_block;
-        self.floats.retain(|f| f.end_pos > y + 0.01);
+        self.floats.retain(|f| f.end_pos > y + 0.001);
     }
 
     fn clear_floats(&mut self, clear: ClearSide) {
@@ -3820,7 +3756,6 @@ impl<'a> FlowBuilder<'a> {
             }
         }
         self.cursor_block = target;
-        self.prune_floats();
     }
 
     fn resolve_image_for_node(&self, node_idx: usize) -> Option<(usize, Dimensions)> {
@@ -3846,238 +3781,23 @@ impl<'a> FlowBuilder<'a> {
         Some((res_idx, bm.into()))
     }
 
-    fn layout_block_node(
-        &mut self,
-        node_idx: usize,
-        avail_x: f32,
-        avail_w: f32,
-        control: Option<&Control<'_>>,
-    ) -> Result<()> {
-        check_cancelled(control)?;
-        self.source.prepare_node(node_idx, control)?;
-
-        let mut st = self.source.style(node_idx).clone();
-        Self::resolve_block_spacing(&mut st, avail_w);
-        if st.display == CssDisplay::None {
-            return Ok(());
-        }
-        let title = self.opens_title(node_idx, &st);
-        if title {
-            self.start_chapter();
-        }
-        if self.break_before_block(&st) || (title && self.can_break_page()) {
-            self.advance_floats(control)?;
-            self.open_page_at(node_idx);
-            st.margin[self.block_start_side()] = 0.;
-        }
-        if self.honor_absolute && st.position == PositionMode::Absolute {
-            return self.layout_absolute(node_idx, avail_x, st, control);
-        }
-        self.layout_in_flow(node_idx, avail_x, avail_w, &st, control)
-    }
-
+    /// Lay out one block without page breaks through the stream of frames.
     fn layout_in_flow(
         &mut self,
-        node_idx: usize,
-        avail_x: f32,
-        avail_w: f32,
-        st: &ComputedStyle,
+        node: usize,
+        x: f32,
+        width: f32,
+        st: ComputedStyle,
         control: Option<&Control<'_>>,
     ) -> Result<()> {
-        let kind = self.source.kind(node_idx);
-        if st.float_side == FloatSide::None {
-            self.clear_pending(st.clear_side, control)?;
+        let depth = self.frames.len();
+        let mut frame = FlowFrame::new(node, x, width, st);
+        frame.title_seen = true;
+        self.frames.push(frame);
+        while self.frames.len() > depth {
+            self.stream_advance(control)?;
         }
-        if st.clear_side != ClearSide::None && kind == NodeKind::Break {
-            return Ok(());
-        }
-        if st.float_side != FloatSide::None {
-            let raw = self.source.style(node_idx).clone();
-            while !self.layout_float(node_idx, avail_x, avail_w, &raw, control)? {}
-            return Ok(());
-        }
-        if self.local_mode(node_idx, st) {
-            while !self.local_block(node_idx, avail_x, avail_w, control)? {}
-            return Ok(());
-        }
-        if st.display == CssDisplay::Table {
-            return self
-                .layout_table(node_idx, avail_x, avail_w, st, control)
-                .map(|_| ());
-        }
-        if kind == NodeKind::Image {
-            self.layout_block_image(node_idx, avail_x, avail_w, st);
-            self.take_source_error()?;
-            return Ok(());
-        }
-        let vertical = self.writing_mode.is_vertical();
-        let rl = self.writing_mode == WritingMode::VerticalRl;
-        let pad_l = st.padding[3].max(0.0) + border_width(st.borders[3]);
-        let pad_r = st.padding[1].max(0.0) + border_width(st.borders[1]);
-        let pad_t = st.padding[0].max(0.0) + border_width(st.borders[0]);
-        let pad_b = st.padding[2].max(0.0) + border_width(st.borders[2]);
-        let (
-            mt,
-            mb,
-            box_inline_start,
-            box_inline_size,
-            inner_x,
-            inner_w,
-            pad_blk_start,
-            pad_blk_end,
-            min_block_size,
-        ) = if vertical {
-            let m_top = st.margin[0].max(0.0);
-            let m_bot = st.margin[2].max(0.0);
-            let m_bs = if rl {
-                st.margin[1].max(0.0)
-            } else {
-                st.margin[3].max(0.0)
-            };
-            let m_be = if rl {
-                st.margin[3].max(0.0)
-            } else {
-                st.margin[1].max(0.0)
-            };
-            let p_bs = if rl { pad_r } else { pad_l };
-            let p_be = if rl { pad_l } else { pad_r };
-            let (box_y, box_h) =
-                Self::vertical_inline_box(st, avail_x, avail_w, pad_t + pad_b, m_top, m_bot);
-            let min_bs = self.reflow_block_extent(st.width, self.content_w, p_bs + p_be);
-            (
-                m_bs,
-                m_be,
-                box_y,
-                box_h,
-                box_y + pad_t,
-                Self::content_measure(box_h - pad_t - pad_b)?,
-                p_bs,
-                p_be,
-                min_bs,
-            )
-        } else {
-            let m_top = st.margin[0].max(0.0);
-            let m_bot = st.margin[2].max(0.0);
-            let m_left = st.margin[3].max(0.0);
-            let m_right = st.margin[1].max(0.0);
-            let (box_x, box_w) =
-                Self::horizontal_inline_box(st, avail_x, avail_w, pad_l + pad_r, m_left, m_right);
-            let min_bs = self.reflow_block_extent(st.height, self.content_h, pad_t + pad_b);
-            (
-                m_top,
-                m_bot,
-                box_x,
-                box_w,
-                box_x + pad_l,
-                Self::content_measure(box_w - pad_l - pad_r)?,
-                pad_t,
-                pad_b,
-                min_bs,
-            )
-        };
-
-        if mt > 0.0 {
-            self.cursor_block += mt;
-        }
-        let has_box = (pad_blk_end > 0. && self.allow_breaks)
-            || st.display == CssDisplay::TableCell
-            || st.background != 0
-            || st.borders.iter().any(|b| border_width(*b) > 0.0);
-        if self.block_needs_break(min_block_size, pad_blk_start + pad_blk_end) {
-            self.advance_floats(control)?;
-        }
-        self.open_page_at(node_idx);
-        let start_page = self.page;
-        let start_pos = self.cursor_block;
-        if has_box {
-            self.open_blocks.push(OpenBlockBox {
-                node: node_idx,
-                inline_start: box_inline_start,
-                inline_size: box_inline_size,
-                start_pos,
-                box_insert_at: self.boxes.len(),
-                st: st.clone(),
-            });
-        }
-        if pad_blk_start > 0.0 {
-            self.cursor_block += pad_blk_start;
-        }
-
-        // Check whether this block has block-level children or is a leaf inline container.
-        let has_block_child = self.node_has_block_children(node_idx);
-        if has_block_child {
-            let mut child = self.source.first_child(node_idx);
-            let mut inline_batch = Vec::new();
-            while let Some(c) = child {
-                if self.contains_flow_blocks(c) {
-                    child = self.source.first_child(c);
-                    continue;
-                }
-                let cst = self.source.style(c);
-                let is_blk = cst.display != CssDisplay::None
-                    && (matches!(
-                        cst.display,
-                        CssDisplay::Block
-                            | CssDisplay::ListItem
-                            | CssDisplay::Table
-                            | CssDisplay::TableRow
-                            | CssDisplay::TableHeaderGroup
-                            | CssDisplay::TableRowGroup
-                            | CssDisplay::TableCell
-                    ) || self.source.kind(c) == NodeKind::Image
-                        || cst.float_side != FloatSide::None
-                        || (cst.clear_side != ClearSide::None
-                            && self.source.kind(c) == NodeKind::Break)
-                        || (self.honor_absolute && cst.position == PositionMode::Absolute));
-                if is_blk {
-                    if !inline_batch.is_empty()
-                        && !self.can_keep_inline(&inline_batch, st, cst, inner_w, control)?
-                    {
-                        let atoms = std::mem::take(&mut inline_batch);
-                        self.layout_inline_atoms(
-                            node_idx, &atoms, inner_x, inner_w, st, None, control,
-                        )?;
-                    }
-                    self.layout_block_node(c, inner_x, inner_w, control)?;
-                } else if cst.display != CssDisplay::None {
-                    self.collect_inline_atoms(c, &mut inline_batch, control);
-                }
-                child = self.next_in_flow(node_idx, c);
-            }
-            if !inline_batch.is_empty() {
-                self.layout_inline_atoms(
-                    node_idx,
-                    &inline_batch,
-                    inner_x,
-                    inner_w,
-                    st,
-                    None,
-                    control,
-                )?;
-            }
-        } else {
-            self.layout_inline_or_children(node_idx, inner_x, inner_w, st, control)?;
-        }
-
-        if pad_blk_end > 0.0 {
-            self.cursor_block += pad_blk_end;
-        }
-        if self.page == start_page && min_block_size > 0.0 {
-            self.cursor_block = self.cursor_block.max(start_pos + min_block_size);
-        }
-        let mut break_after = st.page_break_after;
-        if has_box && let Some(ob) = self.open_blocks.pop() {
-            break_after |= ob.st.page_break_after;
-            self.finalize_open_block(&ob, true);
-        }
-        if mb > 0.0 {
-            self.cursor_block += mb;
-        }
-        if break_after && self.allow_breaks {
-            self.request_block_break();
-        }
-        self.take_source_error()?;
-        Ok(())
+        self.take_source_error()
     }
 
     fn take_source_error(&self) -> Result<()> {
@@ -4088,139 +3808,31 @@ impl<'a> FlowBuilder<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn emit_rect_borders(
-        &mut self,
-        node: usize,
-        page: usize,
-        start: usize,
-        end: usize,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        borders: [BorderSide; 4],
-    ) {
-        let tw = border_width(borders[0]).min(height);
-        let rw = border_width(borders[1]).min(width);
-        let bw = border_width(borders[2]).min(height);
-        let lw = border_width(borders[3]).min(width);
-        let mid_y = y + tw;
-        let mid_h = (height - tw - bw).max(0.0);
-
-        let mut push_strip =
-            |sx: f32, sy: f32, sw: f32, sh: f32, side: BorderSide, horizontal: bool| {
-                if sw <= 0.0 || sh <= 0.0 || border_width(side) <= 0.0 {
-                    return;
-                }
-                // The renderer splits double rules. Only pre-split when a short
-                // segment would make it infer the wrong axis from the aspect ratio.
-                if side.style == BorderStyle::Double && horizontal != (sw >= sh) {
-                    let thickness = if horizontal { sh } else { sw };
-                    if thickness >= 3.0 {
-                        let t = (thickness / 3.0).floor().max(1.0);
-                        let rects = if horizontal {
-                            [(sx, sy, sw, t), (sx, sy + sh - t, sw, t)]
-                        } else {
-                            [(sx, sy, t, sh), (sx + sw - t, sy, t, sh)]
-                        };
-                        for (rx, ry, rw, rh) in rects {
-                            self.push_box(LayoutBox {
-                                kind: BoxKind::Block,
-                                node,
-                                page,
-                                resource: 0,
-                                start,
-                                end,
-                                x: rx,
-                                y: ry,
-                                width: rw,
-                                height: rh,
-                                border_width: 0.0,
-                                background: side.color,
-                                border_color: 0,
-                                flags: BOX_BORDER,
-                            });
-                        }
-                        return;
-                    }
-                }
-                self.push_box(LayoutBox {
-                    kind: BoxKind::Block,
-                    node,
-                    page,
-                    resource: 0,
-                    start,
-                    end,
-                    x: sx,
-                    y: sy,
-                    width: sw,
-                    height: sh,
-                    border_width: 0.0,
-                    background: side.color,
-                    border_color: 0,
-                    flags: BOX_BORDER | border_style_flags(side.style),
-                });
-            };
-
-        // Top and bottom span full width so corners belong cleanly to horizontal edges;
-        // left and right span the interior height so translucent/dashed corners never double-paint.
-        if tw > 0.0 {
-            push_strip(x, y, width, tw, borders[0], true);
-        }
-        if rw > 0.0 && mid_h > 0.0 {
-            push_strip(x + width - rw, mid_y, rw, mid_h, borders[1], false);
-        }
-        if bw > 0.0 {
-            push_strip(x, y + height - bw, width, bw, borders[2], true);
-        }
-        if lw > 0.0 && mid_h > 0.0 {
-            push_strip(x, mid_y, lw, mid_h, borders[3], false);
-        }
-    }
-
-    fn layout_table(
-        &mut self,
-        table_node: usize,
-        avail_x: f32,
-        avail_w: f32,
-        st: &ComputedStyle,
-        control: Option<&Control<'_>>,
-    ) -> Result<Option<f32>> {
-        if !self.floats.is_empty() && self.root.is_none_or(|_| !self.frames.is_empty()) {
-            let raw = self.source.style(table_node).clone();
-            let table = self.beside_table(table_node, avail_x, avail_w, &raw, control)?;
-            let mut done = self.step_beside(table, control)?;
-            while !done {
-                let Some(table) = self.beside.take() else {
-                    break;
-                };
-                done = self.step_beside(table, control)?;
-            }
-            return Ok(None);
-        }
-        let width = avail_w.min(self.inline_capacity());
-        table::enter_table(self, table_node, avail_x, width, st, control)
+    /// Whether a child is laid out on its own instead of joining the text.
+    fn is_flow_block(&self, node: usize, st: &ComputedStyle) -> bool {
+        let kind = self.source.kind(node);
+        st.display != CssDisplay::None
+            && (matches!(
+                st.display,
+                CssDisplay::Block
+                    | CssDisplay::ListItem
+                    | CssDisplay::Table
+                    | CssDisplay::TableRow
+                    | CssDisplay::TableHeaderGroup
+                    | CssDisplay::TableRowGroup
+                    | CssDisplay::TableCell
+            ) || kind == NodeKind::Image
+                || st.float_side != FloatSide::None
+                || (st.clear_side != ClearSide::None && kind == NodeKind::Break)
+                || (self.honor_absolute && st.position == PositionMode::Absolute))
     }
 
     fn node_has_block_children(&self, node_idx: usize) -> bool {
         let mut child = self.source.first_child(node_idx);
         while let Some(c) = child {
             let st = self.source.style(c);
-            if st.display != CssDisplay::None
-                && (matches!(
-                    st.display,
-                    CssDisplay::Block
-                        | CssDisplay::ListItem
-                        | CssDisplay::Table
-                        | CssDisplay::TableRow
-                        | CssDisplay::TableHeaderGroup
-                        | CssDisplay::TableRowGroup
-                        | CssDisplay::TableCell
-                ) || self.source.kind(c) == NodeKind::Image
-                    || st.float_side != FloatSide::None
-                    || (self.honor_absolute && st.position == PositionMode::Absolute))
-            {
+            // A cleared break stays in the text of a paragraph.
+            if self.source.kind(c) != NodeKind::Break && self.is_flow_block(c, st) {
                 return true;
             }
             child = if self.transparent_inline(c)
@@ -4303,8 +3915,9 @@ impl<'a> FlowBuilder<'a> {
         }
         if kind == NodeKind::Image {
             let cap = self.block_capacity();
-            let avail_h = if !self.has_page_content() && self.cursor_block > 0.0 && out.is_empty() {
-                (cap - self.cursor_block).max(1.0)
+            let left = self.block_extent() - self.margin - self.cursor_block;
+            let avail_h = if !self.has_page_content() && left < cap && out.is_empty() {
+                left.max(1.0)
             } else {
                 cap
             };
@@ -4345,6 +3958,10 @@ impl<'a> FlowBuilder<'a> {
                     out.push(InlineAtom::Text(run));
                 }
             }
+            return;
+        }
+        if self.is_ruby(node_idx) {
+            self.ruby_atoms(node_idx, out);
             return;
         }
         // Check tate-chu-yoko combine-upright.
@@ -4422,7 +4039,7 @@ impl<'a> FlowBuilder<'a> {
             match atom {
                 InlineAtom::Text(run) => para_text.push_str(&run.text),
                 InlineAtom::Combined { text, .. } => para_text.push_str(text),
-                InlineAtom::Image { .. } => para_text.push('\u{fffc}'),
+                InlineAtom::Image { .. } | InlineAtom::Ruby { .. } => para_text.push('\u{fffc}'),
                 InlineAtom::Break { .. } => para_text.push('\n'),
             }
             atom_ranges.push((p0, para_text.len(), atom));
@@ -4453,6 +4070,7 @@ impl<'a> FlowBuilder<'a> {
         let bidi = BidiAnalysis::analyze(&para_text, block_st.direction)?;
 
         let mut items: Vec<PlacedGlyphItem> = Vec::with_capacity(scalars);
+        let mut ruby = ruby::Groups::default();
         let mut scalar_idx = 0usize;
         let mut ranges = atom_ranges.into_iter().peekable();
         while let Some((p_start, _p_end, atom)) = ranges.next() {
@@ -4545,6 +4163,18 @@ impl<'a> FlowBuilder<'a> {
                     });
                     scalar_idx += 1;
                 }
+                InlineAtom::Ruby { .. } => {
+                    let level = bidi.scalars().get(scalar_idx).map_or(0, |s| s.level);
+                    self.push_ruby(
+                        &mut ruby,
+                        &mut items,
+                        atom,
+                        boundaries[p_start],
+                        level,
+                        control,
+                    )?;
+                    scalar_idx += 1;
+                }
                 InlineAtom::Combined { text, .. } => {
                     self.compose_upright(atom, &mut items, control)?;
                     scalar_idx += text.chars().count();
@@ -4631,8 +4261,6 @@ impl<'a> FlowBuilder<'a> {
         }
         let block_kind = if title {
             BlockKind::Title
-        } else if is_ornament_text(&para_text) {
-            BlockKind::Ornament
         } else {
             BlockKind::Body
         };
@@ -4646,9 +4274,7 @@ impl<'a> FlowBuilder<'a> {
         }
         if !style.text_indent_declared
             && self.source.kind(owner_node) == NodeKind::Paragraph
-            && para_text
-                .chars()
-                .any(|c| matches!(c as u32, 0x3400..=0x9fff|0xf900..=0xfaff|0x20000..=0x3347f))
+            && cjk::opens_paragraph(atoms)
         {
             style.text_indent = style.font_size * 2.;
         }
@@ -4682,12 +4308,6 @@ impl<'a> FlowBuilder<'a> {
                 self.advance_floats(control)?;
             }
         }
-        let starts_chapter = std::mem::take(&mut self.chapter_started);
-        let ruby = if self.allow_breaks {
-            Arc::new(self.ruby_groups(&mut items, avail_w)?)
-        } else {
-            Arc::default()
-        };
         let mut items = Arc::new(items);
         if let Some(direction) =
             self.plan_directional_breaks(&mut items, avail_w, block_st, control)?
@@ -4704,10 +4324,9 @@ impl<'a> FlowBuilder<'a> {
                 breaks: breaks.into(),
                 next_break: 0,
                 items,
-                ruby,
+                ruby: Arc::new(ruby),
                 cursor: 0,
                 first_line: first_line && mode.first_line,
-                starts_chapter,
                 block_kind,
                 range,
                 tail,
@@ -4734,7 +4353,6 @@ impl<'a> FlowBuilder<'a> {
             ruby,
             mut cursor,
             first_line: mut is_first_line,
-            starts_chapter: mut pending_starts_chapter,
             mut block_kind,
             breaks,
             mut next_break,
@@ -4748,10 +4366,9 @@ impl<'a> FlowBuilder<'a> {
         } else {
             avail_w
         };
-        let mut recorded_start = self.lines.len();
-        let mut recorded_page = self.page;
         let mut continuation = tail.map(|(_, finish)| finish);
-        let east_asian = cjk::paragraph(&items);
+        let mut context = 0..0;
+        let mut east_asian = false;
         // Height of the line being fitted beside floats, once it is known.
         let mut slot_height = None;
         let mut attempts = 0;
@@ -4765,26 +4382,15 @@ impl<'a> FlowBuilder<'a> {
                 cursor += 1;
                 continue;
             }
+            if !context.contains(&first.glyph.cluster_start) {
+                (context, east_asian) = cjk::paragraph(&items, cursor);
+            }
             if let Some(&part) = breaks.get(next_break)
                 && items[cursor].glyph.cluster_start >= part.start
             {
-                if self.lines.len() > recorded_start {
-                    self.blocks.push(LayoutBlock {
-                        kind: block_kind,
-                        node: owner_node,
-                        start: block_src_start,
-                        end: part.start,
-                        page: recorded_page,
-                        line_start: recorded_start,
-                        line_count: self.lines.len() - recorded_start,
-                        chapter_index: self.cur_chapter,
-                        starts_chapter: pending_starts_chapter,
-                    });
-                    pending_starts_chapter = false;
-                }
                 if part.kind == BlockKind::Title {
                     self.cur_chapter += 1;
-                    pending_starts_chapter = true;
+                    self.chapter_started = true;
                     if self.allow_breaks && self.has_page_content() {
                         self.advance_floats(control)?;
                         self.resume_due(control)?;
@@ -4800,8 +4406,6 @@ impl<'a> FlowBuilder<'a> {
                         };
                 }
                 block_src_start = part.start;
-                recorded_page = self.page;
-                recorded_start = self.lines.len();
                 is_first_line = true;
                 next_break += 1;
             }
@@ -4820,11 +4424,6 @@ impl<'a> FlowBuilder<'a> {
                 block_st.text_indent
             } else {
                 0.0
-            };
-            let indent = if ruby.has(&items[cursor..=cursor]) {
-                indent.min((cor_w - items[cursor].glyph.advance).max(0.0))
-            } else {
-                indent
             };
             let max_extent = (cor_w - indent).max(1.0);
 
@@ -4928,6 +4527,16 @@ impl<'a> FlowBuilder<'a> {
             if end == cursor {
                 end = (cursor + 1).min(items.len());
             }
+            // A cut within a word removes the kerning at its edge, which can
+            // make the finished line too wide again.
+            while !forced_break
+                && let Some(edges) = self.shape_line_edges(&items, cursor, end, control)?
+                && cjk::line_width(&edges, self.font.as_deref(), max_extent, east_asian)
+                    > max_extent + 0.001
+                && let Some(at) = earlier_break(&items, cursor, end)
+            {
+                end = at;
+            }
 
             if tail.is_some() && end == items.len() && cursor > 0 && !forced_break {
                 continuation = Some(items[cursor].glyph.cluster_start);
@@ -4948,15 +4557,11 @@ impl<'a> FlowBuilder<'a> {
                 max_ascent = max_ascent.max(ascent);
                 max_descent = max_descent.max(descent);
             }
-            let ruby_metrics = self.ruby_metrics(&ruby, &items[cursor..end]);
-            if let Some(metrics) = ruby_metrics {
-                max_lh = max_lh.max(metrics.height());
-            }
+            max_lh = max_lh.max(max_ascent + max_descent);
             if self.allow_breaks && max_lh > self.flow_room() + 0.01 {
                 self.unfit = true;
                 return Err(fragment::too_small());
             }
-            max_lh = max_lh.max(max_ascent + max_descent);
             if beside && attempts < RETRY_LINES {
                 // The slot must hold the finished line at its own height and
                 // at least its first cluster. Fitting starts over if either
@@ -4983,17 +4588,7 @@ impl<'a> FlowBuilder<'a> {
                 };
                 let mut fitted = end;
                 while !fits(fitted) {
-                    let grapheme = |i: &usize| {
-                        let g = &items[*i].glyph;
-                        g.boundaries & u32::from(BOUNDARY_GRAPHEME) != 0
-                            && g.boundaries & u32::from(crate::text::BOUNDARY_GLUE) == 0
-                    };
-                    let earlier = (cursor + 1..fitted).rev();
-                    let Some(at) = earlier
-                        .clone()
-                        .find(|i| items[*i].break_ok && grapheme(i))
-                        .or_else(|| earlier.clone().find(grapheme))
-                    else {
+                    let Some(at) = earlier_break(&items, cursor, fitted) else {
                         break;
                     };
                     fitted = at;
@@ -5029,26 +4624,10 @@ impl<'a> FlowBuilder<'a> {
             // Pagination check.
             // Compare line edges directly. The tolerance above applies
             // only to rejecting a line taller than the available page.
-            if self.margin + self.cursor_block + max_lh
-                > self.margin + self.block_capacity() - self.open_bottom_inset()
-                && (self.has_page_content()
-                    || (self.inside_flow_cell() && self.cursor_block > self.fragment_top))
+            if self.cursor_block + max_lh > self.flow_bottom()
+                && self.cursor_block > self.margin
                 && self.allow_breaks
             {
-                if self.lines.len() > recorded_start {
-                    self.blocks.push(LayoutBlock {
-                        kind: block_kind,
-                        node: owner_node,
-                        start: block_src_start,
-                        end: block_src_end,
-                        page: recorded_page,
-                        line_start: recorded_start,
-                        line_count: self.lines.len() - recorded_start,
-                        chapter_index: self.cur_chapter,
-                        starts_chapter: pending_starts_chapter,
-                    });
-                    pending_starts_chapter = false;
-                }
                 self.advance_floats(control)?;
                 if self.streaming
                     && self.frames.last().is_some_and(|frame| {
@@ -5072,7 +4651,6 @@ impl<'a> FlowBuilder<'a> {
                         ruby,
                         cursor,
                         first_line: is_first_line,
-                        starts_chapter: pending_starts_chapter,
                         block_kind,
                         breaks,
                         next_break,
@@ -5082,20 +4660,21 @@ impl<'a> FlowBuilder<'a> {
                     });
                     return Ok(());
                 }
-                recorded_page = self.page;
-                recorded_start = self.lines.len();
                 // A fresh page may resume a different set of floating margins.
                 continue;
             }
 
+            let mut groups = items[cursor..end]
+                .iter()
+                .filter(|it| it.glyph.flags & ruby::GLYPH_RUBY != 0)
+                .peekable();
+            let has_ruby = groups.peek().is_some();
+            if groups.any(|it| it.glyph.advance > max_extent + 0.001) {
+                return Err(Error::limit("Ruby group exceeds the inline page extent"));
+            }
             // A wrapping space remains part of the source range and line
             // advance, even though it has no ink.
-            let has_ruby = ruby_metrics.is_some();
-            let mut adjusted = if has_ruby {
-                None
-            } else {
-                self.shape_line_edges(&items, cursor, end, control)?
-            };
+            let mut adjusted = self.shape_line_edges(&items, cursor, end, control)?;
             if end < items.len()
                 && !forced_break
                 && items[end - 1].glyph.codepoint == 0xad
@@ -5107,20 +4686,16 @@ impl<'a> FlowBuilder<'a> {
                 )?;
             }
             let visual_slice = adjusted.as_deref().unwrap_or(&items[cursor..end]);
-            let compressed = if has_ruby {
-                None
-            } else {
-                cjk::finish(
-                    visual_slice,
-                    self.font.as_deref(),
-                    if beside {
-                        (line_capacity - indent).max(1.)
-                    } else {
-                        max_extent
-                    },
-                    east_asian,
-                )
-            };
+            let compressed = cjk::finish(
+                visual_slice,
+                self.font.as_deref(),
+                if beside {
+                    (line_capacity - indent).max(1.)
+                } else {
+                    max_extent
+                },
+                east_asian,
+            );
             let visual_slice = compressed.as_deref().unwrap_or(visual_slice);
             // UAX #9 L1 resets trailing whitespace to the paragraph level.
             let tail_at = visual_slice
@@ -5130,21 +4705,20 @@ impl<'a> FlowBuilder<'a> {
                 })
                 .map_or(0, |i| i + 1);
             let line_level = |idx: usize| {
-                if !vertical && idx >= tail_at {
+                if idx >= tail_at {
                     u32::from(block_st.direction == Direction::Rtl)
                 } else {
                     visual_slice[idx].glyph.bidi_level
                 }
             };
-            // Reorder visual items on horizontal lines using UAX #9 L2 levels.
+            // Reorder visual items using UAX #9 L2 levels.
             let mut order: Vec<usize> = (0..visual_slice.len()).collect();
-            if !vertical {
-                reorder_levels(&mut order, line_level);
-            }
+            reorder_levels(&mut order, line_level);
+            keep_clusters(&mut order, visual_slice, line_level);
             let line_advance: f32 = visual_slice.iter().map(|i| i.glyph.advance + i.kern).sum();
             let slack = (max_extent - line_advance).max(0.0);
             let is_last_line = (end >= items.len() && !mode.soft) || forced_break;
-            let rtl = !vertical && block_st.direction == Direction::Rtl;
+            let rtl = block_st.direction == Direction::Rtl;
             let leading_indent = if rtl { 0.0 } else { indent };
             let align_shift = match block_st.text_align {
                 TextAlign::Right => slack,
@@ -5158,8 +4732,7 @@ impl<'a> FlowBuilder<'a> {
             };
             // Mixed-script body lines distribute remaining width over
             // eligible CJK boundaries, never over inter-word space.
-            let ideographic = !has_ruby
-                && block_kind == BlockKind::Body
+            let ideographic = block_kind == BlockKind::Body
                 && east_asian
                 && (matches!(block_st.text_align, TextAlign::Left | TextAlign::Justify)
                     || (block_st.text_align == TextAlign::Start && !rtl));
@@ -5184,25 +4757,28 @@ impl<'a> FlowBuilder<'a> {
                 0.
             };
 
-            let ruby_gap = if has_ruby
-                && vertical
-                && !is_last_line
-                && matches!(block_st.text_align, TextAlign::Start | TextAlign::Justify)
-                && !visual_slice.iter().any(|it| it.is_space)
-            {
-                let gaps = visual_slice
-                    .windows(2)
-                    .filter(|pair| pair[0].glyph.cluster_end <= pair[1].glyph.cluster_start)
-                    .count();
-                if gaps > 0 { slack / gaps as f32 } else { 0.0 }
-            } else {
-                0.0
-            };
             let line_start_glyph = self.glyphs.len();
+            let first_line = self.lines.len();
+            let text = |it: &&PlacedGlyphItem| {
+                it.image_box.is_none()
+                    && !(it.mandatory_break
+                        && it.glyph.start == it.glyph.end
+                        && it.glyph.flags & GLYPH_HIDDEN != 0)
+            };
+            let first_node = order
+                .iter()
+                .map(|&i| &visual_slice[i])
+                .find(text)
+                .map_or(owner_node, |it| it.glyph.node);
+            let raw_line = next_break
+                .checked_sub(1)
+                .map(|at| breaks[at])
+                .filter(|part| part.kind != BlockKind::Body);
             // Project the occupied advance, including justified gaps. The
             // available interval remains the glyph clip in both directions.
             let occupied = if justify_extra > 0.0 {
-                max_extent
+                line_advance
+                    + justify_extra * visual_slice.iter().filter(|i| i.is_space).count() as f32
             } else if cjk_gap > 0. {
                 line_advance
                     + cjk_gap
@@ -5213,29 +4789,11 @@ impl<'a> FlowBuilder<'a> {
             } else {
                 line_advance
             };
-            let (line_x, line_y, line_w, line_h) = if vertical {
-                let col_x = match self.writing_mode {
-                    WritingMode::VerticalRl => {
-                        self.page_w - self.margin - self.cursor_block - max_lh
-                    }
-                    WritingMode::VerticalLr | WritingMode::HorizontalTb => {
-                        self.margin + self.cursor_block
-                    }
-                };
-                (
-                    col_x,
-                    self.margin + cor_x + indent + align_shift,
-                    max_lh,
-                    occupied,
-                )
-            } else {
-                (
-                    self.margin + cor_x + leading_indent + align_shift,
-                    self.margin + self.cursor_block,
-                    occupied,
-                    max_lh,
-                )
-            };
+            let half_leading = (max_lh - max_ascent - max_descent) * 0.5;
+            let baseline = self.cursor_block + max_ascent + half_leading;
+            let top = baseline - max_ascent - half_leading;
+            let mut pen = cor_x + leading_indent + align_shift;
+            let [line_x, line_y, line_w, line_h] = self.physical([pen, top], [occupied, max_lh]);
             self.open_page(
                 items[cursor..end]
                     .iter()
@@ -5244,27 +4802,64 @@ impl<'a> FlowBuilder<'a> {
                     .min()
                     .unwrap_or(block_src_start),
             );
-            if let Some(metrics) = ruby_metrics {
-                self.place_ruby_line(
-                    &ruby,
-                    visual_slice,
-                    &order,
-                    (line_x, line_y),
-                    (max_lh, metrics),
-                    ruby_gap,
-                );
+            if self.page_baseline.is_none() {
+                let top = self.cursor_block;
+                let orientation = self.source.style(owner_node).text_orientation;
+                self.page_baseline = Some(match self.writing_mode {
+                    WritingMode::HorizontalTb => baseline,
+                    _ if orientation != TextOrientation::Sideways => top + max_lh / 2.,
+                    WritingMode::VerticalRl => baseline,
+                    WritingMode::VerticalLr => 2. * top + max_lh - baseline,
+                });
+            }
+            let extra = |idx: usize| {
+                let it = &visual_slice[idx];
+                if it.is_space {
+                    justify_extra
+                } else if cjk_gap > 0.
+                    && visual_slice
+                        .get(idx + 1)
+                        .is_some_and(|next| cjk::gap(it, next))
+                {
+                    cjk_gap
+                } else {
+                    0.0
+                }
+            };
+            if has_ruby {
+                for it in &items[cursor..end] {
+                    let page = self.current_page_index();
+                    let page = &mut self.pages[page];
+                    page.start = page.start.min(it.glyph.cluster_start);
+                    page.end = page.end.max(it.glyph.cluster_end);
+                    self.last_offset = self.last_offset.max(it.glyph.cluster_end);
+                }
+                let line = ruby::RubyLine {
+                    items: visual_slice,
+                    order: &order,
+                    start: pen,
+                    baseline,
+                    clip: [cor_x, cor_x + cor_w],
+                };
+                self.place_ruby_line(&ruby, &line, extra);
+                self.note_semantics(first_line, first_node, raw_line);
                 self.cursor_block += max_lh;
                 is_first_line = false;
                 cursor = end;
+                while cursor < items.len() && items[cursor].is_space && !forced_break {
+                    cursor += 1;
+                }
                 continue;
             }
-            let mut pen = if vertical {
-                self.margin + cor_x + indent + align_shift
+            // A sideways run rotates around the shared line baseline. Upright
+            // and combined glyphs use the axis.
+            let rl = self.writing_mode == WritingMode::VerticalRl;
+            let (sideways, upright) = if rl {
+                let axis = self.origin_x - top - max_lh / 2.;
+                (self.origin_x - baseline, axis)
             } else {
-                line_x
+                (2. * top + max_lh - baseline, top + max_lh / 2.)
             };
-            let half_leading = (max_lh - max_ascent - max_descent) * 0.5;
-            let base_y = line_y + half_leading + max_ascent;
             let mut l_start = usize::MAX;
             let mut l_end = 0usize;
 
@@ -5295,48 +4890,29 @@ impl<'a> FlowBuilder<'a> {
                 let mut g = it.glyph;
                 g.bidi_level = line_level(idx);
                 g.page = self.page;
-                // Standalone join controls carry a logical range but no
-                // drawable glyph or fallback font of their own.
-                if g.flags & GLYPH_HIDDEN != 0 && matches!(g.codepoint, 0x200c | 0x200d) {
-                    g.glyph = 0;
-                    g.font_index = 0;
-                }
+                ruby::hide(&mut g);
                 pen += it.kern;
                 if vertical {
-                    // A sideways run rotates around the shared line
-                    // baseline. Upright and combined glyphs use the axis.
                     g.x = if g.flags & GLYPH_SIDEWAYS != 0 {
-                        line_x + half_leading + max_descent
+                        sideways
                     } else {
-                        line_x + max_lh * 0.5
+                        upright
                     };
                     g.baseline = pen;
                 } else {
                     g.x = pen;
-                    g.baseline = base_y;
+                    g.baseline = baseline;
                 }
-                g.clip_left = self.margin + cor_x;
+                g.clip_left = cor_x;
                 g.clip_right = g.clip_left + cor_w;
-                let extra = if it.is_space {
-                    justify_extra
-                } else if cjk_gap > 0.
-                    && visual_slice
-                        .get(idx + 1)
-                        .is_some_and(|next| cjk::gap(it, next))
-                {
-                    cjk_gap
-                } else {
-                    0.0
-                };
-                pen += g.advance + extra;
+                pen += g.advance;
+                pen += extra(idx);
                 l_start = l_start.min(g.cluster_start);
                 l_end = l_end.max(g.cluster_end);
                 self.last_offset = self.last_offset.max(g.cluster_end);
                 // Image and forced-break items participate in line metrics,
                 // but have no text span to expose as a selectable glyph.
-                if it.image_box.is_none()
-                    && !(it.mandatory_break && g.start == g.end && g.flags & GLYPH_HIDDEN != 0)
-                {
+                if text(&it) {
                     self.glyphs.push(g);
                 }
             }
@@ -5350,9 +4926,9 @@ impl<'a> FlowBuilder<'a> {
             p_rec.start = p_rec.start.min(l_start);
             p_rec.end = p_rec.end.max(l_end);
             let inline_extent = if vertical {
-                line_y + line_h - self.margin
+                line_y + line_h
             } else {
-                line_x + line_w - self.margin
+                line_x + line_w
             };
             if glyph_count != 0 {
                 p_rec.line_count += 1;
@@ -5368,6 +4944,9 @@ impl<'a> FlowBuilder<'a> {
                     height: line_h,
                 });
             }
+            if self.lines.len() > first_line {
+                self.note_semantics(first_line, first_node, raw_line);
+            }
             self.note_inline(inline_extent);
             self.cursor_block += max_lh;
             is_first_line = false;
@@ -5376,19 +4955,6 @@ impl<'a> FlowBuilder<'a> {
             while cursor < items.len() && items[cursor].is_space && !forced_break {
                 cursor += 1;
             }
-        }
-        if self.lines.len() > recorded_start {
-            self.blocks.push(LayoutBlock {
-                kind: block_kind,
-                node: owner_node,
-                start: block_src_start,
-                end: block_src_end,
-                page: recorded_page,
-                line_start: recorded_start,
-                line_count: self.lines.len() - recorded_start,
-                chapter_index: self.cur_chapter,
-                starts_chapter: pending_starts_chapter,
-            });
         }
         if let (Some((node, _)), Some(at)) = (tail, continuation) {
             let frame = self
@@ -5402,6 +4968,48 @@ impl<'a> FlowBuilder<'a> {
             };
         }
         Ok(())
+    }
+
+    /// Record the lines from `first` on, which start with text of `node`. A
+    /// title covers its outermost element, and a raw line itself. Lines which
+    /// start in the same node share one record.
+    fn note_semantics(&mut self, first: usize, node: usize, raw: Option<SourceBreak>) {
+        let range = |node: usize| {
+            let start = self.source.start(node).unwrap_or(self.last_offset);
+            (start, self.source.end(node).unwrap_or(start))
+        };
+        let (kind, node, (start, end)) = if let Some(part) = raw {
+            (part.kind, part.node, (part.start, part.end))
+        } else if let Some(root) = self.title_root(node) {
+            (BlockKind::Title, root, range(root))
+        } else {
+            let lines = self.lines.get(first).zip(self.lines.last());
+            let range = lines.map_or_else(|| range(node), |(a, b)| (a.start, b.end));
+            (BlockKind::Body, node, range)
+        };
+        let block = LayoutBlock {
+            kind,
+            node,
+            start,
+            end,
+            page: self.page,
+            line_start: first,
+            line_count: self.lines.len() - first,
+            chapter_index: self.cur_chapter,
+            starts_chapter: std::mem::take(&mut self.chapter_started),
+        };
+        if let Some(last) = self.blocks.last_mut()
+            && !block.starts_chapter
+            && (last.kind, last.node, last.page) == (kind, node, block.page)
+            && last.chapter_index == block.chapter_index
+            && last.line_start + last.line_count == first
+            && (kind == BlockKind::Body || (last.start, last.end) == (start, end))
+        {
+            last.line_count += block.line_count;
+            last.end = end;
+        } else {
+            self.blocks.push(block);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5487,6 +5095,7 @@ impl<'a> FlowBuilder<'a> {
         let mut i = 0;
         while i < chars.len() {
             let local_b = chars[i].0;
+            let tab = chars[i].1 == '\t';
             let orientation = orientations.get(i).copied();
             let face_idx = faces.get(i).copied().unwrap_or(0);
             // OpenType shaping of horizontal text ends at each line-breaking
@@ -5499,7 +5108,7 @@ impl<'a> FlowBuilder<'a> {
             let level = bidi.scalars().get(scalar_base + i).map_or(0, |s| s.level);
             let eff_level = if level == u32::MAX { 0 } else { level };
             let mut j = i + 1;
-            while j < chars.len() {
+            while j < chars.len() && !tab && chars[j].1 != '\t' {
                 let fi2 = faces.get(j).copied().unwrap_or(0);
                 let lv2 = bidi.scalars().get(scalar_base + j).map_or(0, |s| s.level);
                 // X9 controls do not start a new directional shaping run.
@@ -5552,6 +5161,8 @@ impl<'a> FlowBuilder<'a> {
                 }
                 let mut upright =
                     orientation.is_some_and(|o| !matches!(o, ColumnOrientation::Rotated));
+                // A tab is as wide as four spaces.
+                let slice = if tab { " " } else { slice };
                 let (mut shaped, mut kern) =
                     line_shape::shape_for_line(font, face_idx, slice, &opts, upright)?;
                 if let Some(ColumnOrientation::Alternate(_)) = orientation {
@@ -5573,7 +5184,11 @@ impl<'a> FlowBuilder<'a> {
                         + byte_in_run.min(run.source_end.saturating_sub(run.source_start));
                     let src_e = run.source_start
                         + byte_end_in_run.min(run.source_end.saturating_sub(run.source_start));
-                    let ch_here = slice[sg.start..].chars().next().unwrap_or(' ');
+                    let ch_here = if tab {
+                        '\t'
+                    } else {
+                        slice[sg.start..].chars().next().unwrap_or(' ')
+                    };
                     // Shaping has already mirrored the visual glyph. The SDK
                     // codepoint remains the original logical scalar.
                     let cp = ch_here as u32;
@@ -5584,6 +5199,7 @@ impl<'a> FlowBuilder<'a> {
                         flags |= GLYPH_SIDEWAYS;
                     }
                     let adv = if upright { -sg.advance_y } else { sg.advance_x }.max(0.)
+                        * if tab { 4. } else { 1. }
                         + run.style.letter_spacing;
                     let (mut offset_x, mut offset_y) = (sg.offset_x, sg.offset_y);
                     if upright
@@ -5789,6 +5405,20 @@ fn box_order(a: &LayoutBox, b: &LayoutBox) -> std::cmp::Ordering {
         .then((a.kind as u32).cmp(&(b.kind as u32)))
 }
 
+/// The previous place to end a line, between words or else in a word.
+fn earlier_break(items: &[PlacedGlyphItem], start: usize, end: usize) -> Option<usize> {
+    let grapheme = |i: &usize| {
+        let g = &items[*i].glyph;
+        g.boundaries & u32::from(BOUNDARY_GRAPHEME) != 0
+            && g.boundaries & u32::from(crate::text::BOUNDARY_GLUE) == 0
+    };
+    let earlier = (start + 1..end).rev();
+    earlier
+        .clone()
+        .find(|i| items[*i].break_ok && grapheme(i))
+        .or_else(|| earlier.clone().find(grapheme))
+}
+
 fn has_box_decoration(st: &ComputedStyle) -> bool {
     st.display == CssDisplay::TableCell
         || st.background.trailing_zeros() < 8
@@ -5808,26 +5438,27 @@ fn border_width(b: BorderSide) -> f32 {
     }
 }
 
-fn can_use_compact_border(borders: [BorderSide; 4]) -> Option<(f32, u32)> {
-    let first = borders[0];
-    if first.style == BorderStyle::Solid
-        && border_width(first) > 0.0
-        && borders[1] == first
-        && borders[2] == first
-        && borders[3] == first
-    {
-        Some((first.width, first.color))
-    } else {
-        None
-    }
-}
-
 fn border_style_flags(style: BorderStyle) -> u32 {
     match style {
         BorderStyle::Dashed => BOX_DASHED,
         BorderStyle::Dotted => BOX_DOTTED,
         BorderStyle::Double => BOX_DOUBLE,
         _ => 0,
+    }
+}
+
+/// Unshaped marks follow their base in reversed text as well. Shaped runs
+/// were already arranged for the visual direction.
+fn keep_clusters(order: &mut [usize], items: &[PlacedGlyphItem], level_of: impl Fn(usize) -> u32) {
+    let glyph = |i: usize| &items[i].glyph;
+    for run in order.chunk_by_mut(|&a, &b| {
+        a.abs_diff(b) == 1
+            && !hyphen::separate(&items[a.min(b)], &items[a.max(b)])
+            && (glyph(a).flags | glyph(b).flags) & GLYPH_SHAPED == 0
+    }) {
+        if level_of(run[0]) & 1 == 1 {
+            run.reverse();
+        }
     }
 }
 
@@ -5868,16 +5499,4 @@ fn reorder_levels(order: &mut [usize], level_of: impl Fn(usize) -> u32) {
         }
         lv -= 1;
     }
-}
-
-fn is_ornament_text(text: &str) -> bool {
-    let trimmed = text.trim();
-    !trimmed.is_empty()
-        && trimmed.chars().count() <= 12
-        && trimmed.chars().all(|c| {
-            matches!(
-                c,
-                '*' | '-' | '─' | '—' | '·' | '•' | '◇' | '◆' | '✦' | '※' | ' '
-            )
-        })
 }

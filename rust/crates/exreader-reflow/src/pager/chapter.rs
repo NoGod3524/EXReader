@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::{ChapterOptions, ChapterStats};
-use crate::css::{ComputedStyle, CssDisplay, StyleSheet};
+use crate::css::{ComputedStyle, StyleSheet};
 use crate::layout::{FlowBuilder, FlowSource, LayoutConfig, resolve_effective_font};
 use crate::text::{FontSet, WritingMode};
 use exreader_core::anchor::Anchor;
@@ -80,7 +80,6 @@ impl ChapterReader {
             styles: Vec::new(),
             font_rules: Vec::new(),
         };
-        let mut mode = WritingMode::HorizontalTb;
         // The current selector engine uses descendant and child combinators.
         // A batch only needs ancestors, plus all declarations (even late CSS).
         for first in (0..count).step_by(2048) {
@@ -112,13 +111,6 @@ impl ChapterReader {
                     continue;
                 }
                 let style = styles.get(local);
-                if !mode.is_vertical()
-                    && style.display != CssDisplay::None
-                    && index.kind(global) != Some(NodeKind::Text)
-                    && style.writing_mode.is_vertical()
-                {
-                    mode = style.writing_mode;
-                }
                 let style_id = palette
                     .styles
                     .iter()
@@ -182,7 +174,7 @@ impl ChapterReader {
             font,
             config.clone(),
             Arc::new(Vec::new()),
-            mode,
+            None,
         );
         Ok((chapter, flow))
     }
@@ -552,6 +544,14 @@ impl FlowSource for ChapterFlow {
     }
     fn style(&self, node: usize) -> &ComputedStyle {
         self.palette.get(self.map[node] as usize)
+    }
+    fn set_writing_mode(&mut self, node: usize, mode: WritingMode) {
+        let mut style = self.style(node).clone();
+        if style.writing_mode != mode {
+            style.writing_mode = mode;
+            self.map[node] = self.palette.styles.len() as u32;
+            self.palette.styles.push(style);
+        }
     }
     fn spine_chapters(&self) -> Vec<(usize, usize)> {
         vec![(0, 1)]

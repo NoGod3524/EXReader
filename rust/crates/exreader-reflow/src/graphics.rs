@@ -534,7 +534,9 @@ fn validate_image_dims(width: u32, height: u32) -> Result<()> {
         return Err(Error::limit("Image dimension exceeds 8192"));
     }
     if u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
-        return Err(Error::limit("Image exceeds 16 million pixel limit"));
+        return Err(Error::limit(
+            "Image exceeds 16 million pixels or 8192 dimensions",
+        ));
     }
     Ok(())
 }
