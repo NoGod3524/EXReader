@@ -22,7 +22,7 @@ void App::applyFixedPrefs(const FixedPrefs &next, bool savePref) {
                         std::fabs(clean.cropSafety - comic.cropSafety) > 0.0005f);
     comic = clean;
     if (savePref) {
-        settings.setFixedPrefsFor(doc->path, comic);
+        storeFixedPrefs();
         queueSave();
     }
     if (modeChanged) {
@@ -151,6 +151,7 @@ bool App::handleComicAction(Action act, int arg) {
         stepCropSafety(arg > 0 ? 0.005f : -0.005f);
         return true;
     case Action::ComicReset:
+        setReadMode(ReadMode::Standard);
         settings.resetFixedPrefsFor(doc->path);
         applyFixedPrefs(settings.fixedPrefsFor(doc->path, doc->kind), false);
         queueSave();
@@ -323,6 +324,356 @@ void App::paintComicMenuPopup() {
     d.border(resetBtn, c.border, 6);
     d.text(L"恢复本书默认版式", resetBtn, 11.8f, c.muted, 500, Align::Center);
     addHit(resetBtn, Action::ComicReset, L"恢复本书默认阅读版式");
+}
+
+// ---------------------------------------------------------------------------
+// Reading view: turning direction and reading modes, remembered per book
+// ---------------------------------------------------------------------------
+const wchar_t *readModeName(ReadMode m) {
+    switch (m) {
+    case ReadMode::Novel: return L"小说";
+    case ReadMode::Comic: return L"漫画";
+    default: return L"标准";
+    }
+}
+
+bool App::modeAvailable(ReadMode m) const {
+    if (!doc) return false;
+    if (m == ReadMode::Novel) return doc->kind != EXR_CBZ;
+    if (m == ReadMode::Comic) return fixedDoc();
+    return true;
+}
+
+// Long vertical strips read best as one seamless column.
+bool App::stripComic() const {
+    const int n = min(doc->total(), 24);
+    int tall = 0;
+    for (int i = 0; i < n; ++i)
+        if (doc->pages[i].height > doc->pages[i].width * 2.2) ++tall;
+    return tall * 2 > n;
+}
+
+PageMode App::presetPages(ReadMode m, bool across) const {
+    if (m != ReadMode::Comic) return across ? PageMode::Single : PageMode::Continuous;
+    if (!across) return PageMode::Webtoon;
+    // Facing pages only when the window can show two portrait pages at full height.
+    const auto &p = doc->pages[current];
+    const float pair = 2.f * p.w(record.rotation) / max(1.f, p.h(record.rotation));
+    return pair < 2.f && pair <= 1.05f * W / max(1.f, H - 60.f) ? PageMode::Dual : PageMode::Single;
+}
+
+// A reading mode only borrows the page layout. Reading order and cropping are shared.
+void App::storeFixedPrefs() {
+    FixedPrefs manual = comic;
+    if (bookView.page >= 0) {
+        bookView.page = int(comic.mode);
+        manual.mode = settings.fixedPrefsFor(doc->path, doc->kind).mode;
+    }
+    settings.setFixedPrefsFor(doc->path, manual);
+}
+
+void App::setReadMode(ReadMode m) {
+    if (!doc || busy || m == bookView.mode || !modeAvailable(m)) return;
+    const bool across = horizontalView();
+    focusSide = false;
+    if (flowDoc()) {
+        const TextPos here = currentTextPos();
+        bookView.mode = m;
+        bookView.novelFlow = -1;
+        activeFlow = activeStyle();
+        recompute();
+        jump(current, false);
+        pinnedTextPos = here;
+        scheduleRelayout(false, true);
+    } else {
+        const auto a = anchor(center());
+        const int page = current;
+        FixedPrefs next = comic;
+        if (bookView.page < 0) {
+            bookView.zoom = record.zoom;
+            bookView.ratio = record.ratio;
+        }
+        bookView.mode = m;
+        if (m == ReadMode::Standard) {
+            bookView.page = -1;
+            next.mode = settings.fixedPrefsFor(doc->path, doc->kind).mode;
+            record.zoom = bookView.zoom;
+            record.ratio = bookView.ratio;
+        } else {
+            const bool turn = across && !(m == ReadMode::Comic && stripComic());
+            next.mode = presetPages(m, turn);
+            bookView.page = int(next.mode);
+            record.zoom = turn ? Zoom::Page : Zoom::Width;
+        }
+        applyFixedPrefs(next);
+        if (across || fixedPaged() || a.page < 0) jump(page, false);
+        else reflow(center(), a);
+    }
+    queueSave();
+    notice(m == ReadMode::Standard ? wstring(L"已返回标准模式，恢复原有设置")
+                                   : wstring(readModeName(m)) + L"模式 · 按 Esc 返回标准", 2000);
+}
+
+void App::setAcross(bool across) {
+    if (!doc || busy) return;
+    bookView.picked = true;
+    if (flowDoc()) {
+        if (!novelFlow() && bookView.flow < 0) bookView.flow = int(activeFlow.mode);
+        FlowStyle next = activeFlow;
+        next.mode = across ? FlowMode::Paged : FlowMode::Scroll;
+        applyFlowStyle(next, true, true);
+    } else if (fixedPaged() != across) {
+        FixedPrefs next = comic;
+        if (bookView.page >= 0) {
+            next.mode = presetPages(bookView.mode, across);
+            record.zoom = across ? Zoom::Page : Zoom::Width;
+        } else {
+            (across ? bookView.down : bookView.across) = comic.mode;
+            next.mode = across ? bookView.across : bookView.down;
+        }
+        applyFixedPrefs(next);
+    }
+    queueSave();
+    notice(across ? L"横向 · 左右翻页" : L"纵向 · 上下连续阅读", 1400);
+}
+
+// Several small wheel events, as sent by touchpads, add up to a single page turn.
+int App::wheelTurn(float steps) {
+    if (steps * wheelRest < 0) wheelRest = 0;
+    wheelRest += steps;
+    if (std::fabs(wheelRest) < .999f) return 0;
+    const int turn = wheelRest > 0 ? 1 : -1;
+    wheelRest = 0;
+    return turn;
+}
+
+// -1 / 1 for the left / right margin that turns a page. Text, links, highlights and
+// enlarged pages keep their usual click behavior.
+int App::turnZone(Point p) const {
+    if (!doc || busy || popup != Popup::None || panMode || !viewport.has(p) || !horizontalView() ||
+        !(bookView.picked || focusView())) return 0;
+    if (fixedDoc() && (record.zoom == Zoom::Free || spreadOverflows())) return 0;
+    const float edge = min(viewport.width() * .24f, 260.f);
+    const int side = p.x < viewport.l + edge ? -1 : p.x >= viewport.r - edge ? 1 : 0;
+    if (!side || hitLink(p) || hitText(p, true).valid() || !findNoteAt(p).empty()) return 0;
+    return side;
+}
+
+bool App::handleViewAction(Action act, int arg) {
+    switch (act) {
+    case Action::ViewOpen:
+        if (doc) setPopup(Popup::View);
+        return true;
+    case Action::ViewMode:
+        setReadMode(ReadMode(clamp(arg, 0, 2)));
+        return true;
+    case Action::ViewTurn:
+        setAcross(arg == 0);
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool App::viewKey(UINT vk, bool ctrl, bool shift, bool alt, int edit) {
+    if (!doc || alt || edit != -1) return false;
+    const bool open = popup == Popup::View;
+    if (open && (vk == VK_CONTROL || vk == VK_SHIFT)) return true;
+    if (ctrl && shift && vk == 'V') {
+        if (open) setPopup(Popup::None);
+        else doAction(Action::ViewOpen);
+        return true;
+    }
+    if (ctrl && shift && vk == 'H') {
+        doAction(Action::ViewTurn, horizontalView() ? 1 : 0);
+        return true;
+    }
+    if (!open || ctrl) return false;
+    switch (vk) {
+    case 'H': doAction(Action::ViewTurn, 0); return true;
+    case 'V': doAction(Action::ViewTurn, 1); return true;
+    case '1': case '2': case '3': doAction(Action::ViewMode, int(vk - '1')); return true;
+    case 'D':
+        if (fixedDoc()) doAction(Action::ComicDirSet, comic.dir == ReadDir::RTL ? 0 : 1);
+        return true;
+    case VK_RETURN: setPopup(Popup::None); return true;
+    default: return false;
+    }
+}
+
+void App::viewButton(Rect r, bool label) {
+    auto &c = colors;
+    const bool across = horizontalView(), open = popup == Popup::View;
+    viewX = r.cx();
+    const wstring tip = wstring(L"阅读方式：") + readModeName(bookView.mode) +
+        (across ? L" · 横向左右翻页" : L" · 纵向连续阅读") + L"  Ctrl + Shift + V";
+    if (!label) {
+        control(r, Icon::Book, Action::ViewOpen, tip, open);
+        return;
+    }
+    d.fill(r, open ? c.focus : highlight(r) ? c.hover : c.side, 8);
+    d.border(r, open ? c.accent : c.border, 8);
+    d.symbol(across ? Icon::PagedMode : Icon::ScrollMode, r.l + 17.f, r.cy(), 15.f, c.accent);
+    wstring text = across ? L"横向" : L"纵向";
+    if (focusView()) text = wstring(readModeName(bookView.mode)) + L" · " + text;
+    d.text(text, {r.l + 30.f, r.t, r.r - 18.f, r.b}, 12.5f, c.ink, 600);
+    d.symbol(Icon::Down, r.r - 11.f, r.cy(), 11.f, c.muted);
+    addHit(r, Action::ViewOpen, tip);
+}
+
+// Novel and comic modes keep only what reading needs. Esc or 标准 brings the full bar back.
+void App::toolbarFocus() {
+    auto &c = colors;
+    d.fill(box(0, 0, W, 56), c.panel);
+    d.fill(box(0, 55, W, 1), c.border);
+    auto button = [&](float x, Icon icon, Action a, const wstring &tip, bool selected = false, bool enabled = true) {
+        control(box(x, 10, 36, 36), icon, a, tip, selected, enabled);
+    };
+    Rect brand = box(14, 13, 30, 30);
+    d.logo(brand);
+    addHit(brand.pad(-3, -3), Action::Home, L"返回首页  Ctrl + W");
+    button(54, Icon::Sidebar, Action::Sidebar, L"切换侧栏  F4", visibleSidebar);
+
+    const float right = W - 344.f, groupW = 219.f;
+    const float start = clamp((W - groupW) * .5f, 104.f, max(104.f, right - groupW - 10.f));
+    if (start > 180.f) {
+        Rect title = box(104, 7, start - 116.f, 42);
+        d.text(shortTitle(doc->path), title, 13, c.ink, 600);
+        addHit(title, Action::Properties, doc->path.filename().wstring());
+    }
+    const int at = fixedPaged() ? activeSpread() : current;
+    const int last = (fixedPaged() ? int(spreads.size()) : doc->total()) - 1;
+    const bool rtl = isRTL();
+    float x = start;
+    button(x, Icon::Prev, Action::Prev, rtl ? L"下一页  ←" : L"上一页  ←", false, rtl ? at < last : at > 0);
+    x += 42;
+    pageEdit = box(x, 13, 48, 30);
+    d.fill(pageEdit, c.side, 6);
+    d.border(pageEdit, editSelection == 0 ? c.accent : c.border, 6);
+    if (testing || editSelection != 0) d.text(to_wstring(current + 1), pageEdit, 13, c.ink, 600, Align::Center);
+    addHit(pageEdit, Action::Page, L"跳转页码  Ctrl + G");
+    x += 53;
+    d.text(L"/  " + to_wstring(doc->total()), box(x, 10, 82, 36), 13, c.muted);
+    x += 88;
+    button(x, Icon::Next, Action::Next, rtl ? L"上一页  →" : L"下一页  →", false, rtl ? at > 0 : at < last);
+
+    x = right;
+    viewButton(box(x, 12, 122, 32), true);
+    x += 128;
+    Rect back = box(x, 12, 58, 32);
+    d.fill(back, highlight(back) ? c.hover : c.side, 8);
+    d.border(back, c.border, 8);
+    d.text(L"标准", back, 12.5f, c.ink, 600, Align::Center);
+    addHit(back, Action::ViewMode, L"返回标准模式  Esc", int(ReadMode::Standard));
+    x += 64;
+    const bool marked = record.marks.contains(current);
+    button(x, marked ? Icon::Marked : Icon::Bookmark, Action::Bookmark,
+           marked ? L"移除书签  Ctrl + B" : L"添加书签  Ctrl + B", marked);
+    x += 39;
+    button(x, fullscreen ? Icon::ExitFull : Icon::Full, Action::Fullscreen, L"切换全屏  F11", fullscreen);
+    button(W - 48, Icon::More, Action::More, L"更多选项", popup == Popup::More);
+}
+
+void App::paintViewPopup() {
+    auto &c = colors;
+    hits.clear();
+    const bool across = horizontalView();
+    const float pw = min(372.f, W - 20.f), ph = 342.f;
+    Rect panel = popupRect = box(clamp((viewX > 0 ? viewX : W) - pw * .5f, 10.f, W - pw - 10.f),
+                                 clamp(54.f, 8.f, max(8.f, H - ph - 8.f)), pw, ph);
+    d.shadow(panel, 13, 1.8f);
+    d.fill(panel, c.popup, 13);
+    d.border(panel, c.border, 13);
+
+    const float lx = panel.l + 16.f, cw = pw - 32.f;
+    d.text(L"阅读方式", box(lx + 1, panel.t + 8, 100, 32), 15.5f, c.ink, 650);
+    d.text(L"Ctrl + Shift + V", box(panel.r - 176, panel.t + 8, 128, 32), 11.f, c.hint, 400, Align::Right);
+    control(box(panel.r - 40, panel.t + 10, 28, 28), Icon::Close, Action::Cancel, L"关闭  Esc", false, true, 0, 16);
+    d.fill(box(panel.l + 12, panel.t + 45, pw - 24, 1), c.border);
+
+    float y = panel.t + 54.f;
+    auto section = [&](const wstring &name, const wstring &keys) {
+        d.text(name, box(lx, y, 120, 20), 11.5f, c.muted, 600);
+        d.text(keys, box(lx + cw - 120, y, 120, 20), 10.5f, c.hint, 400, Align::Right);
+        y += 24.f;
+    };
+    auto card = [&](Rect r, bool on, Action act, int arg, const wstring &tip, bool enabled = true) {
+        d.fill(r, on ? c.focus : enabled && highlight(r) ? c.hover : c.side, 10);
+        d.border(r, on ? c.accent : c.border, 10, on ? 1.5f : 1.f);
+        if (on) {
+            d.dot(r.r - 14.f, r.t + 14.f, 7.f, c.brand);
+            d.symbol(Icon::Check, r.r - 14.f, r.t + 14.f, 9.f, 0xffffff);
+        }
+        addHit(r, act, tip, arg, enabled);
+    };
+
+    section(L"翻页方向", L"H / V");
+    const float half = (cw - 8.f) * .5f;
+    for (int i = 0; i < 2; ++i) {
+        Rect r = box(lx + i * (half + 8.f), y, half, 72.f);
+        const bool on = (i == 0) == across;
+        card(r, on, Action::ViewTurn, i, i == 0 ? L"横向 · 左右翻页" : L"纵向 · 上下连续阅读");
+        const Color fg = on ? c.accent : c.muted;
+        if (i == 0) {
+            d.border(box(r.l + 13, r.cy() - 14, 19, 28), fg, 2.5f, 1.4f);
+            d.border(box(r.l + 35, r.cy() - 14, 19, 28), fg, 2.5f, 1.4f);
+            d.symbol(Icon::Prev, r.l + 22.f, r.cy(), 10.f, fg);
+            d.symbol(Icon::Next, r.l + 45.f, r.cy(), 10.f, fg);
+        } else {
+            d.border(box(r.l + 18, r.cy() - 20, 30, 18), fg, 2.5f, 1.4f);
+            d.border(box(r.l + 18, r.cy() + 2, 30, 18), fg, 2.5f, 1.4f);
+            d.symbol(Icon::Down, r.l + 33.f, r.cy() + 11.f, 10.f, fg);
+        }
+        d.text(i == 0 ? L"横向" : L"纵向", box(r.l + 64, r.t + 13, 60, 24), 15.f, on ? c.accent : c.ink, 650);
+        d.text(i == 0 ? L"左右翻页" : L"上下连续阅读", {r.l + 64, r.t + 37, r.r - 6, r.t + 57}, 11.5f, c.muted);
+    }
+    y += 82.f;
+
+    section(L"阅读模式", L"1 / 2 / 3");
+    const float third = (cw - 16.f) / 3.f;
+    const Icon icons[] = {Icon::Typography, Icon::Book, Icon::DualPage};
+    const wchar_t *notes3[] = {L"完整工具栏", L"舒适排版", L"适页 · 条漫"};
+    const wchar_t *tips[] = {L"标准模式：恢复本书原有设置", L"小说模式：专注阅读，按窗口调整字号、行距与边距",
+                             L"漫画模式：专注阅读，适合整页、双页与无缝条漫"};
+    for (int i = 0; i < 3; ++i) {
+        const auto mode = ReadMode(i);
+        const bool on = bookView.mode == mode, enabled = modeAvailable(mode);
+        Rect r = box(lx + i * (third + 8.f), y, third, 78.f);
+        card(r, on, Action::ViewMode, i,
+             enabled ? tips[i] : i == 1 ? L"图片漫画请使用漫画模式" : L"漫画模式适用于 PDF、CBZ 等固定页面",
+             enabled);
+        d.symbol(icons[i], r.cx(), r.t + 21.f, 19.f, !enabled ? c.rail : on ? c.accent : c.muted);
+        d.text(readModeName(mode), box(r.l, r.t + 35, r.width(), 22), 13.5f, !enabled ? c.hint : on ? c.accent : c.ink,
+               650, Align::Center);
+        d.text(notes3[i], box(r.l + 2, r.t + 55, r.width() - 4, 18), 10.8f, enabled ? c.muted : c.hint, 400, Align::Center);
+    }
+    y += 88.f;
+
+    if (fixedDoc()) {
+        d.text(L"翻页顺序", box(lx, y, 70, 30), 12.f, c.ink, 500);
+        const float segW = (cw - 80.f) * .5f;
+        for (int i = 0; i < 2; ++i) {
+            Rect r = box(lx + 76.f + i * (segW + 4.f), y, segW, 30.f);
+            const bool on = int(comic.dir) == i;
+            d.fill(r, on ? c.focus : highlight(r) ? c.hover : c.side, 7);
+            d.border(r, on ? c.accent : c.border, 7, on ? 1.3f : 1.f);
+            d.text(i == 0 ? L"左 → 右" : L"右 → 左（日漫）", r, 12.f, on ? c.accent : c.ink, on ? 650 : 500, Align::Center);
+            addHit(r, Action::ComicDirSet, i == 0 ? L"从左到右翻页" : L"从右到左翻页", i);
+        }
+    } else {
+        // Writing direction is typography and stays independent of the turning direction.
+        d.text(wstring(L"文字书写：") + (activeFlow.verticalRL ? L"竖排" : L"横排 / 原书") + L"，不受翻页方向影响",
+               box(lx, y, cw - 86.f, 30), 11.5f, c.muted);
+        Rect r = box(lx + cw - 80.f, y, 80.f, 30.f);
+        d.fill(r, highlight(r) ? c.hover : c.side, 7);
+        d.border(r, c.border, 7);
+        d.text(L"排版设置", r, 12.f, c.ink, 500, Align::Center);
+        addHit(r, Action::TypoOpen, L"字号、主题与竖排  Ctrl + T");
+    }
+    y += 38.f;
+    d.text(!settings.remember ? L"阅读记录已关闭，仅本次打开有效" :
+           focusView() ? L"自动记住本书的选择 · 阅读时按 Esc 返回标准" : L"自动记住本书的选择，不影响其他书籍",
+           box(lx, y, cw, 20), 11.f, c.hint);
 }
 
 } // namespace desk

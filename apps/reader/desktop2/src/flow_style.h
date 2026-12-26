@@ -94,6 +94,12 @@ struct FlowStyle {
     string buildUserCSS() const;
 };
 
+// Fonts, sizes, spacing, margins, indent and alignment of `from`. Colors, writing
+// direction, publisher styles and reading direction stay those of `base`.
+FlowStyle withReadingLayout(FlowStyle base, const FlowStyle &from);
+// Comfortable long-form layout for the window. Keeps a larger font size chosen by the reader.
+FlowStyle novelLayout(const FlowStyle &base, float windowW, float pageW, float pageH);
+
 struct FlowParams {
     FlowStyle style;
     float pageW = 600.f;

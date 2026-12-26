@@ -139,6 +139,7 @@ void App::home(){
            box(hero.r-310,infoY,310,20),11.5f,c.muted,400,Align::Right);
 }
 void App::toolbar(){
+    if(focusView()){toolbarFocus();return;}
     if(flowDoc()){toolbarFlow();return;}
     auto &c=colors;
     d.fill(box(0,0,W,56),c.panel);d.fill(box(0,55,W,1),c.border);
@@ -150,9 +151,11 @@ void App::toolbar(){
     button(54,Icon::Sidebar,Action::Sidebar,L"切换侧栏  F4",visibleSidebar);
     button(94,Icon::Open,Action::Open,L"打开文件  Ctrl + O");
     bool fitButtons=W>=862,themeButton=W>=900,notesButton=W>=940,speechButton=W>=980,comicButton=W>=1020,
-         translateButton=W>=1060,cropButton=W>=1090,statsButton=W>=1140,syncButton=W>=1200;
+         translateButton=W>=1060,cropButton=W>=1240,statsButton=W>=1140,syncButton=W>=1200;
     bool enhanceButton=fixedDoc() && W>=1190;
-    float right=54.f;
+    // Narrow windows give the hand button's place to the reading view, More still has both.
+    bool handButton=W>=800,viewLabel=W>=1290;
+    float right=54.f+(viewLabel?87.f:39.f);
     if(comicButton)right+=39;
     if(cropButton)right+=39;
     right+=78; // search + bookmark
@@ -162,7 +165,8 @@ void App::toolbar(){
     if(speechButton)right+=39;
     if(translateButton)right+=39;
     if(enhanceButton)right+=39;
-    right+=39+40; // hand + fullscreen
+    if(handButton)right+=39;
+    right+=40; // fullscreen
     if(themeButton)right+=40;
     float centerW=fitButtons?469:395;
     float start=clamp((W-centerW)*.5f,137.f,max(137.f,W-right-centerW-17));
@@ -198,6 +202,7 @@ void App::toolbar(){
     }
     button(x,Icon::Rotate,Action::Rotate,L"顺时针旋转  Ctrl + R");
     x=W-right;
+    viewButton(viewLabel?box(x,12,82,32):box(x,10,36,36),viewLabel);x+=viewLabel?87.f:39.f;
     if(comicButton){
         Icon modeIcon=comic.mode==PageMode::Dual?Icon::DualPage:comic.mode==PageMode::Single?Icon::SinglePage:
                       comic.mode==PageMode::Webtoon?Icon::Webtoon:Icon::ScrollMode;
@@ -225,7 +230,7 @@ void App::toolbar(){
         button(x,Icon::Enhance,Action::EnhanceOpen,L"扫描与漫画增强  Ctrl+Shift+E",
                popup==Popup::Enhance || (enhanceStore.settings.enabled && !enhanceShowOriginal));x+=39;
     }
-    button(x,panMode?Icon::Select:Icon::Hand,Action::Hand,panMode?L"切换文字选择":L"拖动阅读",panMode);x+=39;
+    if(handButton){button(x,panMode?Icon::Select:Icon::Hand,Action::Hand,panMode?L"切换文字选择":L"拖动阅读",panMode);x+=39;}
     button(x,fullscreen?Icon::ExitFull:Icon::Full,Action::Fullscreen,L"切换全屏  F11",fullscreen);x+=40;
     if(themeButton){button(x,settings.dark?Icon::Sun:Icon::Moon,Action::SwitchTheme,settings.dark?L"浅色外观":L"深色外观");x+=40;}
     divider(x+1);
@@ -233,6 +238,11 @@ void App::toolbar(){
 }
 void App::footer(){
     auto &c=colors;float y=H-30;
+    if(focusView()){
+        d.fill(box(0,H-4,W,4),c.border);
+        d.fill(box(0,H-4,W*float((current+1.)/doc->total()),4),c.brand);
+        return;
+    }
     d.fill(box(0,y,W,30),c.panel);d.fill(box(0,y,W,1),c.border);
     auto &p=doc->pages[current];
     bool hasLabel=!p.label.empty() && p.label!=to_wstring(current+1);
@@ -631,12 +641,14 @@ void App::pageImage(int i,Rect r){
 }
 void App::canvas(){
     Color bgPage=flowDoc()?activeFlow.colors().bg:white;
-    Color bgCanvas=flowDoc()?activeFlow.colors().canvas:colors.canvas;
+    const bool novel=novelFlow(); // paper fills the window, without page edges
+    Color bgCanvas=novel?bgPage:flowDoc()?activeFlow.colors().canvas:
+        bookView.mode==ReadMode::Comic?0x15181c:colors.canvas;
     d.fill(viewport,bgCanvas);d.clip(viewport);
     int last=current;
     if(flowPaged()){
         Rect r=paperRect(current);
-        d.shadow(r,2,activeFlow.colors().isDark?2.f:1.f);
+        if(!novel)d.shadow(r,2,activeFlow.colors().isDark?2.f:1.f);
         d.fill(r,bgPage);
         d.clip(intersected(r,viewport));
         pageImage(current,r);
@@ -673,7 +685,7 @@ void App::canvas(){
             if(r.t>viewport.b+8)break;
             if(!r.intersects(viewport.pad(-8,-8)))continue;
             last=max(i,last);
-            d.shadow(r,1,(settings.dark || (flowDoc() && activeFlow.colors().isDark))?2:1);
+            if(!novel)d.shadow(r,1,(settings.dark || (flowDoc() && activeFlow.colors().isDark))?2:1);
             d.fill(r,bgPage);
             if(!r.intersects(viewport))continue;
             d.clip(intersected(r,viewport));
@@ -728,7 +740,7 @@ void App::hotkeys(Rect r){
         {L"跳转页码",L"Ctrl + G"},{L"返回上一位置",L"Alt + ←"},{L"添加 / 移除书签",L"Ctrl + B"},
         {L"目录面板",L"Ctrl + L"},{L"切换侧栏",L"F4"},{L"导入文件到书库",L"Ctrl + I"},
         {L"文档信息",L"Ctrl + D"},{L"切换全屏",L"F11"},{L"滚动 / 翻页模式",L"Ctrl + M"},
-        {L"排版与主题",L"Ctrl + T"},{L"快捷键一览",L"F1"}};
+        {L"排版与主题",L"Ctrl + T"},{L"快捷键一览",L"F1"},{L"阅读方式与模式",L"Ctrl + Shift + V"}};
     const Entry right[]={
         {L"上一页 / 下一页",L"← / →"},{L"上滚 / 下滚",L"PgUp / PgDn"},{L"首页 / 末页",L"Home / End"},
         {L"放大 / 缩小",L"Ctrl + 加减号"},{L"实际大小 / 适合宽度",L"Ctrl + 0 / Ctrl + 2"},
@@ -736,9 +748,10 @@ void App::hotkeys(Rect r){
         {L"高亮 / 添加笔记",L"Ctrl + H / Ctrl + N"},{L"批注与笔记面板",L"Ctrl + Shift + N"},
         {L"单页 / 双页 / 条漫",L"P / D / V"},{L"阅读版式与裁边",L"Ctrl + Shift + M"},
         {L"换向 / 裁边 / 原图",L"Shift + D / C / O"},{L"统计 / 同步",L"Ctrl + Shift + S / Y"},
-        {L"朗读 / 翻译 / 增强",L"Ctrl + Shift + R / T / E"}};
-    constexpr int rows=14;
-    const float gap=28.f,rowH=27.f;
+        {L"朗读 / 翻译 / 增强",L"Ctrl + Shift + R / T / E"},{L"切换横向 / 纵向",L"Ctrl + Shift + H"}};
+    static_assert(std::size(left)==std::size(right));
+    constexpr int rows=int(std::size(left));
+    const float gap=28.f,rowH=378.f/rows;
     float colW=(r.width()-52.f-gap)*.5f,keyW=min(146.f,colW*.5f),nameW=colW-keyW-10.f;
     float rowsY=r.t+64.f;
     auto column=[&](const Entry *entries,float x){
@@ -763,6 +776,7 @@ void App::paintPopup(){
     if(popup==Popup::DeleteNote){paintDeleteNotePopup();return;}
     if(popup==Popup::ExportNotes){paintExportNotesPopup();return;}
     if(popup==Popup::ComicMenu){paintComicMenuPopup();return;}
+    if(popup==Popup::View){paintViewPopup();return;}
     if(popup==Popup::Stats){paintStatsPopup();return;}
     if(popup==Popup::ResetStats){paintStatsResetPopup();return;}
     if(popup==Popup::ExportStats){paintStatsExportPopup();return;}
@@ -794,6 +808,8 @@ void App::paintPopup(){
                 choices.push_back({Icon::Note,L"批注与笔记",L"Ctrl + Shift + N",Action::NotePanel});
                 if(!notes.indicesForBook(currentBookKey()).empty())
                     choices.push_back({Icon::Export,L"导出批注…",L"",Action::NoteExportMenu});
+                choices.push_back({Icon::Book,L"横向 / 纵向与模式…",L"Ctrl+Shift+V",Action::ViewOpen});
+                choices.push_back({panMode?Icon::Select:Icon::Hand,panMode?L"切换文字选择":L"拖动阅读",L"",Action::Hand});
                 if(flowDoc()){
                     choices.push_back({Icon::Typography,L"排版与主题",L"Ctrl + T",Action::TypoOpen});
                     choices.push_back({flowPaged()?Icon::ScrollMode:Icon::PagedMode,

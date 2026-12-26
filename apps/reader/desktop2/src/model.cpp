@@ -7,11 +7,13 @@ namespace {
 constexpr unsigned stateVersion=0x45585004;
 constexpr unsigned typoVersion=0x45585401;
 constexpr unsigned fixedLayoutVersion=0x45584301;
+constexpr unsigned bookViewVersion=0x45585601;
 // Optional trailer of typography.dat and fixed_layout.dat: keys keep full-width characters.
 constexpr unsigned exactKeysMark=0x45584B01;
 constexpr size_t maxRecords=48;
 constexpr size_t maxFlowEntries=256;
 constexpr size_t maxFixedPrefEntries=256;
+constexpr size_t maxBookViews=256;
 constexpr size_t maxCropCache=512;
 constexpr size_t maxBookmarks=4096;
 template<class T>void put(std::ostream &s,const T &v){s.write(reinterpret_cast<const char*>(&v),sizeof(v));}
@@ -151,12 +153,14 @@ void Settings::setFlowMarks(const fs::path &path,const vector<FlowBookmark> &mar
 }
 void Settings::eraseFlowHistory(const fs::path &path){
     if(path.empty())return;
+    bookViews.erase(flowKey(path));
     auto it=flowStates.find(flowKey(path));
     if(it==flowStates.end())return;
     it->second.pos={};it->second.marks.clear();
     if(!it->second.hasStyle)flowStates.erase(it);
 }
 void Settings::clearAllFlowHistory(){
+    bookViews.clear();
     for(auto it=flowStates.begin();it!=flowStates.end();){
         it->second.pos={};it->second.marks.clear();
         if(!it->second.hasStyle)it=flowStates.erase(it);
@@ -327,6 +331,84 @@ bool Settings::saveFixedPrefs()const{
         return true;
     }catch(...){return false;}
 }
+void BookView::normalize(){
+    if(mode<ReadMode::Standard || mode>ReadMode::Comic)mode=ReadMode::Standard;
+    flow=clamp(flow,-1,1);novelFlow=clamp(novelFlow,-1,1);page=clamp(page,-1,3);
+    if(across!=PageMode::Dual)across=PageMode::Single;
+    if(down!=PageMode::Webtoon)down=PageMode::Continuous;
+    if(zoom<Zoom::Free || zoom>Zoom::Width)zoom=Zoom::Page;
+    ratio=std::isfinite(ratio)?clamp(ratio,.1f,8.f):1.f;
+}
+BookView Settings::bookViewFor(const fs::path &path)const{
+    if(!remember || path.empty())return {};
+    auto it=bookViews.find(flowKey(path));
+    return it==bookViews.end()?BookView{}:it->second;
+}
+void Settings::setBookView(const fs::path &path,const BookView &view){
+    if(!remember || path.empty())return;
+    const auto key=flowKey(path);
+    if(view.empty()){bookViews.erase(key);return;}
+    bookViews[key]=view;
+    for(auto it=bookViews.begin();it!=bookViews.end() && bookViews.size()>maxBookViews;){
+        if(it->first==key)++it;
+        else it=bookViews.erase(it);
+    }
+}
+void Settings::loadBookViews(){
+    bookViews.clear();
+    if(!remember)return;
+    std::ifstream in(base/L"book_view.dat",std::ios::binary);
+    if(!in)return;
+    try{
+        if(readValue<unsigned>(in)!=bookViewVersion)return;
+        unsigned count=readValue<unsigned>(in);
+        if(count>maxBookViews)return;
+        std::map<wstring,BookView> loaded;
+        for(unsigned i=0;i<count;++i){
+            wstring key=readString(in);
+            BookView v;
+            v.mode=ReadMode(readValue<int>(in));
+            v.flow=readValue<int>(in);v.novelFlow=readValue<int>(in);v.page=readValue<int>(in);
+            unsigned flags=readValue<unsigned>(in);
+            v.picked=(flags&1u)!=0;v.ownNovel=(flags&2u)!=0;
+            if(v.ownNovel)v.novel=readFlowStyle(in);
+            v.across=PageMode(readValue<int>(in));v.down=PageMode(readValue<int>(in));
+            v.zoom=Zoom(readValue<int>(in));v.ratio=readValue<float>(in);
+            v.normalize();
+            if(!key.empty() && !v.empty())loaded.emplace(std::move(key),v);
+        }
+        bookViews=std::move(loaded);
+    }catch(...){bookViews.clear();}
+}
+bool Settings::saveBookViews()const{
+    try{
+        const auto dest=base/L"book_view.dat";
+        std::error_code ec;
+        const bool keep=remember && !bookViews.empty();
+        if(!keep && !fs::exists(dest,ec) && !ec)return true;
+        fs::create_directories(base);
+        auto temp=base/(L"book_view-"+to_wstring(GetCurrentProcessId())+L".tmp");
+        {
+            std::ofstream s(temp,std::ios::binary|std::ios::trunc);
+            if(!s)return false;
+            put(s,bookViewVersion);
+            put(s,keep?unsigned(bookViews.size()):0u);
+            if(keep)for(const auto &[k,v]:bookViews){
+                writeString(s,k);
+                put(s,int(v.mode));put(s,v.flow);put(s,v.novelFlow);put(s,v.page);
+                put(s,(v.picked?1u:0u)|(v.ownNovel?2u:0u));
+                if(v.ownNovel)writeFlowStyle(s,v.novel);
+                put(s,int(v.across));put(s,int(v.down));put(s,int(v.zoom));put(s,v.ratio);
+            }
+            s.close();
+            if(!s){DeleteFileW(temp.c_str());return false;}
+        }
+        if(!MoveFileExW(temp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){
+            DeleteFileW(temp.c_str());return false;
+        }
+        return true;
+    }catch(...){return false;}
+}
 int Settings::index(const fs::path &path)const{
     for(size_t i=0;i<items.size();i++)
         if(CompareStringOrdinal(items[i].path.c_str(),-1,path.c_str(),-1,TRUE)==CSTR_EQUAL)return int(i);
@@ -389,6 +471,7 @@ void Settings::load(){
     loadHistory();
     loadTypography();
     loadFixedPrefs();
+    loadBookViews();
 }
 bool Settings::save()const{
     // Replace a complete record set atomically. The PDF itself is never a write target.
@@ -459,6 +542,7 @@ void App::remember(){
     record.fraction=clamp(a.y,0.f,1.f);record.pan=clamp(a.x,0.f,1.f);
     record.pages=doc->total();record.size=doc->bytes;record.stamp=doc->stamp;
     settings.update(record);
+    settings.setBookView(doc->path,bookView);
     if(flowDoc() && settings.remember){
         auto pos=currentTextPos();
         if(pos.valid())settings.setFlowPos(doc->path,pos);
@@ -472,7 +556,8 @@ void App::save(){
     bool ok=settings.save();
     bool okTypo=settings.saveTypography();
     bool okFixed=settings.saveFixedPrefs();
-    if(savePending && (!ok || !okTypo || !okFixed))notice(L"阅读记录未保存，请检查本地目录的写入权限。",3600);
+    bool okView=settings.saveBookViews();
+    if(savePending && (!ok || !okTypo || !okFixed || !okView))notice(L"阅读记录未保存，请检查本地目录的写入权限。",3600);
     savePending=false;
     saveNotes();
     saveStats();
@@ -485,7 +570,8 @@ void App::resetDisplay(){
     searchEdit={};pageEdit={};passwordEdit={};matches.clear();searching=false;query.clear();
     customBgEdit={};customInkEdit={};customColorError.clear();
     ++findToken;++relayoutToken;reflowing=false;relayoutQueued=false;
-    if(hwnd)KillTimer(hwnd,8);
+    if(hwnd){KillTimer(hwnd,8);KillTimer(hwnd,13);}
+    bookView={};focusSide=false;gliding=false;wheelRest=0;
     flowMarks.clear();
     pageNoteBadges.clear();activeNoteId.clear();editingNoteId.clear();deleteNoteId.clear();contextNoteId.clear();
     noteJumpPending=false;noteResults.clear();noteSearchEdit={};noteTextEdit={};
@@ -497,17 +583,47 @@ void App::resetDisplay(){
     thumbnailFocus=-1;current=0;panMode=false;tab=Tab::Pages;drag=Drag::None;
     if(hwnd){setEntry(Edit::Search,L"");setEntry(Edit::Password,L"");}
 }
-FlowParams App::currentFlowParams(const FlowStyle &s)const{
+FlowParams App::currentFlowParams(const FlowStyle &s,ReadMode mode,bool side)const{
     float availW=W>0?W:(1336.f);
     float availH=H>0?H:(838.f);
-    bool showSide=(settings.sidebar || tab==Tab::Search) && availW>=700.f;
+    bool showSide=(side || tab==Tab::Search) && availW>=700.f;
     float sideW=showSide ? (tab==Tab::Search ? clamp(availW*.255f,246.f,342.f) :
                             clamp(availW*.184f,206.f,270.f)) : 0.f;
     float vw=max(260.f,availW-sideW);
-    float vh=max(280.f,availH-86.f);
+    float vh=max(280.f,availH-(mode==ReadMode::Standard?86.f:60.f));
     float pw=clamp(std::floor((vw-32.f)/8.f)*8.f,240.f,980.f);
     float ph=clamp(std::floor((vh-24.f)/8.f)*8.f,260.f,1400.f);
     return {s,pw,ph,max(1.f,dpi)};
+}
+FlowStyle App::viewFlow(FlowStyle base,const BookView &view,bool side)const{
+    if(view.flow>=0)base.mode=FlowMode(view.flow);
+    if(view.mode!=ReadMode::Novel)return base;
+    if(view.novelFlow>=0)base.mode=FlowMode(view.novelFlow);
+    if(view.ownNovel)return withReadingLayout(base,view.novel);
+    const auto page=currentFlowParams(base,view.mode,side);
+    auto fit=novelLayout(base,W,page.pageW,page.pageH);
+    // A serif pair suits long text. Fonts the reader picked stay in place.
+    if(!fit.cjkFont && !fit.latinFont && fontOptionAvailable(findCjkFont(2),assetsFontsDir,sysFontsDir) &&
+       fontOptionAvailable(findLatinFont(1),assetsFontsDir,sysFontsDir)){
+        fit.cjkFont=2;fit.latinFont=1;
+    }
+    return fit;
+}
+// Writes activeFlow to its owners. Direction and novel typography belong to this book's
+// view and must never reach the global or per-book typography.
+void App::storeFlowStyle(const FlowStyle &prev){
+    const FlowStyle saved=settings.styleFor(doc->path);
+    const bool turned=activeFlow.mode!=prev.mode;
+    FlowStyle manual=activeFlow;
+    if(novelFlow()){
+        if(turned)bookView.novelFlow=int(activeFlow.mode);
+        if(!withReadingLayout(activeFlow,prev).sameLayout(activeFlow))bookView.ownNovel=true;
+        if(bookView.ownNovel)bookView.novel=activeFlow;
+        manual=withReadingLayout(activeFlow,saved);
+    }else if(turned && bookView.flow>=0)bookView.flow=int(activeFlow.mode);
+    if(novelFlow() || bookView.flow>=0)manual.mode=saved.mode;
+    settings.setStyleFor(doc->path,manual,typoScopeBook);
+    activeFlow.perBook=typoScopeBook;
 }
 TextPos App::currentTextPos()const{
     if(!flowDoc() || current<0 || current>=doc->total())return {};
@@ -555,6 +671,7 @@ void App::syncFlowMarksPages(){
 }
 void App::scheduleRelayout(bool colorOnly,bool immediate){
     if(!flowDoc() || busy || !worker)return;
+    if(novelFlow() && !bookView.ownNovel)activeFlow=activeStyle(); // follow the available width
     if(immediate || colorOnly){
         if(hwnd)KillTimer(hwnd,8);
         relayoutQueued=false;
@@ -574,13 +691,16 @@ void App::applyFlowStyle(const FlowStyle &next,bool savePref,bool immediate){
     bool colorChanged=(clean.theme!=activeFlow.theme || clean.customBg!=activeFlow.customBg ||
                        clean.customInk!=activeFlow.customInk);
     bool modeChanged=(clean.mode!=activeFlow.mode);
+    // Scrolling and paged layouts keep the same text position.
+    const TextPos here=modeChanged?currentTextPos():TextPos{};
+    const FlowStyle prev=activeFlow;
     activeFlow=clean;
     if(savePref && doc){
-        settings.setStyleFor(doc->path,activeFlow,typoScopeBook);
-        activeFlow.perBook=typoScopeBook;
+        storeFlowStyle(prev);
         queueSave();
     }
     if(!flowDoc()){redraw();return;}
+    if(here.valid())pinnedTextPos=here;
     if(layoutChanged){
         scheduleRelayout(false,immediate);
     }else if(colorChanged){
@@ -588,6 +708,7 @@ void App::applyFlowStyle(const FlowStyle &next,bool savePref,bool immediate){
     }else if(modeChanged){
         recompute();
         jump(current,false);
+        pinnedTextPos=here;
         redraw();
     }else{
         redraw();
@@ -595,6 +716,15 @@ void App::applyFlowStyle(const FlowStyle &next,bool savePref,bool immediate){
 }
 void App::resetFlowStyle(){
     if(!doc){settings.resetStyleFor({},false);queueSave();redraw();return;}
+    if(novelFlow()){
+        bookView.ownNovel=false;
+        activeFlow=activeStyle();
+        queueSave();
+        scheduleRelayout(false,true);
+        notice(L"已恢复小说模式排版",1800);
+        return;
+    }
+    bookView.flow=-1;
     if(typoScopeBook){
         settings.resetStyleFor(doc->path,true);
         typoScopeBook=false;
@@ -644,7 +774,11 @@ void App::open(const fs::path &path,const wstring &password,bool comicOnly){
     auto fmt=formatOf(opening,comicOnly);
     FlowParams fp{};
     // Commit the candidate's style only in opened(), after successful loading.
-    if(fmt && !isFixed(fmt->kind))fp=currentFlowParams(settings.styleFor(opening));
+    if(fmt && !isFixed(fmt->kind)){
+        const auto view=settings.bookViewFor(opening);
+        const bool side=view.mode==ReadMode::Standard && settings.sidebar;
+        fp=currentFlowParams(viewFlow(settings.styleFor(opening),view,side),view.mode,side);
+    }
     generation=worker->open(opening,password,fp,comicOnly);
     redraw();
 }
@@ -665,8 +799,11 @@ void App::opened(shared_ptr<Book> b){
         auto &it=library.items[i];it.comicZip=record.comicZip;
         library.invalidateCover(it.id);coverCache.erase(it.id);queueLibSave();
     }
+    bookView=settings.bookViewFor(doc->path);
+    if(!modeAvailable(bookView.mode) ||
+       (fixedDoc() && (bookView.mode!=ReadMode::Standard)!=(bookView.page>=0)))bookView={};
     if(flowDoc()){
-        activeFlow=settings.styleFor(doc->path);
+        activeFlow=activeStyle();
         typoScopeBook=activeFlow.perBook;
         if(auto st=settings.findFlowState(doc->path)){
             flowMarks=st->marks;
@@ -698,6 +835,7 @@ void App::opened(shared_ptr<Book> b){
     }
     if(!flowDoc()){
         comic=settings.fixedPrefsFor(doc->path,doc->kind);
+        if(bookView.page>=0)comic.mode=PageMode(bookView.page);
     }
     current=record.page;
     syncNotesPages();
@@ -932,17 +1070,21 @@ float App::zoomFor(const Paper &p)const{
 }
 float App::actualRatio()const{return pages.empty()?1:pages[current].scale*.75f;}
 void App::recompute(){
-    visibleSidebar=doc && (settings.sidebar || tab==Tab::Search) && W>=700;
+    visibleSidebar=doc && (sideWanted() || tab==Tab::Search) && W>=700;
     sidebarW=visibleSidebar ? (tab==Tab::Search ? clamp(W*.255f,246.f,342.f) :
                              clamp(W*.184f,206.f,270.f)) : 0;
-    viewport={sidebarW,56,W,max(100.f,H-30)};
+    viewport={sidebarW,56,W,max(100.f,H-(focusView()?4.f:30.f))};
     if(!doc)return;
     const int n=doc->total();
     pages.assign(size_t(n),LayoutPage{});
     totalHeight=0;widest=0;
     if(fixedDoc()){
         spreads=buildSpreads(*doc,comic,record.rotation);
-        const float availW=max(80.f,viewport.width()-(isWebtoon()?16.f:54.f));
+        float fitW=viewport.width();
+        // Reading modes keep a scrolling page at a comfortable width on large windows.
+        if(focusView() && record.zoom==Zoom::Width && !fixedPaged())
+            fitW=min(fitW,max(520.f,viewport.height()*1.15f));
+        const float availW=max(80.f,fitW-(isWebtoon()?16.f:54.f));
         const float availH=max(80.f,viewport.height()-46.f);
         auto croppedDims=[&](int i,float &cw,float &ch){
             const auto &p=doc->pages[i];
@@ -1021,6 +1163,7 @@ void App::recompute(){
         widest+=(isWebtoon()?16.f:54.f);
     }else{
         spreads.clear();
+        const float gap=novelFlow() && !flowPaged()?0.f:25.f; // novel pages join into one column
         for(int i=0;i<n;++i){
             auto &p=doc->pages[i];
             auto scale=zoomFor(p);
@@ -1028,9 +1171,9 @@ void App::recompute(){
             if(i==0)totalHeight=max(22.f,(viewport.height()-h)/2);
             pages[i]={totalHeight,0.f,w,h,scale,i};
             widest=max(widest,w);
-            totalHeight+=h+25;
+            totalHeight+=h+gap;
         }
-        totalHeight+=max(0.f,(viewport.height()-pages.back().h)/2-25);
+        totalHeight+=max(0.f,(viewport.height()-pages.back().h)/2-gap);
         widest+=54;
     }
     sidebarHeight=tab==Tab::Pages?doc->total()*193.f+12:
@@ -1225,6 +1368,56 @@ void App::setOffsets(double y,float x,bool focusSide){
     }
     queueSave();redraw();
 }
+void App::spreadExtent(double &top,float &height)const{
+    top=0;height=0;
+    int si=activeSpread();
+    if(si<0 || si>=int(spreads.size()))return;
+    top=pages[spreads[si].pages.front()].top;
+    for(int p:spreads[si].pages){top=min(top,pages[p].top);height=max(height,pages[p].h);}
+}
+bool App::spreadOverflows()const{
+    double top=0;float height=0;
+    spreadExtent(top,height);
+    return height+46.f>viewport.height();
+}
+// Page-at-a-time layouts scroll only inside an enlarged page and turn at its edges.
+void App::scrollSpread(double dy){
+    const int step=dy>0?1:-1;
+    if(!spreadOverflows()){stepSpread(step);return;}
+    double low=0,high=0;
+    auto limits=[&]{
+        double top=0;float height=0;
+        spreadExtent(top,height);
+        low=top-22;high=max(low,top+height+22-viewport.height());
+    };
+    limits();
+    if(step>0?offsetY<high-1:offsetY>low+1){setOffsets(clamp(offsetY+dy,low,high),offsetX);return;}
+    const int before=activeSpread();
+    stepSpread(step);
+    if(step<0 && activeSpread()!=before && spreadOverflows()){limits();setOffsets(high,offsetX);}
+}
+// Continuous scrolling eases towards its target once the reader picked a reading view.
+void App::scrollBy(double dy){
+    if(fixedPaged()){scrollSpread(dy);return;}
+    if(!interactive() || flowPaged() || !(bookView.picked || focusView())){setOffsets(offsetY+dy,offsetX);return;}
+    if(!gliding || fabs(offsetY-glideAt)>.5)glideTo=offsetY;
+    glideTo=clamp(glideTo+dy,0.,max(0.,totalHeight-viewport.height()));
+    glideAt=offsetY;gliding=true;
+    SetTimer(hwnd,13,15,nullptr);
+    glideStep();
+}
+void App::glideStep(){
+    // Any other movement, such as a jump, drag or relayout, takes over.
+    const double rest=glideTo-offsetY;
+    if(gliding && doc && !horizontalView() && drag==Drag::None && popup==Popup::None && fabs(offsetY-glideAt)<=.5){
+        const double before=offsetY;
+        setOffsets(fabs(rest)<1.?glideTo:offsetY+rest*.32,offsetX);
+        glideAt=offsetY;
+        if(fabs(rest)>=1. && offsetY!=before)return;
+    }
+    gliding=false;
+    if(hwnd)KillTimer(hwnd,13);
+}
 void App::jump(int page,bool keep){
     if(!doc || page<0 || page>=doc->total())return;
     int prevPage=current;
@@ -1298,7 +1491,8 @@ void App::toggleSide(bool force){
     if(!doc)return;
     if(tab==Tab::Search && !force){endSearch();return;}
     bool was=visibleSidebar;
-    settings.sidebar=force||!settings.sidebar;
+    if(focusView())focusSide=force||!focusSide; // temporary, the usual sidebar choice stays
+    else settings.sidebar=force||!settings.sidebar;
     reflow();sideFocus();queueSave();redraw();
     if(flowDoc() && was!=visibleSidebar)scheduleRelayout(false,false);
 }

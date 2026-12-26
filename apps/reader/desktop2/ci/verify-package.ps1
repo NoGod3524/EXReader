@@ -400,6 +400,7 @@ Copy-Item -LiteralPath $acceptanceLog -Destination (Join-Path $evidenceFull 'acc
 $selectedScreenshots = @(
     '05-cbz-dual-ltr.png',
     'flow-03-sepia.png',
+    'view-01-panel.png', 'view-02-novel.png', 'view-07-comic.png',
     'vertical-epub.png', 'vertical-txt.png', 'vertical-dark-dpi.png', 'vertical-panel.png',
     'stats-home-light.png',
     'test-2-first.png',

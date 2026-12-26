@@ -184,6 +184,39 @@ bool FlowStyle::operator==(const FlowStyle &o) const {
            perBook == o.perBook;
 }
 
+FlowStyle withReadingLayout(FlowStyle base, const FlowStyle &from) {
+    base.cjkFont = from.cjkFont;
+    base.latinFont = from.latinFont;
+    base.fontSize = from.fontSize;
+    base.lineHeight = from.lineHeight;
+    base.paraSpacing = from.paraSpacing;
+    base.marginH = from.marginH;
+    base.marginV = from.marginV;
+    base.indent = from.indent;
+    base.align = from.align;
+    return base;
+}
+
+FlowStyle novelLayout(const FlowStyle &base, float windowW, float pageW, float pageH) {
+    FlowStyle s = base;
+    s.fontSize = max(base.fontSize, windowW < 700.f ? 18.f : windowW < 1100.f ? 20.f : 22.f);
+    s.lineHeight = 1.8f;
+    s.paraSpacing = 0.5f;
+    s.indent = 2;
+    // About 36 characters per line. Vertical text runs along the page height.
+    auto measure = [&](float length) { return max(length * .06f, (length - s.fontSize * 36.f) * .5f); };
+    if (s.verticalRL) {
+        s.marginH = clamp(pageW * .06f, 24.f, 64.f);
+        s.marginV = measure(pageH);
+    } else {
+        s.align = TextAlignMode::Justify;
+        s.marginH = measure(pageW);
+        s.marginV = clamp(pageH * .06f, 24.f, 64.f);
+    }
+    s.normalize();
+    return s;
+}
+
 string FlowStyle::buildUserCSS() const {
     // Only emit CSS properties verified in src/style.c (exr_style parser).
     auto tc = colors();
