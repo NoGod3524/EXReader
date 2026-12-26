@@ -1846,7 +1846,12 @@ fn source_line_kind(line: &str) -> BlockKind {
 
 // Walk the raw and collapsed UTF-8 strings in lockstep. A newline may have
 // become a space or disappeared between two CJK characters.
-fn source_breaks(raw: &str, run: &InlineRun, breaks: &mut Vec<SourceBreak>) {
+fn source_breaks(
+    source: &dyn FlowSource,
+    raw: &str,
+    run: &InlineRun,
+    breaks: &mut Vec<SourceBreak>,
+) {
     use exreader_core::document::is_projection_space;
     let mut projected = run
         .text
@@ -1868,7 +1873,15 @@ fn source_breaks(raw: &str, run: &InlineRun, breaks: &mut Vec<SourceBreak>) {
             end = run.source_start + offset + ch.len_utf8();
         }
         let Some(start) = begin else { continue };
-        let kind = source_line_kind(line);
+        let mut kind = source_line_kind(line);
+        // Chapter labels in a linked table of contents are navigation, even
+        // when a span wraps the label. Named anchors can mark actual titles.
+        if kind == BlockKind::Title
+            && std::iter::successors(source.parent(run.node), |&at| source.parent(at))
+                .any(|at| source.kind(at) == NodeKind::Link && source.attr(at, "href").is_some())
+        {
+            kind = BlockKind::Body;
+        }
         let indented = line.starts_with("　　");
         if kind != BlockKind::Body || indented || previous_special {
             breaks.push(SourceBreak {
@@ -4250,7 +4263,7 @@ impl<'a> FlowBuilder<'a> {
                 if let InlineAtom::Text(run) = atom
                     && let Some(raw) = self.source.raw_text(run.node)
                 {
-                    source_breaks(&raw, run, &mut breaks);
+                    source_breaks(self.source.as_ref(), &raw, run, &mut breaks);
                 }
             }
         }

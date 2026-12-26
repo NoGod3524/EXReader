@@ -34,6 +34,38 @@ fn sample(body: &str) -> Arc<exreader_core::document::Document> {
     Arc::new(exreader_formats::open_memory(Format::Epub, &data).unwrap())
 }
 
+#[test]
+fn missing_images_do_not_extrapolate_an_unspecified_dimension() {
+    let doc = sample(
+        "<img src='one.jpg' width='1600'/><img src='two.jpg' height='800'/>\
+         <img src='three.jpg' width='60'/><img src='four.jpg' width='200' height='100'/>",
+    );
+    let cfg = LayoutConfig {
+        page: LayoutOptions {
+            width: 600.,
+            height: 800.,
+            margin: 0.,
+            font_size: 18.,
+            line_height: 1.5,
+            paragraph_spacing: 5.,
+        },
+        ..LayoutConfig::default()
+    };
+    let check = |layout: &Layout| {
+        let sizes: Vec<_> = layout
+            .boxes()
+            .iter()
+            .filter(|b| b.kind == exreader_reflow::BoxKind::Image)
+            .map(|b| (b.width, b.height))
+            .collect();
+        assert_eq!(sizes, [(160., 80.), (160., 80.), (60., 30.), (200., 100.)]);
+    };
+    let whole = Layout::create_ex(&doc, None, &cfg, None).unwrap();
+    check(&whole);
+    let mut pager = Pager::create(doc, None, &cfg).unwrap();
+    check(&pager.get(0, None).unwrap());
+}
+
 /// Page, source range and position of every line, equal in both pagers.
 #[allow(clippy::cast_possible_truncation)]
 fn lines(body: &str) -> Vec<(usize, usize, usize, i32, i32)> {

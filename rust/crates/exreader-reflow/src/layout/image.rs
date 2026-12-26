@@ -76,6 +76,10 @@ impl FlowBuilder<'_> {
         };
         let scale = match (used(limits[0].0, width), used(limits[0].1, room)) {
             (Some(w), Some(h)) => (w / inline).min(h / block),
+            // A missing image has no intrinsic ratio. Never extrapolate a
+            // print-sized placeholder from just one dimension.
+            (Some(w), None) if asset.is_none() => (w / inline).min(1.),
+            (None, Some(h)) if asset.is_none() => (h / block).min(1.),
             (Some(w), None) => w / inline,
             (None, Some(h)) => h / block,
             (None, None) => 1.,

@@ -75,6 +75,28 @@ fn oversized_css_line_cannot_be_placed_on_empty_page() {
 }
 
 #[test]
+fn linked_chapter_labels_do_not_start_chapters() {
+    let html = "<html><body><p><a href='#a'>第一章 启程</a></p>\
+                <p><a href='#b'><span>第2章 暮色</span></a></p>\
+                <p><a href='#c'>第三章 归途</a></p>\
+                <p><a id='a'>第一章 启程</a></p></body></html>";
+    let doc = Arc::new(exreader_formats::open_memory(Format::Html, html.as_bytes()).unwrap());
+    let mut cfg = config();
+    cfg.page.height = 600.;
+    let whole = Layout::create_ex(&doc, None, &cfg, None).unwrap();
+    assert_eq!(whole.pages().len(), 2);
+    assert_eq!(whole.pages()[0].line_count, 3);
+    assert!(!whole.page_structure(0).contains_title);
+    assert!(whole.page_structure(1).contains_title);
+    let mut pager = Pager::create(doc, None, &cfg).unwrap();
+    for index in [1, 0, 1] {
+        let page = pager.get(index, None).unwrap();
+        assert_eq!(page.page_structure(0).contains_title, index == 1);
+        assert_eq!(page.pages()[0].start, whole.pages()[index].start);
+    }
+}
+
+#[test]
 fn synthetic_titles_and_rules_survive_backward_seeks() {
     use exreader_reflow::BlockKind;
     let html =

@@ -18,6 +18,27 @@ This note documents the ownership, cache, positioning, CFI sentinel, and callbac
 - **Positioned layouts (`exr_layout_create_positioned`)**: Validates `struct_size`, page bounds, paint command indices, box flags (including `EXR_BOX_BORDER` invariants), and font availability before building an immutable layout whose explicit `exr_paint` order is preserved during `exr_render_page*`.
 - **Layout configuration validation**: `exr_layout_config` page dimensions, margins, font size (`4..=256`), line height (`1..=5`), paragraph spacing (`0..=1024`), and minimum content area are checked before loading any publication part or starting layout.
 
+## Reflowing illustrated books
+
+An ordinary link to a chapter can begin with a Chinese chapter number.
+The inferred chapter break skips the label of an `a[href]` link, including
+nested spans. A named anchor without a destination can still mark a title.
+Explicit heading markup and page breaks continue to follow the document.
+
+An unresolved image has a default placeholder of 160 by 80 layout units.
+A single dimension may reduce that size. Enlarging the placeholder requires
+both dimensions, since there is no natural aspect ratio to infer the other
+dimension from. Resolved images continue to use their own dimensions.
+
+For a publication part whose decoded illustrations exceed the whole-layout
+budget, a reader can retry with a pager. Consume and free each page from
+`exr_pager_next` as it arrives. Use a fresh pager for `exr_pager_get` when
+the reader needs random access. Each page must still fit the image budget.
+The document and its font have to stay alive while a pager uses them.
+
+Run `cargo test --locked -p exreader-reflow --test flow_ranges --test flow_fragments`
+in the Rust workspace to exercise both layout paths.
+
 ## Callback re-entry and borrow safety
 
 - Publication, pager, and session handles are wrapped in `RefCell` guards (`borrow_book`, `borrow_pager`, `borrow_pager_mut`, `borrow_session`, `borrow_session_mut`).

@@ -598,6 +598,10 @@ exr_status exr_flow_image(flow *f, size_t node, float x, float width) {
     float by_height = used(s->height, exr_flow_room(f)) / h;
     scale = s->width.value >= 0 ? fminf(scale, by_height) : by_height;
   }
+  /* A missing resource has no intrinsic aspect ratio. Do not turn a lone
+     print-sized width or height into a page of synthetic placeholder. */
+  if (!bitmap && resource == SIZE_MAX && ((s->width.value >= 0) != (s->height.value >= 0)))
+    scale = fminf(scale, 1);
   w *= scale;
   h *= scale;
   if (w <= 0 || h <= 0)
