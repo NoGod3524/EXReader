@@ -5,10 +5,25 @@ typedef struct {
   exr_pdf_file *file; exr_error error;
   exr_pdf_page_info *pages; size_t count,capacity,nodes;
   unsigned char *seen;
-  size_t skip;
-  int single,linearized,defer_streams;
+  int linearized,defer_streams;
 } page_reader;
 typedef struct { double media[4],crop[4]; uint32_t resources; unsigned rotation,have_media,have_crop; } inherited;
+#define TREE_NODES 20000u
+/* A nonempty Pages node. The Kids before kid cover the pages up to next.
+   Until the node is open, kid is unset and state is that of its parent. */
+typedef struct {
+  uint32_t id,kid,next,end;
+  unsigned depth; int open;
+  inherited state;
+} tree_node;
+/* For every page, the deepest known node above it and, once its own
+   dictionary has been examined, that dictionary. */
+typedef struct { uint32_t node,leaf; } page_slot;
+struct exr_pdf_tree_index {
+  tree_node *nodes; size_t count,capacity;
+  page_slot *slots; size_t pages;
+  unsigned char seen[EXR_PDF_MAX_VALUES/8];
+};
 static int invalid(page_reader *r,const char *message) {
   if(r->error.code==EXR_OK) exr_fail(&r->error,EXR_FORMAT,"%s",message);
   return 0;
@@ -44,74 +59,134 @@ static int rectangle(page_reader *r,uint32_t id,double box[4]) {
   if(box[1]>box[3]) { double swap=box[1]; box[1]=box[3]; box[3]=swap; }
   return (box[0]<box[2] && box[1]<box[3]) || invalid(r,"PDF page rectangle has zero area");
 }
-static int visit(page_reader *r,uint32_t id,uint32_t parent,inherited state,unsigned depth) {
-  uint32_t value,type,at; const exr_pdf_value *v; size_t before;
-  if(depth>=128 || ++r->nodes>20000) { exr_fail(&r->error,EXR_LIMIT,"PDF page tree depth or node budget exceeded"); return 0; }
-  id=resolved(r,id); v=exr_pdf_value_at(r->file,id);
+/* Resolve and check one node, without its attributes or children. */
+static int enter(page_reader *r,uint32_t *node,uint32_t parent,unsigned depth,uint32_t *type) {
+  uint32_t id; const exr_pdf_value *v;
+  if(depth>=128 || ++r->nodes>TREE_NODES) { exr_fail(&r->error,EXR_LIMIT,"PDF page tree depth or node budget exceeded"); return 0; }
+  id=resolved(r,*node); v=exr_pdf_value_at(r->file,id);
   if(!v || v->kind!=EXR_PDF_DICT) return invalid(r,"PDF page tree child is not a dictionary");
   if(id>=EXR_PDF_MAX_VALUES) { exr_fail(&r->error,EXR_LIMIT,"PDF page tree object index exceeds budget"); return 0; }
-  if(r->seen[id/8]&(1u<<(id%8))) return invalid(r,"Repeated or cyclic PDF page tree node");
-  r->seen[id/8]|=(unsigned char)(1u<<(id%8));
-  if(!r->linearized && property(r,id,"Parent")!=parent) return invalid(r,"Invalid PDF page tree parent");
-  type=property(r,id,"Type");
-  if(r->linearized && !name_is(r,type,"Page")) return invalid(r,"Invalid PDF first page object");
-  if(r->skip) {
-    if(name_is(r,type,"Page")) { r->skip--; return 1; }
-    v=exr_pdf_value_at(r->file,property(r,id,"Count"));
-    if(!name_is(r,type,"Pages") || !v || v->kind!=EXR_PDF_INT || v->u.integer<0 || v->u.integer>10000)
-      return invalid(r,"Invalid PDF page subtree");
-    if((size_t)v->u.integer<=r->skip) { r->skip-=(size_t)v->u.integer; return 1; }
+  if(r->seen) {
+    if(r->seen[id/8]&(1u<<(id%8))) return invalid(r,"Repeated or cyclic PDF page tree node");
+    r->seen[id/8]|=(unsigned char)(1u<<(id%8));
   }
-  value=property(r,id,"MediaBox");
-  if(value!=EXR_PDF_NONE) { if(!rectangle(r,value,state.media)) return 0; state.have_media=1; }
+  if(!r->linearized && property(r,id,"Parent")!=parent) return invalid(r,"Invalid PDF page tree parent");
+  *node=id; *type=property(r,id,"Type");
+  if(r->linearized && !name_is(r,*type,"Page")) return invalid(r,"Invalid PDF first page object");
+  return r->error.code==EXR_OK;
+}
+static int inherit(page_reader *r,uint32_t id,inherited *state) {
+  uint32_t value=property(r,id,"MediaBox");
+  if(value!=EXR_PDF_NONE) { if(!rectangle(r,value,state->media)) return 0; state->have_media=1; }
   value=property(r,id,"CropBox");
-  if(value!=EXR_PDF_NONE) { if(!rectangle(r,value,state.crop)) return 0; state.have_crop=1; }
+  if(value!=EXR_PDF_NONE) { if(!rectangle(r,value,state->crop)) return 0; state->have_crop=1; }
   value=property(r,id,"Resources");
   if(value!=EXR_PDF_NONE) {
     if(exr_pdf_value_at(r->file,value)->kind!=EXR_PDF_DICT) return invalid(r,"PDF page resources are not a dictionary");
-    state.resources=value;
+    state->resources=value;
   }
   value=property(r,id,"Rotate");
   if(value!=EXR_PDF_NONE) {
-    int64_t angle; v=exr_pdf_value_at(r->file,value);
+    int64_t angle; const exr_pdf_value *v=exr_pdf_value_at(r->file,value);
     if(v->kind!=EXR_PDF_INT || v->u.integer%90) return invalid(r,"PDF page rotation is not an integer multiple of 90");
-    angle=v->u.integer%360; state.rotation=(unsigned)(angle<0 ? angle+360 : angle);
-  }
-  if(name_is(r,type,"Page")) {
-    exr_pdf_page_info page={0};
-    if(!state.have_media) return invalid(r,"PDF page is missing an inherited MediaBox");
-    if(r->count==10000) { exr_fail(&r->error,EXR_LIMIT,"PDF page count exceeds 10000"); return 0; }
-    memcpy(page.media,state.media,sizeof(page.media)); memcpy(page.crop,state.have_crop ? state.crop : state.media,sizeof(page.crop));
-    page.object=id; page.resources=state.resources; page.rotation=state.rotation; page.user_unit=1;
-    page.contents=r->defer_streams ? exr_pdf_get(r->file,id,"Contents") : property(r,id,"Contents");
-    page.annotations=r->defer_streams ? exr_pdf_get(r->file,id,"Annots") : property(r,id,"Annots");
-    value=property(r,id,"UserUnit");
-    if(value!=EXR_PDF_NONE && (!number(r,value,&page.user_unit) || page.user_unit<=0 || page.user_unit>75000)) return invalid(r,"Invalid PDF page UserUnit");
-    if(r->error.code!=EXR_OK) return 0;
-    if(!r->single && !exr_grow((void **)&r->pages,&r->capacity,r->count+1,sizeof(*r->pages))) { exr_fail(&r->error,EXR_MEMORY,"PDF page array allocation failed"); return 0; }
-    r->pages[r->count++]=page; return 1;
-  }
-  if(!name_is(r,type,"Pages")) return invalid(r,"Invalid PDF page tree node Type");
-  value=property(r,id,"Count"); v=exr_pdf_value_at(r->file,value);
-  if(!v || v->kind!=EXR_PDF_INT || v->u.integer<0 || v->u.integer>10000) return invalid(r,"Invalid PDF page subtree Count");
-  { size_t declared=(size_t)v->u.integer;
-    value=property(r,id,"Kids"); v=exr_pdf_value_at(r->file,value);
-    if(!v || v->kind!=EXR_PDF_ARRAY) return invalid(r,"PDF page tree Kids is not an array");
-    at=v->first; before=r->count;
-    /* Kids cannot be indexed by page, even when its length equals Count: an
-       empty subtree can offset a larger one. While r->skip is set, visit()
-       passes over each child by its Type and Count. That loads only page tree
-       dictionaries, never the contents of a preceding page. */
-    while(at!=EXR_PDF_NONE) {
-      uint32_t next; v=exr_pdf_value_at(r->file,at); next=v->next;
-      if(v->kind!=EXR_PDF_REF) return invalid(r,"PDF page tree Kids entry is not an indirect reference");
-      if(!visit(r,at,id,state,depth+1)) return 0;
-      if(r->single && r->count) return 1;
-      at=next;
-    }
-    if(r->count-before!=declared) return invalid(r,"PDF page subtree Count does not match its leaves");
+    angle=v->u.integer%360; state->rotation=(unsigned)(angle<0 ? angle+360 : angle);
   }
   return r->error.code==EXR_OK;
+}
+static int leaf_info(page_reader *r,uint32_t id,const inherited *state,exr_pdf_page_info *out) {
+  exr_pdf_page_info page={0}; uint32_t value;
+  if(!state->have_media) return invalid(r,"PDF page is missing an inherited MediaBox");
+  memcpy(page.media,state->media,sizeof(page.media)); memcpy(page.crop,state->have_crop ? state->crop : state->media,sizeof(page.crop));
+  page.object=id; page.resources=state->resources; page.rotation=state->rotation; page.user_unit=1;
+  page.contents=r->defer_streams ? exr_pdf_get(r->file,id,"Contents") : property(r,id,"Contents");
+  page.annotations=r->defer_streams ? exr_pdf_get(r->file,id,"Annots") : property(r,id,"Annots");
+  value=property(r,id,"UserUnit");
+  if(value!=EXR_PDF_NONE && (!number(r,value,&page.user_unit) || page.user_unit<=0 || page.user_unit>75000)) return invalid(r,"Invalid PDF page UserUnit");
+  if(r->error.code!=EXR_OK) return 0;
+  *out=page; return 1;
+}
+static int subtree_count(page_reader *r,uint32_t id,uint32_t type,size_t *count) {
+  const exr_pdf_value *v;
+  if(!name_is(r,type,"Pages")) return invalid(r,"Invalid PDF page tree node Type");
+  v=exr_pdf_value_at(r->file,property(r,id,"Count"));
+  if(!v || v->kind!=EXR_PDF_INT || v->u.integer<0 || v->u.integer>10000) return invalid(r,"Invalid PDF page subtree Count");
+  *count=(size_t)v->u.integer; return 1;
+}
+static int first_kid(page_reader *r,uint32_t id,uint32_t *kid) {
+  const exr_pdf_value *v=exr_pdf_value_at(r->file,property(r,id,"Kids"));
+  if(!v || v->kind!=EXR_PDF_ARRAY) return invalid(r,"PDF page tree Kids is not an array");
+  *kid=v->first; return 1;
+}
+/* Advance before resolving the reference, which can move the value arena. */
+static int take_kid(page_reader *r,uint32_t *kid,uint32_t *id) {
+  const exr_pdf_value *v=exr_pdf_value_at(r->file,*kid);
+  if(v->kind!=EXR_PDF_REF) return invalid(r,"PDF page tree Kids entry is not an indirect reference");
+  *id=*kid; *kid=v->next; return 1;
+}
+static int visit(page_reader *r,uint32_t id,uint32_t parent,inherited state,unsigned depth) {
+  uint32_t type,at,child; size_t declared,before=r->count;
+  if(!enter(r,&id,parent,depth,&type) || !inherit(r,id,&state)) return 0;
+  if(name_is(r,type,"Page")) {
+    exr_pdf_page_info page;
+    if(!leaf_info(r,id,&state,&page)) return 0;
+    if(r->count==10000) { exr_fail(&r->error,EXR_LIMIT,"PDF page count exceeds 10000"); return 0; }
+    if(!exr_grow((void **)&r->pages,&r->capacity,r->count+1,sizeof(*r->pages))) { exr_fail(&r->error,EXR_MEMORY,"PDF page array allocation failed"); return 0; }
+    r->pages[r->count++]=page; return 1;
+  }
+  if(!subtree_count(r,id,type,&declared) || !first_kid(r,id,&at)) return 0;
+  while(at!=EXR_PDF_NONE)
+    if(!take_kid(r,&at,&child) || !visit(r,child,id,state,depth+1)) return 0;
+  if(r->count-before!=declared) return invalid(r,"PDF page subtree Count does not match its leaves");
+  return r->error.code==EXR_OK;
+}
+void exr_pdf_tree_free(exr_pdf_tree_index *tree) {
+  if(!tree) return;
+  free(tree->nodes); free(tree->slots); free(tree);
+}
+static int tree_open(page_reader *r,exr_pdf_tree_index **out) {
+  exr_pdf_tree_index *t; uint32_t root,type; size_t count;
+  if(exr_pdf_directory_count(r->file,&count,&r->error)!=EXR_OK) return 0;
+  *out=t=calloc(1,sizeof(*t));
+  if(!t || !(t->slots=malloc(count*sizeof(*t->slots))) ||
+     !exr_grow((void **)&t->nodes,&t->capacity,1,sizeof(*t->nodes))) {
+    exr_fail(&r->error,EXR_MEMORY,"PDF page tree index allocation failed"); return 0;
+  }
+  t->pages=count;
+  for(size_t i=0;i<count;i++) t->slots[i]=(page_slot){0,EXR_PDF_NONE};
+  root=property(r,exr_pdf_root(r->file),"Pages"); r->seen=t->seen;
+  if(!enter(r,&root,EXR_PDF_NONE,0,&type)) return 0;
+  t->nodes[t->count++]=(tree_node){.id=root,.end=(uint32_t)count,.state={.resources=EXR_PDF_NONE}};
+  return 1;
+}
+/* Kids cannot be indexed by page, even when its length equals Count: an
+   empty subtree can offset a larger one. Pass over each child once by its
+   Type and Count, and record the pages it covers. That loads only page tree
+   dictionaries, never the contents of a preceding page. */
+static int tree_find(page_reader *r,exr_pdf_tree_index *t,size_t page) {
+  while(t->slots[page].leaf==EXR_PDF_NONE) {
+    uint32_t at=t->slots[page].node,id,type; size_t covered=1; int leaf;
+    tree_node *n=&t->nodes[at];
+    if(!n->open) {
+      if(!inherit(r,n->id,&n->state) || !first_kid(r,n->id,&n->kid)) return 0;
+      n->open=1;
+    }
+    if(n->kid==EXR_PDF_NONE) return invalid(r,"PDF page subtree Count does not match its leaves");
+    if(!take_kid(r,&n->kid,&id) || !enter(r,&id,n->id,n->depth+1,&type)) return 0;
+    leaf=name_is(r,type,"Page");
+    if(!leaf && !subtree_count(r,id,type,&covered)) return 0;
+    if(covered>n->end-n->next) return invalid(r,"PDF page subtree Count does not match its leaves");
+    if(!covered) continue;
+    page_slot slot={at,leaf ? id : EXR_PDF_NONE};
+    if(!leaf) {
+      if(!exr_grow((void **)&t->nodes,&t->capacity,t->count+1,sizeof(*t->nodes))) {
+        exr_fail(&r->error,EXR_MEMORY,"PDF page tree index allocation failed"); return 0;
+      }
+      n=&t->nodes[at]; slot.node=(uint32_t)t->count;
+      t->nodes[t->count++]=(tree_node){.id=id,.next=n->next,.end=n->next+(uint32_t)covered,.depth=n->depth+1,.state=n->state};
+    }
+    for(;covered;covered--) t->slots[n->next++]=slot;
+  }
+  return 1;
 }
 exr_status exr_pdf_directory_count(exr_pdf_file *file,size_t *count,exr_error *e) {
   page_reader r={.file=file};
@@ -125,17 +200,32 @@ exr_status exr_pdf_directory_count(exr_pdf_file *file,size_t *count,exr_error *e
   *count=(size_t)v->u.integer;
   return exr_fail(e,EXR_OK,"");
 }
-exr_status exr_pdf_page_select(exr_pdf_file *file,size_t index,uint32_t first_object,exr_pdf_page_info *out,exr_error *e) {
-  page_reader r={.file=file,.pages=out,.single=1,.defer_streams=1,.linearized=!!first_object,.skip=first_object ? 0 : index};
+exr_status exr_pdf_page_select(exr_pdf_file *file,exr_pdf_tree_index **tree,size_t index,uint32_t first_object,
+  exr_pdf_page_info *out,exr_error *e) {
+  page_reader r={.file=file,.defer_streams=1,.linearized=!!first_object};
   inherited state={.resources=EXR_PDF_NONE};
-  uint32_t root;
-  if(first_object) exr_pdf_object_by_number(file,first_object,&root,&r.error);
-  else root=property(&r,exr_pdf_root(file),"Pages");
-  r.seen=calloc(EXR_PDF_MAX_VALUES/8,1);
-  if(!r.seen) return exr_fail(e,EXR_MEMORY,"PDF page tree validation allocation failed");
-  if(r.error.code==EXR_OK && (!visit(&r,root,EXR_PDF_NONE,state,0) || !r.count))
+  uint32_t id=EXR_PDF_NONE,type;
+  int ok;
+  if(first_object) {
+    exr_pdf_object_by_number(file,first_object,&id,&r.error);
+    ok=enter(&r,&id,EXR_PDF_NONE,0,&type);
+  } else {
+    /* The node budget applies to each selection. Start over rather than
+       let the index of an extreme tree grow past twice that budget. */
+    if(*tree && (*tree)->count>=TREE_NODES) { exr_pdf_tree_free(*tree); *tree=NULL; }
+    ok=*tree || tree_open(&r,tree);
+    if(ok && index>=(*tree)->pages) ok=invalid(&r,"Missing PDF page");
+    if(ok) { r.seen=(*tree)->seen; ok=tree_find(&r,*tree,index); }
+    if(ok) {
+      page_slot slot=(*tree)->slots[index];
+      id=slot.leaf; state=(*tree)->nodes[slot.node].state;
+    }
+  }
+  if(!ok || !inherit(&r,id,&state) || !leaf_info(&r,id,&state,out)) {
     invalid(&r,"Missing PDF page");
-  free(r.seen);
+    /* A failed step may have consumed a child without recording it. */
+    exr_pdf_tree_free(*tree); *tree=NULL;
+  }
   if(e) *e=r.error;
   return r.error.code;
 }

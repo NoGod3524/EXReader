@@ -10,7 +10,7 @@ static exr_error error;
 #define OK(x) CHECK((x)==EXR_OK)
 
 static unsigned char pdf[4*1024*1024];
-static size_t length,offsets[11],first_end,dummy_begin,dummy_end,first_stream;
+static size_t length,offsets[8256],first_end,dummy_begin,dummy_end,first_stream;
 
 static void emit(const char *fmt,...) {
   va_list ap;
@@ -324,6 +324,123 @@ static void large_offsets(void) {
   exr_bitmap_free(&b); exr_fixed_free(d);
 }
 static int cancelled(void *ptr) { return ++*(unsigned *)ptr>=4; }
+/* 8000 pages, each identified by its width. The nested layout has 80 groups of
+   100 pages, each after an empty subtree. The second half of a group is in an
+   inner subtree, and Rotate is inherited from the nearest one. All pages share
+   a 2 MiB content stream which page selection must never read. */
+enum { PAGES=8000,GROUP=100,PAGE_OBJECT=4,GROUP_OBJECT=PAGE_OBJECT+PAGES };
+static void kids(unsigned first,unsigned count) {
+  for(unsigned i=0;i<count;i++) emit("%u 0 R ",first+i);
+}
+static void directory(int nested) {
+  size_t table;
+  length=0;
+  emit("%%PDF-1.7\n%% binary\n");
+  offsets[1]=length;
+  emit("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+  offsets[2]=length;
+  emit("2 0 obj << /Type /Pages /Count %u /Kids [",(unsigned)PAGES);
+  if(!nested) kids(PAGE_OBJECT,PAGES);
+  else for(unsigned g=0;g<PAGES/GROUP;g++) emit("%u 0 R %u 0 R ",GROUP_OBJECT+3*g+2,GROUP_OBJECT+3*g);
+  emit("] >> endobj\n");
+  offsets[3]=length;
+  emit("3 0 obj << /Length 2097152 >>\nstream\n");
+  dummy_begin=length; pad(2097152); dummy_end=length;
+  emit("\nendstream\nendobj\n");
+  for(unsigned i=0;i<PAGES;i++) {
+    unsigned group=GROUP_OBJECT+3*(i/GROUP),parent=nested ? group+(i%GROUP>=GROUP/2) : 2;
+    if(nested && !(i%GROUP)) {
+      offsets[group]=length;
+      emit("%u 0 obj << /Type /Pages /Parent 2 0 R /Count %u /Rotate 90 /Kids [",group,(unsigned)GROUP);
+      kids(PAGE_OBJECT+i,GROUP/2);
+      emit("%u 0 R] >> endobj\n",group+1);
+      offsets[group+1]=length;
+      emit("%u 0 obj << /Type /Pages /Parent %u 0 R /Count %u /Rotate 180 /Kids [",group+1,group,(unsigned)GROUP/2);
+      kids(PAGE_OBJECT+i+GROUP/2,GROUP/2);
+      emit("] >> endobj\n");
+      offsets[group+2]=length;
+      emit("%u 0 obj << /Type /Pages /Parent 2 0 R /Count 0 /Kids [] >> endobj\n",group+2);
+    }
+    offsets[PAGE_OBJECT+i]=length;
+    emit("%u 0 obj << /Type /Page /Parent %u 0 R /MediaBox [0 0 %u 48] /Contents 3 0 R >> endobj\n",
+         PAGE_OBJECT+i,parent,100+i);
+  }
+  unsigned end=GROUP_OBJECT+(nested ? 3*(PAGES/GROUP) : 0);
+  table=length;
+  xref(0,end);
+  emit("trailer\n<< /Size %u /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n",end,table);
+}
+static void check_page(exr_fixed_document *d,int nested,size_t p) {
+  const exr_fixed_page *entry=NULL;
+  OK(exr_fixed_page_at(d,p,NULL,&entry,&error));
+  CHECK(entry->geometry.bounds[2]==(double)(100+p));
+  CHECK(entry->geometry.rotation==(!nested ? 0u : p%GROUP<GROUP/2 ? 90u : 180u));
+}
+static void directories(void) {
+  for(int nested=0;nested<=1;nested++) {
+    directory(nested);
+    for(int order=0;order<3;order++) {
+      source_log log={.data=pdf,.size=length,.guard=1};
+      exr_byte_source src={read_bytes,&log,length,512,8192};
+      exr_fixed_document *d=NULL;
+      size_t bytes;
+      OK(exr_fixed_open_source(EXR_PDF,&src,NULL,&d,&error));
+      CHECK(exr_fixed_page_count(d)==PAGES);
+      check_page(d,nested,0);
+      /* Only the xref and the start of the tree so far. The next page
+         dictionary is adjacent. */
+      bytes=log.bytes;
+      CHECK(bytes<length/4);
+      check_page(d,nested,1);
+      CHECK(log.bytes-bytes<=1024);
+      /* Ascending, descending and scattered (4801 is coprime to 8000). */
+      for(size_t i=0;i<PAGES;i++)
+        check_page(d,nested,order==0 ? i : order==1 ? PAGES-1-i : (i*4801+17)%PAGES);
+      if(!order) CHECK(log.bytes<length/2);
+      exr_fixed_free(d);
+    }
+  }
+}
+static void interrupted_directory(void) {
+  /* A failed selection drops its reader in the middle of the tree. The next
+     one must not reuse a position or object ID from before the failure. */
+  directory(1);
+  source_log log={.data=pdf,.size=length,.guard=1};
+  exr_byte_source src={read_bytes,&log,length,512,8192};
+  exr_fixed_document *d=NULL;
+  const exr_fixed_page *entry=NULL;
+  unsigned polls=0;
+  exr_control control={cancelled,NULL,&polls};
+  OK(exr_fixed_open_source(EXR_PDF,&src,NULL,&d,&error));
+  check_page(d,1,10);
+  CHECK(exr_fixed_page_at(d,7000,&control,&entry,&error)==EXR_CANCELLED && !entry);
+  check_page(d,1,7000); check_page(d,1,11); check_page(d,1,99);
+  log.failure=1;
+  CHECK(exr_fixed_page_at(d,3060,NULL,&entry,&error)==EXR_IO && !entry);
+  log.failure=0;
+  check_page(d,1,3060); check_page(d,1,3059); check_page(d,1,12); check_page(d,1,PAGES-1);
+  exr_fixed_free(d);
+}
+static void repeated_page(void) {
+  /* Selections share one record of the nodes they passed: a page listed
+     twice stays an error when each copy is reached by a separate call. */
+  fixture(0);
+  char *kid=strstr((char *)pdf+offsets[1],"2 0 R");
+  CHECK(kid);
+  *kid='8';
+  source_log log={.data=pdf,.size=length,.guard=1};
+  exr_byte_source src={read_bytes,&log,length,512,8192};
+  exr_fixed_document *d=NULL;
+  const exr_fixed_page *entry=NULL;
+  exr_bitmap bitmap={0};
+  OK(exr_fixed_open_source(EXR_PDF,&src,NULL,&d,&error));
+  for(size_t p=1;p<3;p++) {
+    CHECK(exr_fixed_page_at(d,p,NULL,&entry,&error)==EXR_FORMAT && !entry);
+    OK(exr_fixed_render(d,0,1,NULL,&bitmap,&error));
+    exr_bitmap_free(&bitmap);
+  }
+  exr_fixed_free(d);
+}
 static void failures(void) {
   fixture(0);
   source_log log={.data=pdf,.size=length,.guard=1};
@@ -425,6 +542,7 @@ int main(int argc,char **argv) {
   demand(0,8192); demand(1,8192);
   demand(0,512); demand(1,512);
   failures(); recency(); large_offsets(); framed(); first_page_hint(); page_trees();
+  directories(); interrupted_directory(); repeated_page();
   if(argc==2) {
     real_file(argv[1],"pdf-reader-links.pdf",1,NULL);
     real_file(argv[1],"pdf-reader-links.pdf",13,NULL);

@@ -17,10 +17,11 @@ typedef struct {
   exr_metadata_entry *metadata; size_t metadata_count;
   exr_page_annotation *annotations; size_t annotation_count;
   exr_pdf_crypt crypt; exr_mapping mapping; int mapped;
-  exr_pdf_source *source; int indexed;
+  exr_pdf_source *source; exr_pdf_tree_index *tree; int indexed;
   exr_pdf_layer_table layers;
 } pdf_document;
-static void discard_reader(pdf_document *d) { free(d->pages); d->pages=NULL; d->indexed=0; exr_pdf_close(d->file); d->file=NULL; }
+static void discard_tree(pdf_document *d) { exr_pdf_tree_free(d->tree); d->tree=NULL; }
+static void discard_reader(pdf_document *d) { discard_tree(d); free(d->pages); d->pages=NULL; d->indexed=0; exr_pdf_close(d->file); d->file=NULL; }
 static void release(void *context) {
   pdf_document *d=context; if(!d) return; discard_reader(d); exr_font_free(d->font);
   free(d->layers.groups);
@@ -47,7 +48,7 @@ static exr_status paged_reader(pdf_document *d,size_t page,const exr_control *co
   if(status==EXR_OK) {
     exr_pdf_control(d->file,control);
     if(page<d->count && !d->pages[page].user_unit)
-      status=exr_pdf_page_select(d->file,page,exr_pdf_first_object(d->source),d->pages+page,e);
+      status=exr_pdf_page_select(d->file,&d->tree,page,exr_pdf_first_object(d->source),d->pages+page,e);
   }
   if(status!=EXR_OK) discard_reader(d);
   return status;
@@ -1336,7 +1337,7 @@ static exr_status annotations(void *context,size_t page,const exr_control *contr
     if(status==EXR_OK) status=exr_pdf_page_index(d->file,&pages,&n,e);
     if(status==EXR_OK && n!=d->count) status=exr_fail(e,EXR_FORMAT,"Changed PDF page count");
     if(status!=EXR_OK) { free(pages); discard_reader(d); return status; }
-    free(d->pages); d->pages=pages; d->indexed=1;
+    free(d->pages); d->pages=pages; d->indexed=1; discard_tree(d);
   }
   exr_pdf_control(d->file,control);
   if(d->pages[page].annotations!=EXR_PDF_NONE) status=exr_pdf_prepare_layers(d->file,&d->layers,e);

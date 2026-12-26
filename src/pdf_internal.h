@@ -213,7 +213,12 @@ typedef struct {
 } exr_pdf_page_content;
 /* Caller frees the page snapshot. Object IDs borrow file. */
 exr_status exr_pdf_pages(exr_pdf_file *file,exr_pdf_page_info **pages,size_t *count,exr_error *error);
-exr_status exr_pdf_page_select(exr_pdf_file *file,size_t index,uint32_t first_object,
+/* Page tree nodes passed by earlier selections, so that each is examined only
+   once. Starts as NULL and is reset by a failed selection. It holds object IDs
+   of one file: free it no later than that file. */
+typedef struct exr_pdf_tree_index exr_pdf_tree_index;
+void exr_pdf_tree_free(exr_pdf_tree_index *tree);
+exr_status exr_pdf_page_select(exr_pdf_file *file,exr_pdf_tree_index **tree,size_t index,uint32_t first_object,
   exr_pdf_page_info *out,exr_error *error);
 exr_status exr_pdf_directory_count(exr_pdf_file *file,size_t *count,exr_error *error);
 exr_status exr_pdf_page_index(exr_pdf_file *file,exr_pdf_page_info **pages,size_t *count,exr_error *error);
