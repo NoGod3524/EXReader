@@ -493,10 +493,15 @@ void App::applySyncResult(const SyncResult &res) {
 
     if (dirtySettings) queueSave();
     if (dirtyLib) { refreshLibraryView(false); queueLibSave(); }
-    if (dirtyNotes) queueNotesSave();
+    if (dirtyNotes) { noteSavePending = true; saveNotes(); }
     sync.saveConfig();
-    sync.saveState();
-    notice(sync.lastSummary, 3200);
+    // A stored baseline listing notes that never reached disk would delete them on the next sync.
+    if (notes.saveTooLarge()) {
+        notice(annotationsTooLargeText, 6000);
+    } else {
+        sync.saveState();
+        notice(sync.lastSummary, 3200);
+    }
     redraw();
 }
 
@@ -524,12 +529,14 @@ void App::startSyncAction(bool isTest) {
     if (!syncWorker || syncWorker->isBusy()) return;
     sync.ensureIdentity();
 
-    // Notes missing from the draft are uploaded as deletions, so never sync a blocked store.
-    if (!isTest && notes.loadBlocked()) {
+    // Notes missing from the draft are uploaded as deletions, so never sync a blocked store
+    // or one holding notes that cannot be saved and would be missing after a restart.
+    if (!isTest && (notes.loadBlocked() || notes.isDirty())) {
         noteSavePending = true;
         saveNotes();
-        if (notes.loadBlocked()) {
-            sync.lastError = L"已暂停同步：" + notes.blockedMessage();
+        if (notes.loadBlocked() || notes.saveTooLarge()) {
+            sync.lastError = L"已暂停同步：" +
+                (notes.loadBlocked() ? notes.blockedMessage() : wstring(annotationsTooLargeText));
             syncStatusText = sync.lastError;
             redraw();
             return;

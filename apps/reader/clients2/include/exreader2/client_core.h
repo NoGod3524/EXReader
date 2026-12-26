@@ -176,7 +176,9 @@ class DataStore {
   explicit DataStore(std::filesystem::path directory);
 
   bool load(std::string *error = nullptr);
+  // False leaves client-state.json untouched and keeps edits dirty for a later retry.
   bool save(std::string *error = nullptr);
+  bool isDirty() const { return dirty_; }
   const std::filesystem::path &directory() const { return directory_; }
   bool corruptOnLoad() const { return corruptOnLoad_; }
   const std::string &loadNotice() const { return loadNotice_; }

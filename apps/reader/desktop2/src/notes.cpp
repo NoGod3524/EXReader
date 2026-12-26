@@ -546,6 +546,7 @@ void AnnotationStore::load() {
     items.clear();
     undoStack.clear();
     dirty = false;
+    tooLarge = false;
     loadState = readStore(storePath(), items);
     vector<Annotation> pending;
     parkedState = readStore(parkedPath(), pending);
@@ -642,7 +643,6 @@ NotesLoad AnnotationStore::readStore(const fs::path &p, vector<Annotation> &out)
                     }
                 }
                 a.spans.push_back(std::move(sp));
-                if (a.spans.size() >= 256) break;
             }
         }
         out.push_back(std::move(a));
@@ -650,7 +650,7 @@ NotesLoad AnnotationStore::readStore(const fs::path &p, vector<Annotation> &out)
     return NotesLoad::Ready;
 }
 
-bool AnnotationStore::saveAsCopy(const fs::path &dest) const {
+bool AnnotationStore::saveAsCopy(const fs::path &dest, bool *overLimit) const {
     std::ostringstream os;
     os << "{\n";
     os << "  \"format\": \"exreader-annotations-store\",\n";
@@ -664,10 +664,16 @@ bool AnnotationStore::saveAsCopy(const fs::path &dest) const {
     }
     os << "  ]\n";
     os << "}\n";
-    return atomicWriteUtf8(dest, os.str(), tempSeq.fetch_add(1), nullptr);
+    const string content = os.str();
+    if (content.size() > maxAnnotationFileBytes) {
+        if (overLimit) *overLimit = true;
+        return false;
+    }
+    return atomicWriteUtf8(dest, content, tempSeq.fetch_add(1), nullptr);
 }
 
 bool AnnotationStore::save() {
+    tooLarge = false;
     if (loadBlocked()) {
         vector<Annotation> stored;
         loadState = readStore(storePath(), stored);
@@ -678,7 +684,7 @@ bool AnnotationStore::save() {
         mergeNotes(items, std::move(stored));
         if (!dirty) return true;
     }
-    if (!saveAsCopy(storePath())) return false;
+    if (!saveAsCopy(storePath(), &tooLarge)) return false;
     dirty = false;
     loadState = NotesLoad::Ready;
     // The parked edits are now in the main file. A failed delete is retried on the next save.

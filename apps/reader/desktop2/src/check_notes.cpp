@@ -381,6 +381,62 @@ void App::checkNotes(const fs::path &out, const fs::path &fixtures, std::ostream
         }
     }
 
+    // 1c. A store too large to be read back must not replace the readable one.
+    {
+        auto limitDir = workDir / L"limit";
+        fs::create_directories(limitDir);
+        const auto file = limitDir / L"annotations.json";
+        App ui(limitDir, true);
+        ui.init(nullptr);
+
+        Annotation small;
+        small.id = L"keep";
+        small.kind = NoteKind::PageNote;
+        small.bookKey = AnnotationStore::bookKeyFor(limitDir / L"demo.pdf");
+        small.note = L"原有批注";
+        for (int i = 0; i < 300; ++i) {
+            AnnotationSpan sp;
+            sp.page = i;
+            small.spans.push_back(sp);
+        }
+        check(ui.notes.add(small) && ui.notes.save() && !ui.notes.saveTooLarge(), "store within limit saves");
+        const string original = readAllBytes(file);
+
+        Annotation big = small;
+        big.spans.clear();
+        big.note.assign(maxNoteTextChars, L'批');
+        constexpr int bigNotes = 1401, trimmed = 101;
+        for (int i = 0; i < bigNotes; ++i) {
+            big.id = L"big-" + to_wstring(i);
+            ui.notes.add(big);
+        }
+        ui.saveNotes();
+        check(ui.notes.saveTooLarge() && ui.notes.isDirty() && ui.notes.all().size() == size_t(bigNotes) + 1,
+              "oversized annotation save is refused and keeps edits dirty");
+        check(ui.infoTip == annotationsTooLargeText, "oversized annotation save surfaces a localized notice");
+        check(!original.empty() && readAllBytes(file) == original, "oversized save leaves annotations.json unchanged");
+        ui.startSyncAction(false);
+        check(ui.sync.lastError.find(L"已暂停同步") != wstring::npos && !ui.syncWorker->isBusy() &&
+              !ui.sync.config.enabled, "sync refuses to run while annotations cannot be saved");
+        {
+            AnnotationStore restarted(limitDir);
+            restarted.load();
+            check(restarted.loadStatus() == NotesLoad::Ready && restarted.all().size() == 1 &&
+                  restarted.find(L"keep") && restarted.find(L"keep")->spans.size() == 300,
+                  "previous annotations reload with every span after a refused save");
+        }
+
+        for (int i = 0; i < trimmed; ++i) ui.notes.remove(L"big-" + to_wstring(i), false);
+        check(ui.notes.save() && !ui.notes.isDirty() && !ui.notes.saveTooLarge(),
+              "trimmed annotation store saves again");
+        AnnotationStore reloaded(limitDir);
+        reloaded.load();
+        check(reloaded.loadStatus() == NotesLoad::Ready &&
+              reloaded.all().size() == size_t(bigNotes - trimmed) + 1 &&
+              reloaded.find(L"big-1400") && reloaded.find(L"big-1400")->note == big.note,
+              "trimmed annotation store reloads without truncation");
+    }
+
     // 2. Integrated PDF tests: highlight, multiline note, page note, zoom, rotation, dark, narrow, export, reopen, history opt-out.
     bool prevDark = settings.dark;
     bool prevRemember = settings.remember;

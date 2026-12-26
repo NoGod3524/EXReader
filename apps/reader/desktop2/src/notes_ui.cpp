@@ -64,7 +64,8 @@ void App::saveNotes() {
             if (hwnd && notes.loadStatus() == NotesLoad::Unreadable) SetTimer(hwnd, 10, 3000, nullptr);
         } else {
             if (notesLoadBlocked(before)) syncNotesPages();
-            if (!ok) notice(L"批注未保存，请检查本地数据目录写入权限。", 3600);
+            if (notes.saveTooLarge()) notice(annotationsTooLargeText, 6000);
+            else if (!ok) notice(L"批注未保存，请检查本地数据目录写入权限。", 3600);
             else if (notesLoadBlocked(before)) notice(L"批注文件已恢复读取，原有批注与新修改均已保留。", 3200);
         }
     }

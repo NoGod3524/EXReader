@@ -9,6 +9,8 @@ constexpr size_t maxNoteTextChars = 16384;
 constexpr size_t maxQuoteTextChars = 8192;
 constexpr size_t maxContextChars = 96;
 constexpr size_t maxAnnotationFileBytes = 64u * 1024u * 1024u;
+constexpr const wchar_t *annotationsTooLargeText =
+    L"批注总量超过 64 MB 上限，新修改未保存，原文件未改动；请先导出，再删减部分批注。";
 constexpr size_t maxUndoDeletes = 32;
 
 enum class NoteColor : int { Yellow = 0, Green = 1, Blue = 2, Pink = 3, Purple = 4 };
@@ -136,6 +138,7 @@ class AnnotationStore {
     NotesLoad parkedState = NotesLoad::Missing;
     bool parked = false;
     bool dirty = false;
+    bool tooLarge = false;
     static std::atomic<u64> tempSeq;
 
     fs::path storePath() const { return base / L"annotations.json"; }
@@ -149,12 +152,14 @@ public:
     bool loadBlocked() const { return notesLoadBlocked(loadState); }
     bool wasCorruptOnLoad() const { return loadState == NotesLoad::Corrupt; }
     bool isDirty() const { return dirty; }
+    // The last save() was refused because load() would reject a file of that size.
+    bool saveTooLarge() const { return tooLarge; }
     wstring blockedMessage() const;
 
     void load();
     // False leaves annotations.json untouched and keeps edits dirty for a later retry.
     bool save();
-    bool saveAsCopy(const fs::path &dest) const;
+    bool saveAsCopy(const fs::path &dest, bool *overLimit = nullptr) const;
 
     const vector<Annotation> &all() const { return items; }
     vector<size_t> indicesForBook(const wstring &bookKey) const;
