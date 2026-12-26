@@ -129,6 +129,61 @@ static int number(const char *s,size_t *out) {
   for(;*s;s++) { if(*s<'0' || *s>'9' || n>(SIZE_MAX-(*s-'0'))/10) return 0; n=n*10+(*s-'0'); }
   *out=n; return 1;
 }
+/* Mobipocket block attributes are presentation hints. Keep them behind
+   authored inline CSS and reader overrides, and never copy arbitrary
+   attribute text into a declaration. */
+static int mobi_token(const exr_node *node,const char *key,char token[32]) {
+  const char *value=exr_node_attribute(node,key),*end;
+  size_t i,n;
+  if(!value) return 0;
+  while(isspace((unsigned char)*value)) value++;
+  end=value+strlen(value);
+  while(end>value && isspace((unsigned char)end[-1])) end--;
+  n=(size_t)(end-value);
+  if(!n || n>29) return 0; /* Leave room for a unit and terminator. */
+  for(i=0;i<n;i++) token[i]=(char)tolower((unsigned char)value[i]);
+  token[n]=0;
+  return 1;
+}
+static int mobi_length(const exr_node *node,const char *key,char token[32]) {
+  char *unit;
+  float value;
+  if(!mobi_token(node,key,token)) return 0;
+  value=exr_strtof(token,&unit);
+  if(unit==token || !isfinite(value) || value<0 || value>10000) return 0;
+  if(!*unit) strcpy(unit,"px");
+  return eq(unit,"px") || eq(unit,"pt") || eq(unit,"em");
+}
+static int mobi_declaration(exr_buffer *css,const char *key,const char *value) {
+  return exr_append(css,key,strlen(key)) && exr_append(css,":",1) &&
+    exr_append(css,value,strlen(value)) && exr_append(css,";",1);
+}
+static int mobi_presentation(exr_document *d,size_t index,const char *tag) {
+  const exr_node *node=&d->nodes[index];
+  int block=node->kind==EXR_NODE_PARAGRAPH || node->kind==EXR_NODE_HEADING || eq(tag,"div");
+  const char *authored;
+  exr_buffer css={0};
+  char token[32];
+  int ok=0;
+  if(!block && !eq(tag,"blockquote") && !eq(tag,"center") && !eq(tag,"img")) return 1;
+  if(eq(tag,"center")) {
+    if(!mobi_declaration(&css,"display","block") || !mobi_declaration(&css,"text-align","center")) goto done;
+  } else if(mobi_token(node,"align",token) &&
+            (eq(token,"left") || eq(token,"center") || eq(token,"right") || eq(token,"justify"))) {
+    if(!mobi_declaration(&css,"text-align",token)) goto done;
+  }
+  /* On legacy text blocks width is the first-line indent and height is
+     spacing above the block. Images retain their width and height attributes. */
+  if(block && mobi_length(node,"width",token) && !mobi_declaration(&css,"text-indent",token)) goto done;
+  if(block && mobi_length(node,"height",token) && !mobi_declaration(&css,"margin-top",token)) goto done;
+  if(!css.size) return 1;
+  authored=exr_node_attribute(node,"style");
+  if(authored && !exr_append(&css,authored,strlen(authored))) goto done;
+  ok=exr_model_attribute(d,index,"style",css.data);
+done:
+  free(css.data);
+  return ok;
+}
 exr_status exr_mobi_html(exr_document *d,const exr_mobi_record *records,size_t nr,
   const char *text,size_t size,unsigned encoding,exr_error *e) {
   size_t stack[256],depth=0,body=0,at=0,section_start=0,first_image;
@@ -211,6 +266,7 @@ exr_status exr_mobi_html(exr_document *d,const exr_mobi_record *records,size_t n
     if(at==size) goto malformed;
     at++;
     if(n==SIZE_MAX) continue;
+    if(!mobi_presentation(d,n,tag)) goto limit;
     if(eq(tag,"img")) {
       const char *rec=exr_node_attribute(&d->nodes[n],"recindex"); size_t number_,r,index; char path[64];
       if(rec) {

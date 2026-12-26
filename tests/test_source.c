@@ -171,10 +171,86 @@ static void manifest_conflicts(void) {
     CHECK(!strcmp(error.message,cases[i].message)); mz_free(book);
   }
 }
+static void check_illustrations(exr_document *doc,exr_font *font) {
+  exr_layout *layout=NULL;
+  const exr_box *boxes;
+  const exr_resource *resources;
+  const exr_page *pages;
+  size_t i,count,resource,node,images=0;
+  const char *text=exr_document_text(doc,NULL),*chapter=strstr(text,"real chapter");
+  exr_layout_options options={600,800,0,18,1.5f,5};
+  resources=exr_document_resources(doc,&count);
+  CHECK(count==3 && !strcmp(resources[0].id,"main") && !strcmp(resources[1].id,"cover"));
+  CHECK(!strcmp(resources[2].path,"images/plate 1.BmP") && !strcmp(resources[2].media_type,"image/bmp"));
+  CHECK(!resources[2].id[0] && !resources[2].properties[0]);
+  OK(exr_document_resolve(doc,0,"../images/plate%201.BmP#here",&resource,&node,&error));
+  CHECK(resource==2 && node==SIZE_MAX);
+  OK(exr_layout_create(doc,font,&options,&layout,&error));
+  boxes=exr_layout_boxes(layout,&count);
+  for(i=0;i<count;i++) if(boxes[i].kind==EXR_BOX_IMAGE) {
+    if(images<3) {
+      CHECK(boxes[i].resource==(images==2 ? 1u : 2u) && !(boxes[i].flags&1));
+      CHECK(boxes[i].width==3 && boxes[i].height==2 && boxes[i].page==0);
+    } else CHECK(boxes[i].resource==SIZE_MAX && (boxes[i].flags&1));
+    images++;
+  }
+  CHECK(images==8);
+  /* Linked chapter labels, including nested inline markup, stay on the
+     contents page. A named anchor without href still starts a chapter. */
+  pages=exr_layout_pages(layout,&count);
+  CHECK(chapter && count==2 && pages[0].line_count>=3 && pages[1].line_count==1);
+  CHECK(exr_layout_page_at(layout,(size_t)(chapter-text))==1);
+  exr_layout_free(layout);
+}
+static void illustrated_contents(const char *directory) {
+  static const char *members[][2]={
+    {"mimetype","application/epub+zip"},
+    {"META-INF/container.xml","<container><rootfiles><rootfile full-path='OPS/book.opf'/></rootfiles></container>"},
+    {"OPS/book.opf","<package><manifest><item id='main' href='main.xhtml' media-type='application/xhtml+xml'/>"
+      "<item id='cover' href='cover.bmp' media-type='image/bmp'/></manifest><spine><itemref idref='main'/></spine></package>"},
+    {"OPS/main.xhtml","<html xmlns:xlink='http://www.w3.org/1999/xlink'><body>"
+      "<div><img src='../images/plate%201.BmP'/></div><div><image xlink:href='../images/./plate%201.BmP'/></div>"
+      "<image href='cover.bmp'/><img src='missing.jpg'/><img src='https://example.org/remote.png'/>"
+      "<img src='../../unsafe.bmp'/><img src='wrongcase.bmp'/><img src='style.css'/>"
+      "<p><a href='#a'>&#x7b2c;1&#x7ae0; one</a></p><p><a href='#b'><b>&#x7b2c;2&#x7ae0; two</b></a></p>"
+      "<p><a href='#c'>&#x7b2c;3&#x7ae0; three</a></p><p><a id='a'>&#x7b2c;1&#x7ae0; real chapter</a></p>"
+      "</body></html>"},
+    {"OPS/style.css","body {}"}};
+  static const char *images[]={"OPS/cover.bmp","images/plate 1.BmP","unsafe.bmp","OPS/WrongCase.bmp","OPS/unused.bmp"};
+  /* 3 x 2, 24-bit black BMP with padded rows. */
+  static const unsigned char bmp[78]={'B','M',78,0,0,0,0,0,0,0,54,0,0,0,40,0,0,0,3,0,0,0,2,0,0,0,1,0,24};
+  memory_source memory={0};
+  mz_zip_archive z={0};
+  exr_publication *pub=NULL;
+  exr_document *doc=NULL;
+  exr_font *font=NULL;
+  exr_source input;
+  char path[4096];
+  size_t i,count;
+  void *data=NULL;
+  CHECK(mz_zip_writer_init_heap(&z,0,0));
+  for(i=0;i<sizeof(members)/sizeof(*members);i++)
+    CHECK(mz_zip_writer_add_mem(&z,members[i][0],members[i][1],strlen(members[i][1]),0));
+  for(i=0;i<sizeof(images)/sizeof(*images);i++)
+    CHECK(mz_zip_writer_add_mem(&z,images[i],bmp,sizeof(bmp),0));
+  CHECK(mz_zip_writer_finalize_heap_archive(&z,&data,&memory.size)); CHECK(mz_zip_writer_end(&z));
+  CHECK(snprintf(path,sizeof(path),"%s/fonts/primary.ttf",directory)>0);
+  OK(exr_font_open(path,&font,&error));
+  OK(exr_document_open_memory(EXR_EPUB,data,memory.size,&doc,&error));
+  check_illustrations(doc,font); exr_document_free(doc); doc=NULL;
+  memory.bytes=data;input=source(&memory);
+  OK(exr_publication_open_source(&input,&pub,&error));
+  exr_publication_parts(pub,&count); CHECK(count==1);
+  OK(exr_publication_load(pub,0,&doc,&error)); exr_publication_free(pub);
+  CHECK(!memory.released); check_illustrations(doc,font);
+  exr_document_free(doc); CHECK(memory.released==1);
+  exr_font_free(font);mz_free(data);
+}
 int main(int argc,char **argv) {
   memory_source memory={0}; void *bytes; CHECK(argc==2);
   bytes=padded_book(argv[1],&memory.size); CHECK(memory.size>8*1024*1024); memory.bytes=bytes;
   lifetime(&memory,argv[1]); failures(&memory); mz_free(bytes);
   manifest_aliases(); manifest_conflicts();
+  illustrated_contents(argv[1]);
   printf("Seekable sources: %u checks passed\n",checks); return 0;
 }
