@@ -26,8 +26,11 @@ TRIM_CACHE = 10 * GIB
 MAX_CACHE = 15 * GIB
 MIN_FREE = 50 * GIB
 KEEP_REPORTS = 12
+REPORT_FILES = 16
 REPORT_BYTES = 2 << 20
 SCHEMA = "EXReader.guard.v1"
+PENDING_SCHEMA = SCHEMA + ".pending"
+REPORT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,90}\.json")
 ID = re.compile("[0-9a-f]{16}")
 AGENT = re.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,47}")
 LINK_FLAGS = stat.FILE_ATTRIBUTE_REPARSE_POINT | stat.FILE_ATTRIBUTE_OFFLINE
@@ -119,11 +122,16 @@ def _usage_once(path, *, disposable, heartbeat):
 
 def atomic_json(path, data):
     tmp = path.with_suffix(".writing")
-    with tmp.open("x", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
-        f.flush()
-        os.fsync(f.fileno())
-    tmp.replace(path)
+    f = tmp.open("x", encoding="utf-8")
+    try:
+        with f:
+            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def read_json(path, maximum=16384):
@@ -208,6 +216,10 @@ def remove_owned(path, expected):
             time.sleep(0.10 * (attempt + 1))
 
 
+def report_size(data):
+    return len(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+
 def collect_reports(folder):
     """Only explicit small JSON results survive. Never copy logs or arbitrary paths."""
     if not os.path.lexists(folder):
@@ -216,16 +228,16 @@ def collect_reports(folder):
     remaining = REPORT_BYTES
     result = {}
     for path in sorted(folder.glob("*.json")):
-        if len(result) >= 16:
+        if len(result) >= REPORT_FILES:
             break
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,90}\.json", path.name):
+        if not REPORT_NAME.fullmatch(path.name):
             continue
         s = checked(path, directory=False)
         if s.st_size > remaining:
             continue
         try:
             data = read_json(path, remaining)
-            length = len(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+            length = report_size(data)
         except (UnicodeError, ValueError, RecursionError):
             continue
         if length <= remaining:
@@ -397,6 +409,26 @@ class Store:
             raise GuardError("EXReader supervisor has exited")
         return path
 
+    def _read_receipt(self, path, data):
+        """Only resume a bounded receipt belonging to this registered run."""
+        try:
+            receipt = read_json(path, REPORT_BYTES + 65536)
+            if (not isinstance(receipt, dict) or
+                    receipt.get("schema") not in (SCHEMA, PENDING_SCHEMA) or
+                    any(receipt.get(k) != data[k] for k in ("id", "agent", "started", "before"))):
+                raise GuardError(f"Unverified receipt: {path}")
+            if receipt["schema"] == PENDING_SCHEMA and receipt.get("directory") != data["directory"]:
+                raise GuardError(f"Replaced run receipt: {path}")
+            reports = receipt.get("reports")
+            size = receipt.get("removed_bytes")
+            if (type(size) is not int or size < 0 or not isinstance(reports, dict) or
+                    len(reports) > REPORT_FILES or any(not REPORT_NAME.fullmatch(k) for k in reports) or
+                    sum(report_size(v) for v in reports.values()) > REPORT_BYTES):
+                raise GuardError(f"Invalid receipt contents: {path}")
+            return receipt
+        except (ValueError, RecursionError) as exc:
+            raise GuardError(f"Invalid receipt: {path}") from exc
+
     def _record(self, data, status, code, size, peak, kept, after):
         key = data["id"]
         if after["free"] < MIN_FREE or after["cache"] >= MAX_CACHE:
@@ -412,6 +444,8 @@ class Store:
         for p in self.reports.glob("*.json"):
             if not ID.fullmatch(p.stem):
                 continue
+            if p.stem != key and os.path.lexists(self.leases / (p.stem + ".json")):
+                continue
             checked(p, directory=False)
             records.append((p.stat().st_mtime_ns, p))
         for _, old in sorted(records, reverse=True)[KEEP_REPORTS:]:
@@ -424,16 +458,37 @@ class Store:
         # Caller owns both the pool lock and the per-job lease.
         data = self.info(key)
         path = self.runs / key
+        lease = self.leases / (key + ".json")
+        report = self.reports / (key + ".json")
         kept, size = {}, 0
-        if os.path.lexists(path):
+        present = os.path.lexists(path)
+        if os.path.lexists(report):
+            receipt = self._read_receipt(report, data)
+            if receipt["schema"] == SCHEMA:
+                after = receipt.get("after")
+                if (present or not isinstance(after, dict) or
+                        any(type(after.get(k)) is not int for k in ("free", "cache")) or
+                        type(receipt.get("free_delta")) is not int):
+                    raise GuardError(f"Inconsistent completed receipt: {report}")
+                lease.unlink()
+                return receipt
+            kept, size = receipt["reports"], receipt["removed_bytes"]
+        elif present:
             size = usage(path, disposable=True)
             kept = collect_reports(path / "reports")
+            if kept:
+                # Preserve selected reports before deleting their only copies.
+                # A retry can finish the same receipt even after partial removal.
+                atomic_json(report, dict(schema=PENDING_SCHEMA, id=key, agent=data["agent"],
+                                         started=data["started"], before=data["before"],
+                                         directory=data["directory"], removed_bytes=size, reports=kept))
+        if present:
             remove_owned(path, data["directory"])
             if os.path.lexists(path):
                 raise GuardError(f"Cache removal incomplete: {path}")
         after = self.snapshot()
         receipt = self._record(data, status, code, size, peak, kept, after)
-        (self.leases / (key + ".json")).unlink()
+        lease.unlink()
         return receipt
 
     def recover(self):
@@ -531,14 +586,15 @@ def _trim_profile(path, profile, job, cutoff):
     build = path / "target" / profile
     deps = build / "deps"
     lock = build / ".cargo-lock"
-    if not lock.exists() or not deps.is_dir():
-        return 0
-    for folder in (path, path / "target", build, deps):
-        checked_root(folder)
-    checked(lock, directory=False)
     removed = 0
     # Never truncate Cargo's lock file. Closing this handle releases the lock.
     try:
+        # Cargo can remove the profile between the existence and identity checks.
+        if not lock.exists() or not deps.is_dir():
+            return 0
+        for folder in (path, path / "target", build, deps):
+            checked_root(folder)
+        checked(lock, directory=False)
         with lock.open("r+b", buffering=0) as handle:
             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             # Cargo can drop its build lock while it is still starting tests.

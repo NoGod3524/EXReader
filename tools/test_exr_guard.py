@@ -54,6 +54,35 @@ class Sandbox(unittest.TestCase):
         self.assertEqual(lock.stat().st_size, 0)
 
     @unittest.skipUnless(os.name == "nt", "Windows Cargo artifacts")
+    def test_trim_defers_disappearing_profiles_but_rejects_unsafe_paths(self):
+        root = self.base / "run"
+        deps = root / "target" / "debug" / "deps"
+        deps.mkdir(parents=True)
+        lock = deps.parent / ".cargo-lock"
+        lock.touch()
+        exe = deps / "test-a123456789abcdef.exe"
+        exe.write_bytes(b"test")
+        os.utime(exe, (1_700_000_000, 1_700_000_000))
+        idle = types.SimpleNamespace(may_run=lambda names: False)
+        checked = guard.checked
+
+        def check(path, **kwargs):
+            if path == target:
+                raise error
+            return checked(path, **kwargs)
+
+        with patch.object(guard, "checked", side_effect=check):
+            for target, error in ((deps, FileNotFoundError()), (lock, PermissionError())):
+                with self.subTest(path=target):
+                    self.assertEqual(guard.trim_tests(root, guard.TRIM_CACHE, idle), 0)
+                    self.assertTrue(exe.exists())
+            target, error = deps, guard.GuardError("Unsafe path")
+            with self.assertRaises(guard.GuardError):
+                guard.trim_tests(root, guard.TRIM_CACHE, idle)
+        self.assertTrue(exe.exists())
+        self.assertEqual(guard.trim_tests(root, guard.TRIM_CACHE, idle), 4)
+
+    @unittest.skipUnless(os.name == "nt", "Windows Cargo artifacts")
     def test_trim_uses_each_profile_lock_and_preserves_release_binaries(self):
         root = self.base / "run"
         target = root / "target"
@@ -176,6 +205,59 @@ assert os.environ['CARGO_INCREMENTAL'] == '0'
         self.assertEqual(self.launch("import sys;sys.exit(17)"), 17)
         self.empty()
         self.assertEqual(self.receipts()[0]["status"], "failed")
+
+    def test_reap_preserves_reports_when_snapshot_fails_after_removal(self):
+        data, lease, path = self.active()
+        (path / "reports" / "native.json").write_text('{"passed":42}')
+        with patch.object(self.store, "snapshot", side_effect=OSError("snapshot unavailable")):
+            with self.assertRaises(OSError):
+                self.store.finish(data, lease, "ok", 0, 0)
+        self.assertFalse(path.exists())
+        with self.store.exclusive():
+            self.assertEqual(self.store.recover(), 1)
+        self.empty()
+        receipt, = self.receipts()
+        self.assertEqual(receipt["status"], "recovered")
+        self.assertEqual(receipt["reports"], {"native.json": {"passed": 42}})
+        self.assertGreater(receipt["removed_bytes"], 0)
+
+    def test_reap_preserves_completed_receipt_if_lease_removal_failed(self):
+        data, lease, path = self.active()
+        (path / "reports" / "native.json").write_text('{"passed":42}')
+        metadata = self.store.leases / (data["id"] + ".json")
+        unlink = Path.unlink
+
+        def deny_metadata_removal(file, *args, **kwargs):
+            if file == metadata:
+                raise PermissionError("busy lease")
+            return unlink(file, *args, **kwargs)
+
+        with patch.object(Path, "unlink", new=deny_metadata_removal):
+            with self.assertRaises(PermissionError):
+                self.store.finish(data, lease, "ok", 0, 0)
+        receipt, = self.receipts()
+        self.assertEqual(receipt["status"], "ok")
+        with self.store.exclusive():
+            self.assertEqual(self.store.recover(), 1)
+        self.empty()
+        self.assertEqual(self.receipts(), [receipt])
+
+    def test_reap_refuses_unverified_pending_reports_before_deleting(self):
+        data, lease, path = self.active()
+        (path / "reports" / "native.json").write_text("42")
+        with patch.object(guard, "remove_owned", side_effect=PermissionError("busy run")):
+            with self.assertRaises(PermissionError):
+                self.store.finish(data, lease, "ok", 0, 0)
+        file = self.store.reports / (data["id"] + ".json")
+        pending = guard.read_json(file)
+        with patch.object(guard, "REPORT_BYTES", 64):
+            for change in ({"directory": [0, 0]}, {"reports": {"../outside.json": 1}},
+                           {"reports": {f"{i}.json": 1 for i in range(17)}},
+                           {"reports": {"large.json": "x" * 65}}):
+                guard.atomic_json(file, {**pending, **change})
+                with self.store.exclusive(), self.assertRaises(guard.GuardError):
+                    self.store.recover()
+                self.assertTrue(path.exists())
 
     def test_refuse_before_spawning_and_preserve_other_areas(self):
         outside = self.repo / "rust" / "target" / "qa-20" / "rust" / "target"
