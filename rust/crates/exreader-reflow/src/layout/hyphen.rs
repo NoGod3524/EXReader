@@ -649,13 +649,16 @@ impl FlowBuilder<'_> {
         let line = self.scalars(items, cursor..end, control);
         let text: String = line.iter().map(|s| s.ch).collect();
         let map = text_analyze(&text)?;
+        let mut head = text.len();
         for (scalar, (byte, _)) in line.iter().zip(text.char_indices()) {
             if range.contains(&scalar.item) && !scalar.inside {
                 let item = &mut items[scalar.item];
                 item.glyph.boundaries = u32::from(map[byte]);
                 item.break_ok = map[byte] & crate::text::BOUNDARY_LINE != 0;
+                head = head.min(byte);
             }
         }
+        self.protect_spaces(&mut items[range], &text[..head]);
         Ok(())
     }
 

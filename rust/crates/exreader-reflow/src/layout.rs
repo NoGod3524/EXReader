@@ -5155,7 +5155,9 @@ impl<'a> FlowBuilder<'a> {
                 run.text.len()
             };
             let slice = &run.text[local_b..slice_end];
-            let is_rtl = !vertical && (eff_level & 1) == 1;
+            // Rotated text keeps its direction in a column.
+            let rotated = orientation.is_none_or(|o| o == ColumnOrientation::Rotated);
+            let is_rtl = rotated && (eff_level & 1) == 1;
             let base_flags = (u32::from(run.style.bold) * GLYPH_BOLD)
                 | (u32::from(run.style.italic) * GLYPH_ITALIC)
                 | (u32::from(run.style.underline) * GLYPH_UNDERLINE)

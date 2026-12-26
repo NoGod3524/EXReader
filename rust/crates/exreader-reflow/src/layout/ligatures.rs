@@ -143,6 +143,7 @@ impl Display {
             item.no_end = is_kinsoku_no_end(ch);
             out.push(item);
         }
+        builder.protect_spaces(&mut out, "");
         Ok(out)
     }
 }
@@ -163,7 +164,8 @@ pub(super) type Sides = (Range<usize>, Vec<PlacedGlyphItem>, Vec<PlacedGlyphItem
 impl FlowBuilder<'_> {
     /// Shape both sides of a break again, from the start of the run in the
     /// line to its next line-breaking opportunity. The result names the items
-    /// which both sides replace. Runs of simple fonts have no context.
+    /// which both sides replace. Runs of simple fonts have no context,
+    /// and neither has a replacement in another script or face.
     pub(super) fn reshape_break(
         &self,
         items: &[PlacedGlyphItem],
@@ -200,6 +202,16 @@ impl FlowBuilder<'_> {
         let base = run[0].glyph.start;
         let end = run[run.len() - 1].glyph.end;
         let [start, point, finish] = cut.source;
+        let script = |cp: u32| line_shape::script_of(cp);
+        let own = line_shape::scalars(run).find_map(script);
+        let foreign = |ch: char| {
+            script(u32::from(ch)).is_some_and(|s| Some(s) != own)
+                || !font.has_glyph(index, u32::from(ch))
+        };
+        let mut inserted = cut.choice.before.chars().chain(cut.choice.after.chars());
+        if inserted.any(foreign) {
+            return Ok(None);
+        }
         if cut.items.start < low
             || cut.items.end > high
             || base > start
@@ -236,7 +248,16 @@ impl FlowBuilder<'_> {
         right.generated(&cut.choice.after, point, finish);
         right.original(&text[finish - base..], finish);
         let context = line_shape::joining(line_shape::scalars(&items[high..]));
-        let after = right.shape(self, run, anchor, [0, context], control)?;
+        let mut after = right.shape(self, run, anchor, [0, context], control)?;
+        if point == finish {
+            // An insertion shares the source cluster of the text behind it.
+            let inserted = |it: &&mut PlacedGlyphItem| it.glyph.cluster_start == point;
+            let ends = after.iter_mut().filter(inserted);
+            let end = ends.map(|it| it.glyph.cluster_end).max();
+            for it in after.iter_mut().filter(inserted) {
+                it.glyph.cluster_end = end.unwrap_or(point);
+            }
+        }
         Ok(Some((low..high, before, after)))
     }
 }
