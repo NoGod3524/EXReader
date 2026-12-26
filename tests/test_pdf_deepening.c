@@ -115,7 +115,7 @@ static void repeated_search_cost(void) {
 }
 /* Every continued result must equal the same query on a fresh document. */
 static void repeated_search_equivalence(void) {
-  static const char *const text[]={"","xab","","","cab","\xc3\xa9" "abc","","ab","c","ca","bcaf\xc3\xa9","\xc3\xa9","aaaa",""};
+  static const char *const text[]={"","xab","","","cab",("\xc3\xa9" "abc"),"","ab","c","ca","bcaf\xc3\xa9","\xc3\xa9","aaaa",""};
   static const char *const needles[]={"abc","a","aa","\xc3\xa9","\xc3\xa9\xc3\xa9","bcab","missing"};
   static host_book b; exr_fixed_document *d,*fresh; exr_search_match m,expected; size_t i,step,offset,hits=0;
   b.count=sizeof(text)/sizeof(*text); b.fail=SIZE_MAX; for(i=0;i<b.count;i++) b.pages[i]=text[i];
