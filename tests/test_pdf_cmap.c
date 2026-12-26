@@ -128,6 +128,86 @@ static void simple_font_codespaces(void) {
     CHECK(exr_pdf_cmap_parse_width(text,strlen(text),1,NULL,&map,&error)==EXR_FORMAT && !map);
   }
 }
+/* Parse one bfchar block of consecutive codes mapped from U+0100.
+   A row replaces the pair at one index. */
+static exr_status byte_table(const char *space,unsigned declared,unsigned rows,unsigned at,const char *row,
+                             const char *tail,int fixed,exr_pdf_cmap **map) {
+  char text[16384]; unsigned i;
+  size_t n=(size_t)snprintf(text,sizeof(text),"%s%s %u beginbfchar ",START,space,declared);
+  for(i=0;i<rows;i++) {
+    if(row && i==at) n+=(size_t)snprintf(text+n,sizeof(text)-n,"%s ",row);
+    else n+=(size_t)snprintf(text+n,sizeof(text)-n,"<%02X> <%04X> ",i&255,i+256);
+  }
+  n+=(size_t)snprintf(text+n,sizeof(text)-n,"%s%s",tail,END); CHECK(n<sizeof(text));
+  *map=NULL;
+  return (fixed ? exr_pdf_cmap_parse_fixed : exr_pdf_cmap_parse_width)(text,n,1,NULL,map,&error);
+}
+static void byte_table_code(exr_pdf_cmap *map,unsigned code) {
+  unsigned char byte=(unsigned char)code; char text[2];
+  text[0]=(char)(0xc0|((code+256)>>6)); text[1]=(char)(0x80|((code+256)&63));
+  mapped(map,&byte,1,code,text,2);
+}
+static void complete_byte_tables(void) {
+  #define SPACE(first,last) "1 begincodespacerange <" first "> <" last "> endcodespacerange"
+  static const char full[]=SPACE("00","FF"),part[]=SPACE("00","96"),end[]="endbfchar";
+  /* Block lengths on both sides of each 100-pair batch. */
+  static const unsigned sizes[]={101,127,128,151,200,201,255,256};
+  static const struct { const char *space; unsigned declared,rows,at; const char *row,*tail; } invalid[]={
+    {part,151,150,0,NULL,end},{part,151,152,0,NULL,end},{part,151,100,0,NULL,end},
+    {full,256,255,0,NULL,end},{full,256,257,0,NULL,end},{full,256,200,0,NULL,end},
+    {part,150,150,0,NULL,end},{part,152,152,0,NULL,end},{part,256,256,0,NULL,end},
+    {full,101,101,0,NULL,end},{full,128,128,0,NULL,end},{full,151,151,0,NULL,end},
+    {full,255,255,0,NULL,end},{full,257,257,0,NULL,end},{full,65536,256,0,NULL,end},
+    {"",256,256,0,NULL,end},{SPACE("01","97"),151,151,0,NULL,end},
+    {SPACE("0000","FFFF"),256,256,0,NULL,end},{SPACE("0000","0096"),151,151,0,NULL,end},
+    {SPACE("00","96") " " SPACE("97","FF"),151,151,0,NULL,end},
+    {"2 begincodespacerange <00> <7F> <80> <FF> endcodespacerange",256,256,0,NULL,end},
+    {"2 begincodespacerange <00> <FF> <0100> <FFFF> endcodespacerange",256,256,0,NULL,end},
+    /* Repeated, missing, wide and unordered codes. */
+    {part,151,151,100,"<63> <0163>",end},{part,151,151,100,"<63> <FFFD>",end},
+    {part,151,151,3,"<04> <0104>",end},{part,151,151,150,"<97> <0197>",end},
+    {part,151,151,120,"<0078> <0178>",end},{part,151,150,149,"<96> <0196> <95> <0195>",end},
+    /* Invalid operands before and after the first batch. */
+    {part,151,151,50,"<32> 306",end},{part,151,151,50,"<32> <D800>",end},
+    {part,151,151,120,"<78> 376",end},{part,151,151,120,"<78> [<0178>]",end},
+    {part,151,151,120,"<78> <D800>",end},{part,151,151,120,"<78> <78>",end},
+    {part,151,151,120,"/x <0178>",end},{part,151,151,120,"<78>",end},
+    {part,151,151,0,NULL,"endbfrange"},{part,151,151,0,NULL,""},
+    {part,151,151,0,NULL,"endbfchar 1 beginbfchar <41> <0058> endbfchar"}
+  };
+  static const char *other[]={
+    START SPACE("00","96") " 151 beginbfrange <00> <96> <0100> endbfrange" END,
+    START "151 begincodespacerange <00> <96> endcodespacerange 1 beginbfchar <41> <0041> endbfchar" END
+  };
+  char space[64],twice[4096]; exr_pdf_cmap *map=NULL; unsigned i,code; size_t n;
+  for(i=0;i<sizeof(sizes)/sizeof(*sizes);i++) {
+    snprintf(space,sizeof(space),"1 begincodespacerange <00> <%02X> endcodespacerange",sizes[i]-1);
+    /* Only the known byte encoding of a simple font allows the length. */
+    CHECK(byte_table(space,sizes[i],sizes[i],0,NULL,end,0,&map)==EXR_FORMAT && !map);
+    OK(byte_table(space,sizes[i],sizes[i],0,NULL,end,1,&map));
+    for(code=0;code<sizes[i];code++) byte_table_code(map,code);
+    for(;code<256;code++) CHECK(exr_pdf_cmap_simple_gap(map,code));
+    exr_pdf_cmap_free(map);
+  }
+  for(i=0;i<sizeof(invalid)/sizeof(*invalid);i++)
+    CHECK(byte_table(invalid[i].space,invalid[i].declared,invalid[i].rows,invalid[i].at,invalid[i].row,
+                     invalid[i].tail,1,&map)==EXR_FORMAT && !map);
+  for(i=0;i<sizeof(other)/sizeof(*other);i++)
+    CHECK(exr_pdf_cmap_parse_fixed(other[i],strlen(other[i]),1,NULL,&map,&error)==EXR_FORMAT && !map);
+  n=(size_t)snprintf(twice,sizeof(twice),"endbfchar 151 beginbfchar ");
+  for(i=0;i<151;i++) n+=(size_t)snprintf(twice+n,sizeof(twice)-n,"<%02X> <%04X> ",i,i+256);
+  snprintf(twice+n,sizeof(twice)-n,"endbfchar");
+  CHECK(byte_table(part,151,151,0,NULL,twice,1,&map)==EXR_FORMAT && !map);
+  /* An empty target is valid, and later blocks keep the ordinary rules. */
+  OK(byte_table(part,151,151,100,"<64> <>","endbfchar 1 beginbfchar <41> <FFFD> endbfchar",1,&map));
+  mapped(map,"d",1,100,"",0); byte_table_code(map,65); byte_table_code(map,150);
+  exr_pdf_cmap_free(map);
+  /* The seven-bit table never required an order. */
+  OK(byte_table(SPACE("00","7F"),128,127,126,"<7F> <017F> <7E> <017E>",end,1,&map));
+  byte_table_code(map,126); byte_table_code(map,127);
+  exr_pdf_cmap_free(map);
+  #undef SPACE
+}
 int main(void) {
   {
     #define ONE_MAP " 1 begincodespacerange <00><ff> endcodespacerange 1 beginbfchar <41><0041> endbfchar "
@@ -210,6 +290,7 @@ int main(void) {
   CHECK(exr_pdf_cmap_parse(NULL,1,NULL,&map,&error)==EXR_ARGUMENT && !map);
   CHECK(exr_pdf_cmap_parse(START END,strlen(START END),NULL,NULL,&error)==EXR_ARGUMENT);
   simple_font_codespaces();
+  complete_byte_tables();
   recovered_targets();
   engineering_codespaces();
   exr_pdf_cmap_free(NULL); printf("%u native PDF ToUnicode checks passed\n",checks); return 0;

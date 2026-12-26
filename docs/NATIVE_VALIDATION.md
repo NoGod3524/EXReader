@@ -1046,6 +1046,15 @@ codespaces, records, destination sizes and total payload; parsing supports cance
 The shared syntax walker allows larger CMap operand groups while page content retains its
 64-operand limit. No PostScript is executed.
 
+Some producers write a complete simple-font byte table in one `beginbfchar`
+block. For a font known to use one-byte codes, the reader accepts 101–256
+pairs when the sole declared codespace runs from zero through the final
+code and the pair count exactly fills that space. The new cases require
+consecutive codes in ascending order. The existing 128-entry compatibility
+rule still accepts other orders. The parser checks destinations and counts
+across 100-pair batches, including the last partial batch. The exception
+does not raise limits for `bfrange`, generic maps or content operators.
+
 `native-pdf-cmap` covers mixed code widths, surrogate pairs, ligatures, array/compact ranges,
 byte carry, null/empty destinations, missing codes, adjacent codespaces, UINT32_MAX source
 codes, 100-record blocks, malformed input and cancellation. The external RFC 9110 verification
