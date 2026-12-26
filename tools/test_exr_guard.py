@@ -39,11 +39,32 @@ class Sandbox(unittest.TestCase):
             os.utime(f, (1_700_000_000, 1_700_000_000))
         fresh = deps / "fresh-a123456789abcdef.exe"
         fresh.touch()
-        self.assertEqual(guard.trim_tests(root, 10 * guard.GIB - 1), 0)
-        self.assertEqual(guard.trim_tests(root, 10 * guard.GIB), 6)
+        idle = types.SimpleNamespace(may_run=lambda names: False)
+        self.assertEqual(guard.trim_tests(root, 10 * guard.GIB - 1, idle), 0)
+        # Test dispatch continues after Cargo releases its build lock. Pending
+        # programs can be much older than the two-minute cooldown.
+        for process in ("cargo.exe", "cargo-nextest.exe"):
+            running = types.SimpleNamespace(may_run=lambda names: process in names)
+            self.assertEqual(guard.trim_tests(root, 10 * guard.GIB, running), 0)
+            self.assertTrue(exe.exists() and pdb.exists())
+        self.assertEqual(guard.trim_tests(root, 10 * guard.GIB, None), 0)
+        self.assertEqual(guard.trim_tests(root, 10 * guard.GIB, idle), 6)
         self.assertFalse(exe.exists() or pdb.exists())
         self.assertTrue(fresh.exists() and (deps / "user.exe").exists() and (deps / "keep.rlib").exists())
         self.assertEqual(lock.stat().st_size, 0)
+
+    @unittest.skipUnless(os.name == "nt", "Windows job membership")
+    def test_job_checks_only_its_own_children_before_trim(self):
+        record, lock, path = self.active()
+        tree = guard.Tree()
+        self.addCleanup(tree.close)
+        tree.start([*PY, "-c", "import time; time.sleep(60)"], self.store.child_env(record))
+        self.assertTrue(tree.job.may_run({Path(sys.executable).name.lower()}))
+        self.assertFalse(tree.job.may_run({"cargo.exe"}))
+        with patch.object(tree.job, "query", return_value=False):
+            self.assertTrue(tree.job.may_run({"cargo.exe"}))
+        tree.close()
+        self.store.finish(record, lock, "cancelled", 130, 0)
 
     def setUp(self):
         self.inside_pool = bool(os.environ.get("EXR_RUN_DIR"))

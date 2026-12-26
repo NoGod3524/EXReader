@@ -40,6 +40,10 @@ class WindowsJob:
         set_info = api("SetInformationJobObject", w.BOOL, w.HANDLE, ctypes.c_int,
                        w.LPVOID, w.DWORD)
         self.assign = api("AssignProcessToJobObject", w.BOOL, w.HANDLE, w.HANDLE)
+        self.query = api("QueryInformationJobObject", w.BOOL, w.HANDLE, ctypes.c_int,
+                         w.LPVOID, w.DWORD, w.LPVOID)
+        self.image = api("QueryFullProcessImageNameW", w.BOOL, w.HANDLE, w.DWORD,
+                         w.LPWSTR, ctypes.POINTER(w.DWORD))
         self.open_process = api("OpenProcess", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
         self.close_handle = api("CloseHandle", w.BOOL, w.HANDLE)
         self.handle = create(None, None)
@@ -61,6 +65,35 @@ class WindowsJob:
                 raise ctypes.WinError(ctypes.get_last_error())
         finally:
             self.close_handle(handle)
+
+    def may_run(self, names):
+        """Defer optional cleanup if we cannot inspect this job's entire process list."""
+        from ctypes import wintypes as w
+
+        class Members(ctypes.Structure):
+            _fields_ = [("assigned", w.DWORD), ("listed", w.DWORD),
+                        ("ids", ctypes.c_size_t * 512)]
+
+        members = Members()
+        # JobObjectBasicProcessIdList lists this job only, including grandchildren.
+        if not self.query(self.handle, 3, ctypes.byref(members), ctypes.sizeof(members), None):
+            return True
+        if members.assigned != members.listed or members.listed > len(members.ids):
+            return True
+        path = ctypes.create_unicode_buffer(32768)
+        for pid in members.ids[:members.listed]:
+            handle = self.open_process(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return True
+            try:
+                length = w.DWORD(len(path))
+                if not self.image(handle, 0, path, ctypes.byref(length)):
+                    return True
+                if Path(path.value).name.lower() in names:
+                    return True
+            finally:
+                self.close_handle(handle)
+        return False
 
     def close(self):
         if self.handle:

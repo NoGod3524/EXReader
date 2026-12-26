@@ -515,7 +515,7 @@ def check_command(argv, directory):
             raise GuardError("Run CMake and CTest in a script using EXR_QA_DIR for the build tree")
 
 
-def trim_tests(path, cache):
+def trim_tests(path, cache, job):
     """Only prune idle, reproducible Windows test executables and their symbols."""
     if cache < TRIM_CACHE or os.name != "nt":
         return 0
@@ -534,6 +534,10 @@ def trim_tests(path, cache):
     try:
         with lock.open("r+b", buffering=0) as handle:
             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            # Cargo can drop its build lock while it is still starting tests.
+            # Check the job under that lock so a new build cannot race the scan.
+            if job is None or job.may_run({"cargo.exe", "cargo-nextest.exe"}):
+                return 0
             for exe in deps.glob("*.exe"):
                 if not re.fullmatch(r"[\w-]+-[0-9a-f]{16}", exe.stem):
                     continue
@@ -583,7 +587,7 @@ def run(store, agent, argv):
             store.enforce(sample)
             if sample["cache"] >= TRIM_CACHE and time.monotonic() >= next_trim:
                 store.info(key)
-                trim_tests(path, sample["cache"])
+                trim_tests(path, sample["cache"], tree.job)
                 next_trim = time.monotonic() + 15
             if tree.proc.poll() is not None:
                 sample = store.snapshot(live=True)
