@@ -734,6 +734,11 @@ exr_status exr_xml_resource(const exr_document *index, size_t resource, const ch
   *out = doc;
   return EXR_OK;
 }
+/* Stylesheets and images are looked up by path and can never enter the spine,
+   so several manifest IDs for one such file are harmless while reading. */
+static int epub_alias_type(const char *type) {
+  return !strcmp(type, "text/css") || !strncmp(type, "image/", 6);
+}
 /* Build the reading order without extracting XHTML. Missing or damaged chapter
    members are reported only when that chapter is requested. */
 static exr_status strict_fail(exr_error *e, const char *member, const char *expected, const char *found);
@@ -810,7 +815,10 @@ static exr_status epub_metadata(exr_document *d, archive *z, int strict, const c
       goto done;
     }
     for (j = 0; j < i; j++)
-      if (!strcmp(d->resources[j].id, p.items[i].id) || !strcmp(d->resources[j].path, path)) {
+      if (!strcmp(d->resources[j].id, p.items[i].id) ||
+          (!strcmp(d->resources[j].path, path) &&
+           (strict || !epub_alias_type(p.items[i].media_type) ||
+            strcmp(d->resources[j].media_type, p.items[i].media_type)))) {
         result = exr_fail(e, EXR_FORMAT, "Duplicate EPUB manifest resource");
         goto done;
       }

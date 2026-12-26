@@ -333,6 +333,13 @@ static exr_status export_package(const exr_document *d, const exr_control *contr
     if (j && !strcmp(members[j-1].path,path)) {
       member *previous=&members[j-1];
       if (previous->resource!=SIZE_MAX && members[i].resource!=SIZE_MAX) {
+        /* Manifest aliases accepted by the reader share one archive member, so
+           the exported package lists it once and keeps the cover role. */
+        if (!d->resource_data && !strcmp(previous->media,members[i].media)) {
+          if (!*previous->properties || property(members[i].properties,"cover-image"))
+            previous->properties=members[i].properties;
+          continue;
+        }
         w.status=exr_fail(e,EXR_FORMAT,"Conflicting resource paths"); goto failed;
       }
       if ((previous->resource!=SIZE_MAX && previous->chapter==SIZE_MAX && strcmp(previous->media,"application/xhtml+xml")) ||
