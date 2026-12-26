@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
-//! Normal grayscale grid fitting for outlines without a native hint program.
-//! Swash uses horizontal LCD metrics, which disable stem adjustment. Keep
-//! its rasterizer, but draw automatic hints for a single-channel surface.
+//! Normal grayscale grid fitting. Swash hints for horizontal LCD rendering,
+//! which disables stem adjustment and is visible to font programs. Keep its
+//! rasterizer, but draw hinted outlines for a single-channel surface.
+use crate::text::pixel_metrics::painted_hints;
 use skrifa::{
     FontRef, GlyphId, MetadataProvider,
-    instance::{LocationRef, NormalizedCoord, Size},
-    outline::{DrawSettings, Engine, HintingInstance, OutlinePen},
+    instance::NormalizedCoord,
+    outline::{DrawSettings, HintingInstance, OutlinePen},
 };
 use swash::zeno::{Point, Verb};
 
@@ -39,24 +40,14 @@ impl Gray {
         let pos = if let Some(pos) = hit {
             pos
         } else {
-            let instance = if glyphs.prefer_interpreter() || glyphs.require_interpreter() {
-                None
-            } else {
-                let coords = font
-                    .normalized_coords(index)
-                    .unwrap_or_default()
-                    .iter()
-                    .copied()
-                    .map(NormalizedCoord::from_bits)
-                    .collect::<Vec<_>>();
-                HintingInstance::new(
-                    &glyphs,
-                    Size::new(size),
-                    LocationRef::new(&coords),
-                    Engine::Auto(None),
-                )
-                .ok()
-            };
+            let coords = font
+                .normalized_coords(index)
+                .unwrap_or_default()
+                .iter()
+                .copied()
+                .map(NormalizedCoord::from_bits)
+                .collect::<Vec<_>>();
+            let instance = painted_hints(&face, size, &coords);
             if self.instances.len() >= 4 {
                 self.instances.remove(0);
             }

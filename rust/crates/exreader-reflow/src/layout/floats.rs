@@ -252,7 +252,6 @@ impl FlowBuilder<'_> {
                 inline_start: box_x,
                 inline_size: outer_w,
                 start_pos: box_y,
-                first_page: true,
                 box_insert_at: self.boxes.len(),
                 st: st.clone(),
             };
@@ -629,7 +628,6 @@ impl FlowBuilder<'_> {
                     inline_start: flow.x,
                     inline_size: flow.width,
                     start_pos: y,
-                    first_page: first || can_use_compact_border(style.borders).is_some(),
                     box_insert_at: self.boxes.len(),
                     st: style.clone(),
                 },

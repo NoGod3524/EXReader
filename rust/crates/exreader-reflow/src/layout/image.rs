@@ -120,7 +120,7 @@ impl FlowBuilder<'_> {
         let mut width = (avail_w - around).max(1.);
 
         self.cursor_block += margin[0];
-        if self.block_needs_break(st.display, 0., inset[0] + inset[2]) {
+        if self.block_needs_break(0., inset[0] + inset[2]) {
             self.advance_floats(control)?;
         }
         self.open_page_at(node);
@@ -136,7 +136,7 @@ impl FlowBuilder<'_> {
             x = left + margin[3] + inset[3];
             width = (room - around).max(1.);
         }
-        let boxed = (inset[2] > 0. && self.paginated_epub())
+        let boxed = (inset[2] > 0. && self.allow_breaks)
             || st.background != 0
             || st.borders.iter().any(|b| border_width(*b) > 0.);
         if boxed {
@@ -145,7 +145,6 @@ impl FlowBuilder<'_> {
                 inline_start: x - inset[3],
                 inline_size: width + inset[1] + inset[3],
                 start_pos: self.cursor_block,
-                first_page: true,
                 box_insert_at: self.boxes.len(),
                 st: st.clone(),
             });

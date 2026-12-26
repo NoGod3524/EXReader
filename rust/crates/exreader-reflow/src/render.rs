@@ -26,7 +26,7 @@ use exreader_core::bitmap::{Bitmap, PixelFormat};
 use exreader_core::error::{Control, Error, Result, Stage, Status, check_cancelled, poll_control};
 use swash::scale::image::{Content, Image as SwashImage};
 use swash::scale::{ScaleContext, Source};
-use swash::zeno::{Angle, Format as ZenoFormat, Mask, Origin, Transform, Vector};
+use swash::zeno::{Angle, Format as ZenoFormat, Mask, Origin, Placement, Transform, Vector};
 
 use crate::graphics::{Canvas, CanvasConfig};
 use crate::layout::{
@@ -801,7 +801,7 @@ fn draw_ink(
     let sub_x = ((origin_x - origin_x.floor()) * 4.).round() as i8;
     let sub_y = ((origin_y - origin_y.floor()) * 4.).round() as i8;
     let intrinsic = !outline_only && font.is_color_face(face_idx);
-    let embolden = fake_bold && !vertical && !font.is_color_face(face_idx);
+    let embolden = fake_bold && !font.is_color_face(face_idx);
     let key = GlyphCacheKey {
         font_index: face_idx,
         glyph_id: g.glyph,
@@ -924,26 +924,37 @@ fn rasterize_glyph_swash(
     fake_italic: bool,
     embolden: bool,
 ) -> Result<Option<SwashImage>> {
+    if let Some(mut bitmap) = font.embedded_bitmap(face_idx, g.glyph, g.size) {
+        if embolden {
+            bitmap.embolden(g.size);
+        }
+        return Ok(Some(turned_mask(
+            bitmap.data,
+            Placement {
+                left: bitmap.left,
+                top: bitmap.top,
+                width: bitmap.width,
+                height: bitmap.height,
+            },
+            sideways,
+        )));
+    }
+    let size = font.painted_size(face_idx, g.size).max(1.);
     let src = font.source(face_idx)?;
     let gid = u16::try_from(g.glyph).map_err(|_| Error::argument("Glyph index out of range"))?;
     // Rotate grid-aligned coverage bytes after scan conversion to
     // preserve the same edge quantization in either writing direction.
-    let rotate_mask = sideways && !fake_italic && sub_x == 0 && sub_y == 0;
-    let transform = match (sideways && !rotate_mask, fake_italic) {
-        (true, true) => Some(
-            Transform::skew(Angle::from_degrees(14.0), Angle::from_degrees(0.0))
-                .then_rotate(Angle::from_degrees(-90.0)),
-        ),
-        (true, false) => Some(Transform::rotation(Angle::from_degrees(-90.0))),
-        (false, _) => None,
-    };
+    // Synthetic styles are applied before that rotation.
+    let rotate_mask = sideways && sub_x == 0 && sub_y == 0;
+    let transform =
+        (sideways && !rotate_mask).then(|| Transform::rotation(Angle::from_degrees(-90.0)));
     // Page Y increases downwards, but the outline mask has a bottom-left
     // origin. A positive fractional baseline moves ink down the page.
     let offset = Vector::new(f32::from(sub_x) * 0.25, -f32::from(sub_y) * 0.25);
     let fitted = if gid == 0 {
         None
     } else {
-        scale_ctx.gray.path(font, face_idx, g.size.max(1.), gid)
+        scale_ctx.gray.path(font, face_idx, size, gid)
     };
     if !embolden
         && !fake_italic
@@ -965,7 +976,7 @@ fn rasterize_glyph_swash(
         scale_ctx
             .swash
             .builder_with_id(swash_font, scale_id)
-            .size(g.size.max(1.0))
+            .size(size)
             .hint(hint)
             .normalized_coords(coords)
             .build()
@@ -992,7 +1003,7 @@ fn rasterize_glyph_swash(
     // translates a rectangular fallback, finish grid-fitting the nearer
     // horizontal edge, preserving the distance between both edges.
     if gid == 0
-        && !sideways
+        && (!sideways || rotate_mask)
         && let [a, b, c, d] = outline.points_mut()
         && a.y.to_bits() == b.y.to_bits()
         && c.y.to_bits() == d.y.to_bits()
@@ -1004,7 +1015,7 @@ fn rasterize_glyph_swash(
         let mut plain = scale_ctx
             .swash
             .builder_with_id(swash_font, scale_id)
-            .size(g.size.max(1.))
+            .size(size)
             .hint(false)
             .normalized_coords(coords)
             .build();
@@ -1027,7 +1038,7 @@ fn rasterize_glyph_swash(
         let radius = (crate::text::embolden_strength(g.size) * 32.).floor() / 64.;
         outline.embolden(radius, radius);
     }
-    if fake_italic && !sideways {
+    if fake_italic {
         for p in outline.points_mut() {
             p.x += (p.y * 64. * (f32::from(0x366a_u16) / 65_536.)).round() / 64.;
         }
@@ -1036,12 +1047,11 @@ fn rasterize_glyph_swash(
         outline.transform(&transform);
     }
     if fake_italic
-        && !sideways
         && sub_x == 0
         && sub_y == 0
         && let Some(image) = stem::mask(outline.points_mut())
     {
-        return Ok(Some(image));
+        return Ok(Some(turned_mask(image.data, image.placement, rotate_mask)));
     }
     scan_mask(outline.path(), offset, rotate_mask)
 }
@@ -1061,8 +1071,13 @@ fn scan_mask(
     if too_large {
         return Err(Error::limit("Outline raster exceeds glyph surface limits"));
     }
-    let (mut data, mut placement) = mask.render();
-    if rotate_mask {
+    let (data, placement) = mask.render();
+    Ok(Some(turned_mask(data, placement, rotate_mask)))
+}
+
+/// A finished coverage mask, turned clockwise for a column if requested.
+fn turned_mask(mut data: Vec<u8>, mut placement: Placement, rotate: bool) -> SwashImage {
+    if rotate {
         let (w, h) = (placement.width as usize, placement.height as usize);
         let mut rotated = vec![0; data.len()];
         for row in 0..h {
@@ -1079,12 +1094,12 @@ fn scan_mask(
         );
         std::mem::swap(&mut placement.width, &mut placement.height);
     }
-    Ok(Some(SwashImage {
+    SwashImage {
         data,
         placement,
         source: Source::Outline,
         content: Content::Mask,
-    }))
+    }
 }
 
 fn blit_swash_image(

@@ -37,8 +37,7 @@ use crate::text::{
     BOUNDARY_GRAPHEME, BOUNDARY_LINE, BOUNDARY_MANDATORY, BidiAnalysis, FontSet, GLYPH_BOLD,
     GLYPH_COMBINED, GLYPH_HIDDEN, GLYPH_ITALIC, GLYPH_MISSING, GLYPH_SHAPED, GLYPH_SIDEWAYS,
     GLYPH_STRIKE, GLYPH_UNDERLINE, GLYPH_VERTICAL, Glyph, Hyphenator, ShapeOptions,
-    TextOrientation, WritingMode, is_kinsoku_no_end, is_kinsoku_no_start,
-    is_vertical_upright_default, text_analyze,
+    TextOrientation, WritingMode, is_kinsoku_no_end, is_kinsoku_no_start, text_analyze,
 };
 
 /// Image placeholder flag on [`LayoutBox`] (`flags & 1`).
@@ -1753,7 +1752,6 @@ struct OpenBlockBox {
     inline_start: f32,
     inline_size: f32,
     start_pos: f32,
-    first_page: bool,
     box_insert_at: usize,
     st: ComputedStyle,
 }
@@ -2971,11 +2969,7 @@ impl<'a> FlowBuilder<'a> {
             let p_be = if rl { pad_l } else { pad_r };
             let (box_y, box_h) =
                 Self::vertical_inline_box(&st, avail_x, avail_w, pad_t + pad_b, m_top, m_bot);
-            let min_bs = match st.width {
-                CssLength::Px(v) if v > 0.0 => v + p_bs + p_be,
-                CssLength::Percent(p) if p > 0.0 => self.content_w * p / 100.0 + p_bs + p_be,
-                _ => 0.0,
-            };
+            let min_bs = self.reflow_block_extent(st.width, self.content_w, p_bs + p_be);
             (
                 m_bs,
                 m_be,
@@ -2996,7 +2990,7 @@ impl<'a> FlowBuilder<'a> {
             let m_right = st.margin[1].max(0.0);
             let (box_x, box_w) =
                 Self::horizontal_inline_box(&st, avail_x, avail_w, pad_l + pad_r, m_left, m_right);
-            let min_bs = self.reflow_block_height(&st, pad_t + pad_b);
+            let min_bs = self.reflow_block_extent(st.height, self.content_h, pad_t + pad_b);
             (
                 m_top,
                 m_bot,
@@ -3014,11 +3008,11 @@ impl<'a> FlowBuilder<'a> {
         if mt > 0.0 {
             self.cursor_block += mt;
         }
-        let has_box = (pad_blk_end > 0. && self.paginated_epub())
+        let has_box = (pad_blk_end > 0. && self.allow_breaks)
             || st.display == CssDisplay::TableCell
             || st.background != 0
             || st.borders.iter().any(|b| border_width(*b) > 0.0);
-        if self.block_needs_break(st.display, min_block_size, pad_blk_start + pad_blk_end) {
+        if self.block_needs_break(min_block_size, pad_blk_start + pad_blk_end) {
             self.advance_floats(control)?;
         }
         self.open_page_at(node_idx);
@@ -3030,7 +3024,6 @@ impl<'a> FlowBuilder<'a> {
                 inline_start: box_inline_start,
                 inline_size: box_inline_size,
                 start_pos,
-                first_page: true,
                 box_insert_at: self.boxes.len(),
                 st: st.clone(),
             });
@@ -3226,22 +3219,14 @@ impl<'a> FlowBuilder<'a> {
         }
     }
 
-    fn reflow_block_height(&self, style: &ComputedStyle, insets: f32) -> f32 {
-        // Paginated EPUB blocks grow with their contents. This includes
-        // empty blocks and runs of markup breaks, which have no line box.
-        // Fixed positioning and local layout still use declared heights.
-        if !self.honor_absolute
-            && self.allow_breaks
-            && self
-                .source
-                .image_document()
-                .is_some_and(|doc| doc.format() == exreader_core::error::Format::Epub)
-        {
-            return 0.;
-        }
-        match style.height {
+    fn reflow_block_extent(&self, declared: CssLength, basis: f32, insets: f32) -> f32 {
+        // Reflowed blocks grow with their contents. This includes empty
+        // blocks and runs of markup breaks, which have no line box.
+        // Fixed positioning still uses declared heights.
+        match declared {
+            _ if !self.honor_absolute => 0.,
             CssLength::Px(v) if v > 0. => v + insets,
-            CssLength::Percent(p) if p > 0. => self.content_h * p / 100. + insets,
+            CssLength::Percent(p) if p > 0. => basis * p / 100. + insets,
             _ => 0.,
         }
     }
@@ -3252,44 +3237,33 @@ impl<'a> FlowBuilder<'a> {
             .is_some_and(|ob| ob.st.display == CssDisplay::TableCell)
     }
 
-    fn block_needs_break(&self, display: CssDisplay, min_size: f32, insets: f32) -> bool {
+    fn block_needs_break(&self, min_size: f32, insets: f32) -> bool {
         if !self.allow_breaks {
             return false;
         }
         // Check after advancing each top margin, including empty blocks.
         // If that step overflowed, resume on a new page with the block's
         // padding and bottom margin still to come.
-        let in_cell = self.inside_flow_cell();
-        let check_insets = display == CssDisplay::TableCell || in_cell || self.paginated_epub();
-        let required = if check_insets {
-            min_size.max(insets) + self.open_bottom_inset()
-        } else {
-            min_size
+        let required = min_size.max(insets);
+        self.margin + self.cursor_block + required
+            > self.margin + self.block_capacity() - self.open_bottom_inset()
+            && (self.has_page_content() || self.cursor_block > self.fragment_top)
+    }
+
+    fn block_end_inset(&self, st: &ComputedStyle) -> f32 {
+        let side = match self.writing_mode {
+            WritingMode::HorizontalTb => 2,
+            WritingMode::VerticalRl => 3,
+            WritingMode::VerticalLr => 1,
         };
-        (required > 0. || check_insets)
-            && self.cursor_block + required > self.block_capacity() + 0.01
-            && (self.has_page_content() || (in_cell && self.cursor_block > self.fragment_top))
+        st.padding[side].max(0.) + border_width(st.borders[side])
     }
 
-    // Even a transparent block can reserve bottom padding on every
-    // fragment. Retain its geometry in the stack but emit no painted box.
-    fn paginated_epub(&self) -> bool {
-        !self.writing_mode.is_vertical()
-            && self.allow_breaks
-            && !self.honor_absolute
-            && self
-                .source
-                .image_document()
-                .is_some_and(|doc| doc.format() == exreader_core::error::Format::Epub)
-    }
-
+    // Padding and borders below every open block stay free on each page.
     fn open_bottom_inset(&self) -> f32 {
-        if self.writing_mode.is_vertical() {
-            return 0.;
-        }
         self.open_blocks
             .iter()
-            .map(|ob| ob.st.padding[2] + border_width(ob.st.borders[2]))
+            .map(|ob| self.block_end_inset(&ob.st))
             .sum()
     }
 
@@ -3301,12 +3275,12 @@ impl<'a> FlowBuilder<'a> {
             return;
         }
         let mut end_pos = self.cursor_block.min(self.block_capacity());
-        if !is_last && !self.writing_mode.is_vertical() {
+        if !is_last {
             let inset: f32 = self
                 .open_blocks
                 .iter()
                 .take_while(|parent| parent.node != ob.node)
-                .map(|parent| parent.st.padding[2] + border_width(parent.st.borders[2]))
+                .map(|parent| self.block_end_inset(&parent.st))
                 .sum();
             end_pos = self.block_capacity() - inset;
         }
@@ -3334,24 +3308,7 @@ impl<'a> FlowBuilder<'a> {
         if bw <= 0.0 || bh <= 0.0 {
             return;
         }
-        let mut borders = ob.st.borders;
-        if vertical {
-            if rl {
-                if !ob.first_page {
-                    borders[1] = BorderSide::default();
-                }
-                if !is_last {
-                    borders[3] = BorderSide::default();
-                }
-            } else {
-                if !ob.first_page {
-                    borders[3] = BorderSide::default();
-                }
-                if !is_last {
-                    borders[1] = BorderSide::default();
-                }
-            }
-        }
+        let borders = ob.st.borders;
         let page = &self.pages[self.current_page_index()];
         let start = page.start;
         let end = page.end.max(start);
@@ -3490,6 +3447,15 @@ impl<'a> FlowBuilder<'a> {
         }
     }
 
+    fn line_metrics(&self, font: &FontSet, face: usize, size: f32) -> Result<(f32, f32)> {
+        // Fixed pages are scaled after placement and keep their fractions.
+        if self.honor_absolute {
+            let m = font.metrics(face)?;
+            return Ok((m.ascent_em * size, m.descent_em.abs() * size));
+        }
+        font.line_metrics(face, size)
+    }
+
     fn has_page_content(&self) -> bool {
         let p = &self.pages[self.current_page_index()];
         p.line_count > 0 || p.box_count > 0
@@ -3533,7 +3499,6 @@ impl<'a> FlowBuilder<'a> {
                 box_count: 0,
             });
             for ob in &mut self.open_blocks {
-                ob.first_page = false;
                 ob.start_pos = 0.0;
                 ob.box_insert_at = 0;
             }
@@ -3552,7 +3517,6 @@ impl<'a> FlowBuilder<'a> {
             box_count: 0,
         });
         for ob in &mut self.open_blocks {
-            ob.first_page = false;
             ob.start_pos = 0.0;
             ob.box_insert_at = next_box_start;
         }
@@ -3825,11 +3789,7 @@ impl<'a> FlowBuilder<'a> {
             let p_be = if rl { pad_l } else { pad_r };
             let (box_y, box_h) =
                 Self::vertical_inline_box(st, avail_x, avail_w, pad_t + pad_b, m_top, m_bot);
-            let min_bs = match st.width {
-                CssLength::Px(v) if v > 0.0 => v + p_bs + p_be,
-                CssLength::Percent(p) if p > 0.0 => self.content_w * p / 100.0 + p_bs + p_be,
-                _ => 0.0,
-            };
+            let min_bs = self.reflow_block_extent(st.width, self.content_w, p_bs + p_be);
             (
                 m_bs,
                 m_be,
@@ -3848,7 +3808,7 @@ impl<'a> FlowBuilder<'a> {
             let m_right = st.margin[1].max(0.0);
             let (box_x, box_w) =
                 Self::horizontal_inline_box(st, avail_x, avail_w, pad_l + pad_r, m_left, m_right);
-            let min_bs = self.reflow_block_height(st, pad_t + pad_b);
+            let min_bs = self.reflow_block_extent(st.height, self.content_h, pad_t + pad_b);
             (
                 m_top,
                 m_bot,
@@ -3865,11 +3825,11 @@ impl<'a> FlowBuilder<'a> {
         if mt > 0.0 {
             self.cursor_block += mt;
         }
-        let has_box = (pad_blk_end > 0. && self.paginated_epub())
+        let has_box = (pad_blk_end > 0. && self.allow_breaks)
             || st.display == CssDisplay::TableCell
             || st.background != 0
             || st.borders.iter().any(|b| border_width(*b) > 0.0);
-        if self.block_needs_break(st.display, min_block_size, pad_blk_start + pad_blk_end) {
+        if self.block_needs_break(min_block_size, pad_blk_start + pad_blk_end) {
             self.advance_floats(control)?;
         }
         self.open_page_at(node_idx);
@@ -3881,7 +3841,6 @@ impl<'a> FlowBuilder<'a> {
                 inline_start: box_inline_start,
                 inline_size: box_inline_size,
                 start_pos,
-                first_page: true,
                 box_insert_at: self.boxes.len(),
                 st: st.clone(),
             });
@@ -4563,6 +4522,12 @@ impl<'a> FlowBuilder<'a> {
         }
 
         self.protect_spaces(&mut items);
+        // Text after a markup break starts a new boundary context.
+        for i in 1..items.len() {
+            if items[i - 1].mandatory_break && items[i - 1].glyph.start == items[i - 1].glyph.end {
+                items[i].glyph.boundaries &= u32::from(BOUNDARY_GRAPHEME);
+            }
+        }
         if self.streaming {
             let scratch = items.capacity() * size_of::<PlacedGlyphItem>()
                 + items.iter().map(|i| i.style_lang.capacity()).sum::<usize>()
@@ -4889,20 +4854,11 @@ impl<'a> FlowBuilder<'a> {
                 }
                 max_lh = max_lh.max(it.glyph.line_height);
                 if let Some(ref f) = self.font
-                    && let Ok(m) = f.metrics(it.glyph.font_index)
+                    && let Ok((ascent, descent)) =
+                        self.line_metrics(f, it.glyph.font_index, it.glyph.size)
                 {
-                    // Fit ascent and descent separately before projecting
-                    // either kind of line. Fixed pages are scaled later.
-                    let metric = |em: f32| {
-                        let pixels = em * it.glyph.size;
-                        if self.honor_absolute {
-                            pixels
-                        } else {
-                            pixels.ceil()
-                        }
-                    };
-                    max_ascent = max_ascent.max(metric(m.ascent_em));
-                    max_descent = max_descent.max(metric(m.descent_em.abs()));
+                    max_ascent = max_ascent.max(ascent);
+                    max_descent = max_descent.max(descent);
                 } else {
                     max_ascent = max_ascent.max(it.glyph.size * 0.8);
                     max_descent = max_descent.max(it.glyph.size * 0.2);
@@ -5349,10 +5305,29 @@ impl<'a> FlowBuilder<'a> {
             }
         }
         let first_item = out.len();
+        // Rotated text keeps its horizontal shape in a column. Clusters which
+        // rotate only without a vertical alternate are resolved separately.
+        let orientations = if vertical {
+            column_orientations(
+                &chars,
+                &boundaries[para_start..],
+                run.style.text_orientation,
+            )
+        } else {
+            Vec::new()
+        };
         let mut i = 0;
         while i < chars.len() {
             let local_b = chars[i].0;
+            let orientation = orientations.get(i).copied();
             let face_idx = faces.get(i).copied().unwrap_or(0);
+            // OpenType shaping of horizontal text ends at each line-breaking
+            // opportunity. Columns of upright glyphs are shaped as a whole.
+            let segmented = self
+                .font
+                .as_ref()
+                .is_some_and(|f| f.uses_layout_tables(face_idx))
+                && orientation.is_none_or(|o| o == ColumnOrientation::Rotated);
             let level = bidi.scalars().get(scalar_base + i).map_or(0, |s| s.level);
             let eff_level = if level == u32::MAX { 0 } else { level };
             let mut j = i + 1;
@@ -5361,7 +5336,11 @@ impl<'a> FlowBuilder<'a> {
                 let lv2 = bidi.scalars().get(scalar_base + j).map_or(0, |s| s.level);
                 // X9 controls do not start a new directional shaping run.
                 let eff_lv2 = if lv2 == u32::MAX { eff_level } else { lv2 };
-                if fi2 != face_idx || eff_lv2 != eff_level {
+                if fi2 != face_idx
+                    || eff_lv2 != eff_level
+                    || orientations.get(j).copied() != orientation
+                    || (segmented && boundaries[para_start + chars[j].0] & BOUNDARY_LINE != 0)
+                {
                     break;
                 }
                 j += 1;
@@ -5403,23 +5382,21 @@ impl<'a> FlowBuilder<'a> {
                         .filter(|c| matches!(c, '\u{600}'..='\u{8ff}'))
                         .map_or(0, u32::from);
                 }
-                let (shaped, kern) =
-                    line_shape::shape_for_line(font, face_idx, slice, &opts, vertical)?;
-                // Also obtain horizontal shaping when vertical so we detect vert/vrt2
-                // substitution and obtain true rotated horizontal advances for sideways runs.
-                let horiz_shaped = if vertical
-                    && matches!(
-                        run.style.text_orientation,
-                        TextOrientation::Mixed | TextOrientation::Sideways
-                    ) {
-                    let mut h_opts = opts.clone();
-                    h_opts.direction = Direction::Ltr;
-                    Some(line_shape::shape_for_line(
-                        font, face_idx, slice, &h_opts, false,
-                    )?)
-                } else {
-                    None
-                };
+                let mut upright =
+                    orientation.is_some_and(|o| !matches!(o, ColumnOrientation::Rotated));
+                let (mut shaped, mut kern) =
+                    line_shape::shape_for_line(font, face_idx, slice, &opts, upright)?;
+                if let Some(ColumnOrientation::Alternate(_)) = orientation {
+                    let rotated = line_shape::shape_for_line(font, face_idx, slice, &opts, false)?;
+                    if shaped
+                        .iter()
+                        .map(|g| g.glyph)
+                        .eq(rotated.0.iter().map(|g| g.glyph))
+                    {
+                        (shaped, kern) = rotated;
+                        upright = false;
+                    }
+                }
 
                 for (gi, sg) in shaped.iter().enumerate() {
                     let byte_in_run = local_b + sg.start;
@@ -5435,41 +5412,23 @@ impl<'a> FlowBuilder<'a> {
                     let b_idx = para_start + byte_in_run;
                     let b_flag = boundaries.get(b_idx).copied().unwrap_or(BOUNDARY_GRAPHEME);
                     let mut flags = base_flags | sg.flags;
-                    let mut is_sideways = false;
-                    let horizontal = horiz_shaped.as_ref().and_then(|(glyphs, _)| glyphs.get(gi));
-                    if vertical {
-                        let sideways = match run.style.text_orientation {
-                            TextOrientation::Upright => false,
-                            TextOrientation::Sideways => true,
-                            TextOrientation::Mixed => {
-                                let substituted = horizontal.is_some_and(|h| h.glyph != sg.glyph);
-                                !substituted && !is_vertical_upright_default(ch_here)
-                            }
-                        };
-                        if sideways {
-                            flags |= GLYPH_SIDEWAYS;
-                            is_sideways = true;
-                        }
+                    if vertical && !upright {
+                        flags |= GLYPH_SIDEWAYS;
                     }
-                    let sideways = horizontal.filter(|_| is_sideways);
-                    let adv = if let Some(h) = sideways {
-                        line_shape::fitted_advance(h.advance_x, run.style.font_size, flags)
-                    } else if vertical {
-                        (-sg.advance_y).max(0.0).round()
-                    } else {
-                        line_shape::fitted_advance(sg.advance_x, run.style.font_size, flags)
-                    } + run.style.letter_spacing;
-                    let offset = sideways.unwrap_or(sg);
-                    let (offset_x, offset_y) = (offset.offset_x, offset.offset_y);
-                    let pair = if is_sideways {
-                        horiz_shaped.as_ref().and_then(|(_, pairs)| pairs.get(gi))
-                    } else {
-                        kern.get(gi)
-                    };
+                    let adv = if upright { -sg.advance_y } else { sg.advance_x }.max(0.)
+                        + run.style.letter_spacing;
+                    let (mut offset_x, mut offset_y) = (sg.offset_x, sg.offset_y);
+                    if upright
+                        && let Some((x, y)) =
+                            font.vertical_origin(face_idx, sg.glyph, run.style.font_size)
+                    {
+                        offset_x += x;
+                        offset_y += y;
+                    }
                     out.push(PlacedGlyphItem {
                         provider_break: None,
                         changed_spelling: false,
-                        kern: pair.copied().unwrap_or_default(),
+                        kern: kern.get(gi).copied().unwrap_or_default(),
                         glyph: Glyph {
                             start: src_s,
                             end: src_e,
@@ -5594,6 +5553,48 @@ impl<'a> FlowBuilder<'a> {
         }
         Ok(())
     }
+}
+
+/// How one scalar is set in a column.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColumnOrientation {
+    Upright,
+    Rotated,
+    /// Upright only if the font substitutes a vertical form for this cluster.
+    Alternate(usize),
+}
+
+fn column_orientations(
+    chars: &[(usize, char)],
+    boundaries: &[u8],
+    orientation: TextOrientation,
+) -> Vec<ColumnOrientation> {
+    use icu_properties::{CodePointMapData, props::VerticalOrientation as Class};
+    let classes = CodePointMapData::<Class>::new();
+    let mut current = ColumnOrientation::Upright;
+    chars
+        .iter()
+        .enumerate()
+        .map(|(i, &(at, ch))| {
+            // A cluster follows its first scalar.
+            if i == 0
+                || boundaries
+                    .get(at)
+                    .is_none_or(|b| b & BOUNDARY_GRAPHEME != 0)
+            {
+                current = match orientation {
+                    TextOrientation::Upright => ColumnOrientation::Upright,
+                    TextOrientation::Sideways => ColumnOrientation::Rotated,
+                    TextOrientation::Mixed => match classes.get(ch) {
+                        Class::Upright | Class::TransformedUpright => ColumnOrientation::Upright,
+                        Class::TransformedRotated => ColumnOrientation::Alternate(i),
+                        _ => ColumnOrientation::Rotated,
+                    },
+                };
+            }
+            current
+        })
+        .collect()
 }
 
 fn border_width(b: BorderSide) -> f32 {

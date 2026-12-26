@@ -268,9 +268,10 @@ fn repeated_collapsed_header_keeps_both_grid_lines() {
 
 #[test]
 fn header_moved_to_a_new_page_is_not_printed_twice() {
-    let cfg = config(200.0, 100.0, 10.0, RESET);
+    let css = format!("{RESET}div{{padding-bottom:50px}}");
+    let cfg = config(200.0, 100.0, 10.0, &css);
     let body = format!(
-        "<div style=\"height:70px\">Lead</div>\
+        "<div>Lead</div>\
          <table><thead><tr><th>HEAD</th></tr></thead>{}</table>",
         body_rows(6)
     );

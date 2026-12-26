@@ -18,10 +18,10 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::TableProvider as _;
 use skrifa::{FontRef as SkrifaFontRef, GlyphId, MetadataProvider, Tag};
-mod auto_hint;
 mod context;
 mod gpos_y;
 mod linebreak;
+pub(crate) mod pixel_metrics;
 mod shaping;
 mod strikes;
 mod variation;
@@ -834,6 +834,8 @@ struct FontFace {
     var_settings: Vec<(Tag, f32)>,
     metrics: FaceMetrics,
     decorations: DecorationMetrics,
+    // Pixel sizes of embedded bitmaps. None if color strikes are used.
+    strikes: Option<Arc<[u8]>>,
     family: String,
     is_color: bool,
 }
@@ -863,7 +865,7 @@ struct ShapeCacheKey {
 
 #[derive(Default)]
 struct FontCaches {
-    line_widths: auto_hint::Widths,
+    line_widths: pixel_metrics::Widths,
     glyph_cache: HashMap<crate::render::GlyphCacheKey, Arc<crate::render::Raster>>,
     glyph_bytes: usize,
     stats: FontCacheStats,
@@ -1213,6 +1215,9 @@ impl FontSet {
             } else {
                 None
             };
+            let strikes = (!bitmap_only)
+                .then(|| pixel_metrics::strike_sizes(&font_ref))
+                .flatten();
             faces.push(FontFace {
                 input: normalized_input,
                 shaping_data,
@@ -1227,6 +1232,7 @@ impl FontSet {
                 var_settings,
                 metrics,
                 decorations,
+                strikes,
                 family,
                 is_color,
             });
@@ -1382,15 +1388,28 @@ impl FontSet {
         Some(f32::from(read_be_u16(hmtx.as_bytes(), 0)?) * size / face.metrics.units_per_em.max(1.))
     }
 
+    fn has_positioning(&self, index: usize, feature: [u8; 4]) -> bool {
+        self.faces.get(index).is_some_and(|face| {
+            SkrifaFontRef::from_index(&face.input.data, face.input.collection_index())
+                .ok()
+                .and_then(|font| {
+                    let list = font.gpos().ok()?.feature_list().ok()?;
+                    let tag = Tag::new(&feature);
+                    Some(
+                        list.feature_records()
+                            .iter()
+                            .any(|r| r.feature_tag() == tag),
+                    )
+                })
+                .unwrap_or(false)
+        })
+    }
+
     pub(crate) fn legacy_kerning(&self, index: usize) -> bool {
         self.faces.get(index).is_some_and(|face| {
-            SkrifaFontRef::from_index(&face.input.data, face.input.collection_index()).is_ok_and(
-                |font| {
-                    font.table_data(Tag::new(b"kern")).is_some()
-                        && font.table_data(Tag::new(b"GPOS")).is_none()
-                },
-            )
-        })
+            SkrifaFontRef::from_index(&face.input.data, face.input.collection_index())
+                .is_ok_and(|font| font.table_data(Tag::new(b"kern")).is_some())
+        }) && !self.has_positioning(index, *b"kern")
     }
 
     pub(crate) fn synthetic_style(&self, index: usize, mut flags: u32) -> u32 {
@@ -1918,42 +1937,20 @@ impl FontSet {
             return Err(Error::argument("Invalid shaping font size"));
         }
         let mut glyphs = self.shape_for_layout(index, utf8, options, false)?;
-        self.fit_horizontal_advances(index, options.font_size, &mut glyphs)?;
+        let bold = options.style_flags & GLYPH_BOLD != 0;
+        self.fit_painted_advances(index, options.font_size, bold, &mut glyphs)?;
         Ok(glyphs)
     }
 
-    /// Fit nominal horizontal advances to pixels while preserving positioning
-    /// deltas. Pass one shaped run in design advances from the specified face.
-    /// Bitmap strikes and variable font metrics retain their own scaling.
-    pub fn fit_horizontal_advances(
-        &self,
-        index: usize,
-        font_size: f32,
-        glyphs: &mut [ShapedGlyph],
-    ) -> Result<()> {
-        self.fit_advances(index, font_size, glyphs, false, |_, x| x.round())
-    }
-
     /// Fit outline widths for targets using 26.6 fixed-point metrics before
-    /// pixel snapping. Fractional positioning adjustments remain unquantized.
+    /// pixel snapping. Pass one shaped run in design advances from the specified
+    /// face. Fractional positioning adjustments remain unquantized, and bitmap
+    /// strikes and variable font metrics retain their own scaling.
     pub fn fit_horizontal_advances_26_6(
         &self,
         index: usize,
         font_size: f32,
         glyphs: &mut [ShapedGlyph],
-    ) -> Result<()> {
-        self.fit_advances(index, font_size, glyphs, false, |_, advance| {
-            ((advance * 64.).round() / 64.).round()
-        })
-    }
-
-    fn fit_advances(
-        &self,
-        index: usize,
-        font_size: f32,
-        glyphs: &mut [ShapedGlyph],
-        fit_attachments: bool,
-        mut snap: impl FnMut(u32, f32) -> f32,
     ) -> Result<()> {
         let face = self
             .faces
@@ -1971,34 +1968,14 @@ impl FontSet {
             && let Some(last) = read_be_u16(hhea.as_bytes(), 34).and_then(|n| n.checked_sub(1))
         {
             let scale = font_size / face.metrics.units_per_em.max(1.);
-            let mut pen = 0.;
-            let mut base = None;
-            for g in glyphs {
-                if g.flags & GLYPH_HIDDEN != 0 {
-                    continue;
-                }
-                if g.advance_x <= 0. {
-                    // GPOS positions marks relative to the design-unit pen.
-                    // The SDK uses the fitted pen but leaves anchors unrounded.
-                    if fit_attachments
-                        && g.offset_x != 0.
-                        && let Some((start, origin, advance)) = base
-                        && start == g.start
-                    {
-                        g.offset_x = (g.offset_x + advance) + origin - pen;
-                    }
-                    continue;
-                }
-                if fit_attachments {
-                    base = Some((g.start, pen, g.advance_x));
-                }
+            for g in glyphs
+                .iter_mut()
+                .filter(|g| g.flags & GLYPH_HIDDEN == 0 && g.advance_x > 0.)
+            {
                 let record = g.glyph.min(u32::from(last)) as usize;
                 if let Some(units) = read_be_u16(hmtx.as_bytes(), record * 4) {
                     let nominal = f32::from(units) * scale;
-                    g.advance_x = snap(g.glyph, nominal) + (g.advance_x - nominal);
-                }
-                if fit_attachments {
-                    pen += g.advance_x;
+                    g.advance_x = ((nominal * 64.).round() / 64.).round() + (g.advance_x - nominal);
                 }
             }
         }
@@ -2034,10 +2011,31 @@ impl FontSet {
             return Err(Error::argument("Invalid shaping font size"));
         }
         let mut glyphs = self.shape_internal(index, utf8, options, vertical, true)?;
+        let anchored = self.has_positioning(index, *b"mark");
+        for g in &mut glyphs {
+            if !utf8[g.start..g.end].chars().any(sdk_mark) {
+                continue;
+            }
+            if g.glyph == 0 && !utf8[g.start..].starts_with(|c| !sdk_mark(c)) {
+                (g.advance_x, g.advance_y) = (0., 0.);
+            }
+            // Without anchors a mark keeps its own design position at the
+            // pen. The shaper would otherwise stack its extents.
+            if !anchored && g.advance_x == 0. && g.advance_y == 0. {
+                (g.offset_x, g.offset_y) = (0., 0.);
+            }
+        }
         if !vertical {
-            self.fit_advances(index, options.font_size, &mut glyphs, true, |_, x| {
-                x.round()
-            })?;
+            let bold = options.style_flags & GLYPH_BOLD != 0;
+            let kern = if options.direction == Direction::Rtl {
+                Vec::new()
+            } else {
+                self.take_legacy_kerning(index, options.font_size, &mut glyphs)?
+            };
+            self.fit_painted_advances(index, options.font_size, bold, &mut glyphs)?;
+            for (glyph, shift) in glyphs.iter_mut().zip(kern.into_iter().skip(1)) {
+                glyph.advance_x += shift;
+            }
         }
         for glyph in &mut glyphs {
             glyph.flags = (glyph.flags & !GLYPH_SHAPED) | options.style_flags;
@@ -2276,6 +2274,13 @@ impl FontSet {
                     0..usize::MAX,
                 ));
             }
+            // The shaper reserves these defaults for horizontal text.
+            for tag in [b"rclt", b"calt", b"liga", b"clig", b"curs", b"dist"] {
+                if options.features.iter().all(|f| ot_tag_bytes(f.tag) != *tag) {
+                    let tag = harfrust::Tag::new(tag);
+                    features.push(harfrust::Feature::new(tag, 1, 0..usize::MAX));
+                }
+            }
             if !options
                 .features
                 .iter()
@@ -2334,6 +2339,13 @@ impl FontSet {
         let is_rtl_out = !vertical && rtl;
 
         let synthetic_vertical = vertical && sk_font.table_data(Tag::new(b"vmtx")).is_none();
+        let coords: Vec<_> = face
+            .norm_coords
+            .iter()
+            .copied()
+            .map(skrifa::instance::NormalizedCoord::from_bits)
+            .collect();
+        let bold = options.style_flags & GLYPH_BOLD != 0;
         let mut glyphs = Vec::with_capacity(infos.len());
         for (i, (info, pos)) in infos.iter().zip(positions.iter()).enumerate() {
             if i.is_multiple_of(64) {
@@ -2350,17 +2362,35 @@ impl FontSet {
             if info.glyph_id == 0 {
                 flags |= GLYPH_MISSING;
             }
-            let (advance_x, advance_y) = if synthetic_vertical && pos.y_advance != 0 {
-                (0., -options.font_size)
-            } else if vertical {
+            let (advance_x, advance_y) = if vertical {
                 let actual = pos.y_advance as f32;
                 let nominal = plain
                     .as_ref()
                     .and_then(|p| p.glyph_positions().get(i))
                     .map_or(actual, |p| p.y_advance as f32);
-                (0.0, (2.0 * nominal - actual) * scale)
+                let painted = (nominal != 0.)
+                    .then(|| self.painted_height(index, info.glyph_id, options.font_size, bold))
+                    .flatten()
+                    .map_or_else(
+                        || {
+                            if synthetic_vertical && nominal != 0. {
+                                -options.font_size
+                            } else {
+                                nominal * scale
+                            }
+                        },
+                        |height| -height,
+                    );
+                (0.0, painted + (nominal - actual) * scale)
             } else {
                 (pos.x_advance as f32 * scale, pos.y_advance as f32 * scale)
+            };
+            // The shaper moves the origin of vertical glyphs. The SDK reports
+            // positioning only, and applies the painted bearings in layout.
+            let origin = if vertical {
+                pixel_metrics::shaper_origin(&sk_font, GlyphId::new(info.glyph_id), &coords)
+            } else {
+                [0.; 2]
             };
             glyphs.push(ShapedGlyph {
                 start,
@@ -2368,8 +2398,8 @@ impl FontSet {
                 glyph: info.glyph_id,
                 advance_x,
                 advance_y,
-                offset_x: pos.x_offset as f32 * scale,
-                offset_y: pos.y_offset as f32 * scale,
+                offset_x: (pos.x_offset as f32 + origin[0]) * scale,
+                offset_y: (pos.y_offset as f32 + origin[1]) * scale,
                 flags,
             });
         }

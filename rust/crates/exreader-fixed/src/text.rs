@@ -1410,13 +1410,13 @@ mod tests {
     }
 
     #[test]
-    fn fixed_point_boundary_is_specific_to_slide_metrics() {
+    fn fixed_point_boundary_is_shared_with_the_public_shaper() {
         let (_, font) = primary_font();
         // The half-em width is one and then half a 26.6 unit below 15.5.
         for (size, expected) in [(31. - 1. / 32., 15.), (31. - 1. / 64., 16.)] {
             let options = ShapeOptions::new(size);
             let direct = font.shape(0, "A", &options).unwrap();
-            assert!((direct[0].advance_x - 15.).abs() < 1e-6);
+            assert!((direct[0].advance_x - expected).abs() < 1e-6);
             let mut run = font.shape_for_layout(0, "A", &options, false).unwrap();
             font.fit_horizontal_advances_26_6(0, size, &mut run)
                 .unwrap();

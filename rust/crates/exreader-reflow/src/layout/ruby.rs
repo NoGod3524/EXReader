@@ -82,17 +82,8 @@ impl FlowBuilder<'_> {
             let (asc, desc) = self
                 .font
                 .as_ref()
-                .and_then(|f| f.metrics(g.font_index).ok())
-                .map_or((g.size * 0.8, g.size * 0.2), |m| {
-                    let fit = |em: f32| {
-                        if self.honor_absolute {
-                            em * g.size
-                        } else {
-                            (em * g.size).ceil()
-                        }
-                    };
-                    (fit(m.ascent_em), fit(m.descent_em.abs()))
-                });
+                .and_then(|f| self.line_metrics(f, g.font_index, g.size).ok())
+                .unwrap_or((g.size * 0.8, g.size * 0.2));
             row.ascent = row.ascent.max(asc);
             row.descent = row.descent.max(desc);
             row.width += g.advance;

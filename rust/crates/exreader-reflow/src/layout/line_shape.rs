@@ -2,18 +2,12 @@
 //! Shaping at a line boundary. Pair positioning, cursive attachments and
 //! contextual forms on either side of an emergency break are independent.
 use super::{Control, Direction, FlowBuilder, PlacedGlyphItem, Result, ShapeOptions};
-use crate::text::{GLYPH_BOLD, GLYPH_GENERATED, GLYPH_ITALIC};
+use crate::text::{GLYPH_BOLD, GLYPH_GENERATED, GLYPH_ITALIC, GLYPH_SIDEWAYS, GLYPH_VERTICAL};
 
 /// Default horizontal advances are grid fitted. Synthetic emboldening
 /// adds one twenty-fourth of an em, truncated to a 26.6 pixel unit.
 pub(super) fn measured_advance(raw: f32, size: f32, flags: u32) -> f32 {
-    fitted_advance(raw.round(), size, flags)
-}
-
-/// Apply synthetic weight after the nominal width was fitted. OpenType
-/// positioning may still contribute a fractional adjustment.
-pub(super) fn fitted_advance(raw: f32, size: f32, flags: u32) -> f32 {
-    let base = raw.max(0.);
+    let base = raw.round().max(0.);
     if base > 0. && flags & GLYPH_BOLD != 0 {
         base + crate::text::embolden_strength(size)
     } else {
@@ -105,52 +99,11 @@ pub fn shape_run(
         plain.features = &features;
         shaped = font.shape_for_layout(face, text, &plain, false)?;
     }
-    // The shaper distributes legacy kern adjustments over both advances.
-    // The layout API instead exposes nominal advances and moves the pen.
-    let mut kern = Vec::new();
-    if !vertical && !rtl && shaped.len() > 1 && font.legacy_kerning(face) {
-        use skrifa::raw::TableProvider as _;
-        let input = font.source(face)?;
-        let hmtx = skrifa::FontRef::from_index(&input.data, input.collection_index())
-            .ok()
-            .and_then(|f| f.hmtx().ok())
-            .filter(|_| font.normalized_coords(face).is_some_and(<[i16]>::is_empty));
-        let scale = options.font_size / font.metrics(face)?.units_per_em;
-        for i in 1..shaped.len() {
-            let shift = shaped[i].offset_x;
-            if shaped[i].advance_x > 0. && shaped[i].offset_y == 0. {
-                // HarfRust puts floor(k/2) on the left advance and the
-                // remainder on the right advance and offset. At an odd
-                // design-unit pair the two halves differ by one, even for
-                // k = -1 where there is no right offset at all.
-                let left = &shaped[i - 1];
-                let odd = left.advance_x > 0.
-                    && left.offset_y == 0.
-                    && hmtx
-                        .as_ref()
-                        .and_then(|m| m.advance(skrifa::GlyphId::new(left.glyph)))
-                        .is_some_and(|advance| {
-                            let delta = (left.advance_x - shift) / scale - f32::from(advance);
-                            delta.round() as i32 == -1
-                        });
-                if shift == 0. && !odd {
-                    continue;
-                }
-                let left_shift = if odd { shift - scale } else { shift };
-                kern.resize(shaped.len(), 0.);
-                // Legacy kerning uses 26.6 pixel values. The default
-                // grid-fitted mode attenuates small sizes below 25 ppem,
-                // then rounds ties toward the positive pixel boundary.
-                let ppem = options.font_size.round().clamp(1., 25.);
-                let pair = ((left_shift + shift) * 64.).round();
-                let scaled = (pair * ppem / 25.).round();
-                kern[i] = ((scaled + 32.) / 64.).floor();
-                shaped[i - 1].advance_x -= left_shift;
-                shaped[i].advance_x -= shift;
-                shaped[i].offset_x = 0.;
-            }
-        }
-    }
+    let kern = if vertical || rtl {
+        Vec::new()
+    } else {
+        font.take_legacy_kerning(face, options.font_size, &mut shaped)?
+    };
     if !font.uses_layout_tables(face) {
         for g in &mut shaped {
             g.flags &= !crate::text::GLYPH_SHAPED;
@@ -189,25 +142,26 @@ pub(super) fn shape_for_line(
     options: &ShapeOptions<'_>,
     vertical: bool,
 ) -> Result<(Vec<crate::text::ShapedGlyph>, Vec<f32>)> {
-    let (mut shaped, kern) = shape_run(font, face, text, options, vertical)?;
+    let (mut shaped, mut kern) = shape_run(font, face, text, options, vertical)?;
     if !vertical {
-        if (font.uses_layout_tables(face) || options.font_size.fract() != 0.)
-            && !font.is_color_face(face)
-            && font.normalized_coords(face).is_some_and(<[i16]>::is_empty)
-        {
-            font.fit_line_advances(face, options.font_size, &mut shaped)?;
-        } else {
-            for glyph in &mut shaped {
-                glyph.advance_x = glyph.advance_x.round();
+        let bold = options.style_flags & GLYPH_BOLD != 0;
+        font.fit_painted_advances(face, options.font_size, bold, &mut shaped)?;
+        // OpenType runs include pair adjustments in the preceding advance.
+        if font.uses_layout_tables(face) {
+            for (glyph, shift) in shaped.iter_mut().zip(kern.drain(..).skip(1)) {
+                glyph.advance_x += shift;
             }
         }
     }
     Ok((shaped, kern))
 }
 
-fn adjacent(a: &PlacedGlyphItem, b: &PlacedGlyphItem) -> bool {
-    a.glyph.node == b.glyph.node
+fn adjacent(font: &crate::text::FontSet, a: &PlacedGlyphItem, b: &PlacedGlyphItem) -> bool {
+    !(font.uses_layout_tables(a.glyph.font_index)
+        && b.glyph.boundaries & u32::from(crate::text::BOUNDARY_LINE) != 0)
+        && a.glyph.node == b.glyph.node
         && a.glyph.font_index == b.glyph.font_index
+        && (a.glyph.flags ^ b.glyph.flags) & GLYPH_SIDEWAYS == 0
         && a.glyph.bidi_level == b.glyph.bidi_level
         && a.glyph.size.to_bits() == b.glyph.size.to_bits()
         && (a.glyph.flags | b.glyph.flags) & GLYPH_GENERATED == 0
@@ -345,23 +299,27 @@ impl FlowBuilder<'_> {
         let Some(font) = self.font.as_ref() else {
             return Ok(None);
         };
-        if self.writing_mode.is_vertical() || end <= start {
+        if end <= start {
             return Ok(None);
         }
-        let left =
-            start > 0 && !items[start - 1].is_space && adjacent(&items[start - 1], &items[start]);
-        let right =
-            end < items.len() && !items[end - 1].is_space && adjacent(&items[end - 1], &items[end]);
+        let left = start > 0
+            && !items[start - 1].is_space
+            && adjacent(font, &items[start - 1], &items[start]);
+        let right = end < items.len()
+            && !items[end - 1].is_space
+            && adjacent(font, &items[end - 1], &items[end]);
         if !left && !right {
             return Ok(None);
         }
         let mut result = Vec::new();
-        for run in items[start..end].chunk_by(adjacent) {
+        for run in items[start..end].chunk_by(|a, b| adjacent(font, a, b)) {
             let first = run[0].glyph;
             let last = run[run.len() - 1].glyph;
             let touches_left = left && first.start == items[start].glyph.start;
             let touches_right = right && last.end == items[end - 1].glyph.end;
+            let upright = first.flags & (GLYPH_VERTICAL | GLYPH_SIDEWAYS) == GLYPH_VERTICAL;
             if !(touches_left || touches_right)
+                || upright
                 || first.cluster_start < first.start
                 || last.cluster_end > last.end
                 || first.start >= last.end
@@ -402,7 +360,7 @@ impl FlowBuilder<'_> {
                 g.cluster_end = g.cluster_end.max(g.end);
                 g.offset_x = sg.offset_x;
                 g.offset_y = sg.offset_y;
-                g.advance = (fitted_advance(sg.advance_x, g.size, g.flags) + spacing).max(0.);
+                g.advance = (sg.advance_x.max(0.) + spacing).max(0.);
                 result.push(it);
             }
         }
