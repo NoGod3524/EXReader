@@ -97,6 +97,17 @@ fn cmyk_soft_mask_fits_the_native_tile_budgets() {
         doc.render_tile(0, 1201. / 16., tile, &options, None)
     };
     let page = render(1201, 0).unwrap();
+    // An explicit work limit remains independent of the layer memory cap.
+    let limited = RenderOptions {
+        work_budget: 1 << 20,
+        ..Default::default()
+    };
+    assert_eq!(
+        doc.render(0, 1201. / 16., &limited, None)
+            .unwrap_err()
+            .status,
+        Status::Limit
+    );
     for (oversize, edge, budget) in [(1201, 512, 10 << 20), (512, 256, 3 << 20)] {
         assert_eq!(render(oversize, budget).unwrap_err().status, Status::Limit);
         let tile = render(edge, budget).unwrap();

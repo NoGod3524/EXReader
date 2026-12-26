@@ -1133,6 +1133,10 @@ struct Layer {
     data: Buffer,
     isolated: bool,
     knockout: bool,
+    // Number of active compositing states on the backdrop chain. Isolated
+    // groups always start a fresh chain, even inside another page group.
+    composite_depth: usize,
+    transparent_backdrop: bool,
     space: u32,
     opacity: f64,
     mode: PdfBlendMode,
@@ -1453,13 +1457,13 @@ impl<'a> PdfCanvas<'a> {
             | PdfBlendMode::Luminosity => 64,
             _ => 24,
         };
-        let state = if self.state.soft.is_some()
-            || self
-                .layers
-                .last()
-                .is_some_and(|l| !l.isolated || l.knockout || l.space == GROUP_CMYK)
+        let depth = self.layers.last().map_or(0, |l| l.composite_depth);
+        let state = if depth != 0
+            || self.state.soft.is_some()
+            || self.current_space() == GROUP_GRAY
+            || self.state.alpha_source & ALPHA_CONSTANT_SHAPE != 0
         {
-            20 + 4 * self.layers.len()
+            20 + 4 * depth
         } else {
             0
         };
@@ -2215,6 +2219,21 @@ impl PdfDevice for PdfCanvas<'_> {
             // Match the native group budget, including ancestor shape masks.
             let inks = space == GROUP_CMYK;
             let state = !isolated || knockout || nested || inks;
+            // Children of a knockout group see its initial backdrop.
+            // A transparent backdrop still needs its own state, while a
+            // non-transparent one skips the parent's accumulated colours.
+            let parent = c.layers.last();
+            let transparent_backdrop =
+                isolated || parent.is_some_and(|l| l.knockout && l.transparent_backdrop);
+            let composite_depth = if !state {
+                0
+            } else if isolated {
+                1
+            } else {
+                parent.map_or(1, |l| {
+                    l.composite_depth + usize::from(!l.knockout || transparent_backdrop)
+                })
+            };
             let preview = state && (!inks || c.tile_origin.is_none());
             let bytes = n
                 * (4 + usize::from(preview) * size_of::<[f32; 5]>()
@@ -2245,6 +2264,8 @@ impl PdfDevice for PdfCanvas<'_> {
                 space,
                 isolated,
                 knockout,
+                composite_depth,
+                transparent_backdrop,
                 opacity,
                 mode,
                 saved: std::mem::take(&mut c.state),
@@ -2783,6 +2804,30 @@ mod icc_tests {
             c.end_layer(true).unwrap();
             check(c, std::array::from_fn(|i| BASE[i] * 0.8 + back[i] * 0.2));
         }
+    }
+
+    #[test]
+    fn isolated_ink_group_restarts_backdrop_work() {
+        let mut c = canvas(u32::MAX, 0);
+        let normal = PdfBlendMode::Normal;
+        c.begin_group(1., normal, GROUP_ISOLATED | GROUP_RGB)
+            .unwrap();
+        assert_eq!(c.blend_cost(), 0);
+        c.begin_group(1., normal, GROUP_ISOLATED | GROUP_CMYK)
+            .unwrap();
+        assert_eq!(c.blend_cost(), 24);
+        c.begin_group(1., normal, GROUP_CMYK).unwrap();
+        assert_eq!(c.blend_cost(), 28);
+        c.begin_group(1., normal, GROUP_ISOLATED | GROUP_CMYK)
+            .unwrap();
+        assert_eq!(c.blend_cost(), 24);
+        c.end_layer(true).unwrap();
+        assert_eq!(c.blend_cost(), 28);
+        c.end_layer(true).unwrap();
+        c.end_layer(true).unwrap();
+        assert_eq!(c.blend_cost(), 0);
+        c.end_layer(true).unwrap();
+        c.take().unwrap();
     }
 
     #[test]
