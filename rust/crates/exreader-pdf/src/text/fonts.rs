@@ -1111,6 +1111,30 @@ fn block_destinations(bytes: &[u8]) -> Vec<(u32, String)> {
     found
 }
 
+// A simple font can put its complete byte table in one block. The count
+// must match the sole codespace, which starts at zero.
+fn byte_table(before: &[lopdf::content::Operation]) -> Option<usize> {
+    let mut spaces = before
+        .iter()
+        .skip_while(|op| op.operator != "begincmap")
+        .filter(|op| op.operator.ends_with("codespacerange"));
+    let (begin, end) = (spaces.next()?, spaces.next()?);
+    if spaces.next().is_some()
+        || begin.operator != "begincodespacerange"
+        || end.operator != "endcodespacerange"
+        || !matches!(begin.operands.as_slice(), [lopdf::Object::Integer(1)])
+    {
+        return None;
+    }
+    let [lo, hi] = end.operands.as_slice() else {
+        return None;
+    };
+    match (lo.as_str().ok()?, hi.as_str().ok()?) {
+        (&[0], &[last]) => Some(usize::from(last) + 1),
+        _ => None,
+    }
+}
+
 fn parse_slots(bytes: &[u8]) -> Option<Slots> {
     // Page operators have a small operand-stack limit. A legal bfchar
     // block can have 100 pairs, so parse the complete operand vectors.
@@ -1125,10 +1149,10 @@ fn parse_slots(bytes: &[u8]) -> Option<Slots> {
     let mut empty_block = false;
     let mut codespace = false;
     let mut blocks = false;
-    for op in lopdf::content::Content::decode(normalized.as_deref().unwrap_or(bytes))
+    let operations = lopdf::content::Content::decode(normalized.as_deref().unwrap_or(bytes))
         .ok()?
-        .operations
-    {
+        .operations;
+    for (at, op) in operations.iter().enumerate() {
         match op.operator.as_str() {
             "begincmap" if !in_cmap && pending.is_none() => in_cmap = true,
             "endcmap" if in_cmap && pending.is_none() => in_cmap = false,
@@ -1144,10 +1168,15 @@ fn parse_slots(bytes: &[u8]) -> Option<Slots> {
                 let [lopdf::Object::Integer(count)] = op.operands.as_slice() else {
                     return None;
                 };
-                if pending.is_some() || !(0..=100).contains(count) {
+                let count = usize::try_from(*count).ok()?;
+                let range = op.operator == "beginbfrange";
+                if pending.is_some()
+                    || (count > 100
+                        && (range || !in_cmap || byte_table(&operations[..at]) != Some(count)))
+                {
                     return None;
                 }
-                pending = Some((op.operator == "beginbfrange", *count as usize));
+                pending = Some((range, count));
             }
             "endbfrange" | "endbfchar" => {
                 let (range, count) = pending.take()?;
@@ -1158,10 +1187,20 @@ fn parse_slots(bytes: &[u8]) -> Option<Slots> {
                 // A legal zero-entry block explicitly describes a subset
                 // with no mappings. An absent or truncated block does not.
                 empty_block |= count == 0 && in_cmap;
-                for entry in op.operands.chunks_exact(width) {
+                for (index, entry) in op.operands.chunks_exact(width).enumerate() {
                     let &[lo] = entry[0].as_str().ok()? else {
                         return None;
                     };
+                    // A long table lists every code once, in order, with a
+                    // valid destination.
+                    if count > 100
+                        && (usize::from(lo) != index
+                            || !entry[1].as_str().is_ok_and(|value| {
+                                value.len().is_multiple_of(2) && destination(&[lo], value).is_some()
+                            }))
+                    {
+                        return None;
+                    }
                     let hi = if range {
                         let &[hi] = entry[1].as_str().ok()? else {
                             return None;
@@ -2256,6 +2295,96 @@ mod coverage_tests {
         let result = simple_coverage(data.as_bytes()).unwrap();
         assert!(result[..100].iter().all(|x| *x));
         assert!(!result[100]);
+    }
+
+    /// A map with one bfchar block. `row` replaces the pair at one index.
+    fn byte_table(space: &str, declared: usize, rows: usize, row: Option<(usize, &str)>) -> String {
+        use std::fmt::Write as _;
+        let mut data = format!("begincmap {space} {declared} beginbfchar ");
+        for code in 0..rows {
+            match row {
+                Some((at, text)) if at == code => write!(data, "{text} ").unwrap(),
+                _ => write!(data, "<{:02x}> <{:04x}> ", code & 255, code + 256).unwrap(),
+            }
+        }
+        data + "endbfchar endcmap"
+    }
+
+    fn codespace(first: &str, last: &str) -> String {
+        format!("1 begincodespacerange <{first}> <{last}> endcodespacerange")
+    }
+
+    #[test]
+    fn a_complete_byte_table_can_fill_one_block() {
+        for size in [101, 128, 151, 200, 201, 255, 256] {
+            let space = codespace("00", &format!("{:02x}", size - 1));
+            let data = byte_table(&space, size, size, Some((100, "<64> <fffd>")));
+            let (covered, unknown) = super::parse_slots(data.as_bytes()).unwrap();
+            assert_eq!(covered.iter().filter(|v| **v).count(), size);
+            assert!(covered[..size].iter().all(|v| *v));
+            assert_eq!(unknown.iter().position(|v| *v), Some(100));
+            assert_eq!(unknown.iter().filter(|v| **v).count(), 1);
+        }
+        let data = byte_table(&codespace("00", "96"), 151, 151, Some((100, "<64> <>")));
+        assert!(simple_coverage(data.as_bytes()).unwrap()[100]);
+    }
+
+    #[test]
+    fn a_long_block_needs_every_code_of_the_sole_codespace() {
+        let part = codespace("00", "96");
+        let full = codespace("00", "ff");
+        let rejected = |data: &str| simple_coverage(data.as_bytes()).is_none();
+        for (space, declared, rows) in [
+            (part.clone(), 151, 150),
+            (part.clone(), 151, 152),
+            (part.clone(), 150, 150),
+            (part.clone(), 152, 152),
+            (full.clone(), 101, 101),
+            (full.clone(), 128, 128),
+            (full.clone(), 151, 151),
+            (full.clone(), 256, 255),
+            (full.clone(), 256, 257),
+            (full.clone(), 257, 257),
+            (String::new(), 256, 256),
+            (codespace("01", "97"), 151, 151),
+            (codespace("0000", "ffff"), 256, 256),
+            (codespace("0000", "0096"), 151, 151),
+            (part.replacen('1', "2", 1), 151, 151),
+            (format!("{part} {}", codespace("97", "ff")), 151, 151),
+            (codespace("00", "7f> <80> <ff"), 256, 256),
+        ] {
+            let data = byte_table(&space, declared, rows, None);
+            assert!(rejected(&data), "{space} {declared} {rows}");
+        }
+        for (at, row) in [
+            (100, "<63> <0163>"),
+            (100, "<63> <fffd>"),
+            (150, "<97> <0197>"),
+            (120, "<0078> <0178>"),
+            (120, "<78> <d800>"),
+            (120, "<78> <78>"),
+            (120, "<78> 376"),
+            (120, "<78> [<0178>]"),
+            (120, "<78>"),
+        ] {
+            assert!(
+                rejected(&byte_table(&part, 151, 151, Some((at, row)))),
+                "{row}"
+            );
+        }
+        // The last two codes in the opposite order.
+        let swapped = Some((149, "<96> <0196> <95> <0195>"));
+        assert!(rejected(&byte_table(&part, 151, 150, swapped)));
+        let table = byte_table(&part, 151, 151, None);
+        assert!(!rejected(&table));
+        for data in [
+            table.replace("begincmap ", ""),
+            table.replace(" endcmap", ""),
+            table.replace("bfchar", "bfrange"),
+            table.replace("endcmap", "1 beginbfchar <41> <0041> endbfchar endcmap"),
+        ] {
+            assert!(rejected(&data), "{data}");
+        }
     }
 
     #[test]

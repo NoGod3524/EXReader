@@ -44,6 +44,17 @@ Page labels, metadata, navigation, annotations and layer views use separate proj
 
 Layer changes affect drawn content and annotation visibility. Extracted text uses a separate semantic view independent of layer toggles. A change invalidates the cached drawing view. Render work preflight counts output pixels, image pixels referenced directly by page operations and page operators. Mask and layer checks use the target dimensions. Nested form and backend-internal work are not tracked operation by operation. Cancellation is polled between source reads, while validating content streams and around the synchronous renderer.
 
+### Simple-font ToUnicode coverage
+
+The symbol fallback code recognizes an entire one-byte mapping table
+written as one `bfchar` block, including 151 entries for `00..96` (hex)
+and 256 entries for `00..FF`. For blocks over 100 entries it requires
+one zero-based byte codespace, a matching count, consecutive source codes
+and valid destinations. This preserves the difference between explicitly
+mapped text and a placeholder that can be recovered from the font program.
+The `text_symbols` integration test compares a single block with the same
+table split into blocks of at most 100 pairs.
+
 ### Tiling patterns and strokes
 
 Tiling patterns (`PatternType 1`) rasterize a single clipped cell into an isolated offscreen RGBA buffer whose dimensions depend only on the pattern BBox and the linear scale of the pattern matrix (clamped to 1..=2,048 px per axis, with a 32 MiB active cell budget), then repeat and composite overlapping copies (up to 256 after trimming trailing transparent edges) through the procedural paint path. Because the cell grid depends only on the linear transform and not on translation or viewport bounds, tiled renders match full-page renders byte for byte. Subpixel strokes promote to device hairlines only on direct page bitmap draws; pattern cells, soft masks and vector targets retain exact stroke widths, and Wu hairline rasterization is restricted to opaque normal-blend strokes outside transparency groups and soft masks.

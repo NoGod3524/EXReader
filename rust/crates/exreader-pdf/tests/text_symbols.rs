@@ -262,6 +262,25 @@ fn reviewed_cff_outlines_never_replace_a_declared_mapping() {
 }
 
 #[test]
+fn a_complete_byte_table_reads_like_its_split_blocks() {
+    let table = |size: usize, value: &str| {
+        let mut rows: Vec<String> = (0..256).map(|c| format!("<{c:02X}> <0041>\n")).collect();
+        rows[2] = format!("<02> <{value}>\n");
+        let blocks: Vec<String> = rows
+            .chunks(size)
+            .map(|part| format!("{} beginbfchar\n{}endbfchar\n", part.len(), part.concat()))
+            .collect();
+        blocks.concat()
+    };
+    for (value, expected) in [("0078", "x"), ("FFFD", "\u{2212}")] {
+        for size in [100, 256] {
+            let text = named(&[("g54", 549, 47)], Some(&table(size, value)));
+            assert_eq!(text, expected, "{size} {value}");
+        }
+    }
+}
+
+#[test]
 fn a_source_glyph_index_requires_its_program_and_advances() {
     // Glyph 1831 is an italic capital with 1279/2048 em of advance.
     let glyph = [("g1831", 625, 40)];
