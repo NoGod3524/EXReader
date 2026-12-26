@@ -46,8 +46,56 @@ wstring oneLine(wstring s,size_t limit){
 }
 wstring folded(wstring s){
     for(auto &ch:s)if(ch>=0xff01 && ch<=0xff5e)ch-=0xfee0;
+    return pathKey(std::move(s));
+}
+wstring pathKey(wstring s){
     CharLowerBuffW(s.data(),DWORD(s.size()));
     return s;
+}
+wstring restorePathKey(const wstring &key,const wstring &fileName){
+    // Compare as strings: a folded "／" or "：" in the name would split fs::path.
+    const wstring tail=folded(fileName);
+    if(tail.empty() || key.size()<=tail.size())return key;
+    const size_t at=key.size()-tail.size();
+    if((key[at-1]!=L'\\' && key[at-1]!=L'/') || folded(key.substr(at))!=tail)return key;
+    return key.substr(0,at)+pathKey(fileName);
+}
+static bool slashAt(const wstring &s,size_t i){return i<s.size() && (s[i]==L'\\' || s[i]==L'/');}
+fs::path absolutePath(const fs::path &path,std::error_code &ec){
+    ec.clear();
+    const wstring s=path.wstring();
+    if(slashAt(s,0) && slashAt(s,1)){
+        // MinGW's fs::absolute drops one slash and turns "\\server\share" into "C:\server\share".
+        vector<wchar_t> full(32768);
+        const DWORD size=GetFullPathNameW(s.c_str(),DWORD(full.size()),full.data(),nullptr);
+        if(size && size<full.size())return wstring(full.data(),size);
+        ec=std::make_error_code(std::errc::invalid_argument);
+        return {};
+    }
+    auto full=fs::absolute(path,ec).lexically_normal();
+    return ec?fs::path{}:full;
+}
+fs::path absolutePath(const fs::path &path){
+    std::error_code ec;
+    auto full=absolutePath(path,ec);
+    return ec?path:full;
+}
+bool confirmedAbsent(const fs::path &path){
+    // An offline share or unmapped drive can answer "path not found", so check the drive first.
+    const wstring s=path.wstring();
+    size_t at=0;
+    if(slashAt(s,0) && slashAt(s,1)){
+        if(s.size()<4 || (s[2]!=L'?' && s[2]!=L'.') || !slashAt(s,3))return false;
+        at=4; // "\\?\C:\" or "\\.\C:\"
+    }
+    if(s.size()<at+3 || s[at+1]!=L':' || !slashAt(s,at+2))return false;
+    const wchar_t root[]={s[at],L':',L'\\',0};
+    const UINT drive=GetDriveTypeW(root);
+    if(drive==DRIVE_UNKNOWN || drive==DRIVE_NO_ROOT_DIR || drive==DRIVE_REMOTE)return false;
+    if(GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES)return false;
+    const DWORD code=GetLastError();
+    // Folding "？" gives a name with "?", which Windows rejects because no file can have it.
+    return code==ERROR_FILE_NOT_FOUND || code==ERROR_PATH_NOT_FOUND || code==ERROR_INVALID_NAME;
 }
 wstring shortTitle(const fs::path &path){return oneLine(path.stem().wstring());}
 wstring sizeString(u64 n){
@@ -165,7 +213,7 @@ class FontCatalog {
         constexpr size_t maxFaces=32u;
         auto add=[&](const fs::path &file,unsigned index=0){
             if(inputs.size()>=maxFaces)return false;
-            std::pair<wstring,unsigned> id{folded(file.wstring()),index};
+            std::pair<wstring,unsigned> id{pathKey(file.wstring()),index};
             if(seen.contains(id))return false;
             std::ifstream in(file,std::ios::binary|std::ios::ate);
             if(!in)return false;

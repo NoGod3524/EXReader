@@ -55,7 +55,22 @@ wstring fromUTF8(const char *s);
 wstring fromUTF8(const char *s,size_t count);
 string utf8(const wstring &s);
 wstring oneLine(wstring s, size_t limit=180);
+// Fuzzy text matching only: also folds full-width Latin, so "Ａ.pdf" equals "A.pdf".
 wstring folded(wstring s);
+// Identity of a real file path: ignores case like Windows but keeps full-width characters.
+wstring pathKey(wstring s);
+// Keys saved by earlier builds went through folded(). Puts back the file name recorded
+// next to such a key, and returns the key unchanged when the two do not belong together.
+wstring restorePathKey(const wstring &key,const wstring &fileName);
+// Absolute, normalized form of a path that keeps a leading "\\" (UNC shares and "\\?\").
+// Works on the text only. Returns the path unchanged when it cannot be resolved.
+fs::path absolutePath(const fs::path &path);
+// Same, but reports a failure in ec and returns an empty path, like fs::absolute.
+fs::path absolutePath(const fs::path &path,std::error_code &ec);
+// True only when Windows confirms that nothing exists at the path. A denied, busy or
+// offline location proves nothing and returns false. Only full paths on a present local
+// drive are probed, never UNC paths or mapped network drives.
+bool confirmedAbsent(const fs::path &path);
 struct Format { const wchar_t *ext; exr_format kind; int icon; };
 inline constexpr Format formats[]={
     {L".pdf",EXR_PDF,102},

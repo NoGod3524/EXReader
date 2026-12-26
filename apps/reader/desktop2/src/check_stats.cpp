@@ -280,6 +280,38 @@ void App::checkStats(const fs::path &out, const fs::path & /*fixtures*/, std::os
         check(readTextFile(corruptFile, afterCheck) && afterCheck == badContent,
               "corrupt stats.json bytes remain untouched on disk");
 
+        // Full-width and ASCII file names are separate books. A key saved by an earlier build
+        // follows the file name recorded with it.
+        auto widthDir = statsDir / L"width";
+        fs::create_directories(widthDir, ec);
+        {
+            std::ofstream f(widthDir / L"stats.json", std::ios::binary);
+            f << "{\"version\":1,\"books\":{\"c:\\\\lib\\\\a.pdf\":{\"fileName\":" << jsonEscape(wstring(L"Ａ.pdf"))
+              << ",\"totalSeconds\":60}},\"days\":{\"2026-12-24\":{\"seconds\":60,\"books\":"
+                 "{\"c:\\\\lib\\\\a.pdf\":{\"seconds\":60}}}}}";
+        }
+        StatsStore width(widthDir);
+        width.load();
+        check(width.findBook(L"C:\\Lib\\Ａ.pdf") && !width.findBook(L"C:\\Lib\\A.pdf"),
+              "legacy stats key follows its recorded full-width file name");
+        width.recordDuration(base, L"C:\\Lib\\A.pdf", L"A.pdf", L"A", L"PDF", 10, 1, 30, 1000, true);
+        check(width.save(), "stats with full-width and ASCII names save");
+        StatsStore widthReloaded(widthDir);
+        widthReloaded.load();
+        auto *wideStat = widthReloaded.findBook(L"c:\\lib\\ａ.PDF");
+        auto *asciiStat = widthReloaded.findBook(L"c:\\lib\\a.PDF");
+        auto *widthDay = widthReloaded.findDay(base);
+        check(wideStat && asciiStat && wideStat->totalSeconds == 60 && asciiStat->totalSeconds == 30 &&
+              widthDay && widthDay->books.size() == 2 && widthDay->seconds == 90,
+              "stats keep full-width and ASCII file names apart across reload");
+        check(widthReloaded.exportJson(widthDir / L"Ｂ.json", widthDir / L"B.json") &&
+              !widthReloaded.exportJson(widthDir / L"ｂ.json", widthDir / L"Ｂ.json"),
+              "stats export protects the exact source file only");
+        // "\\dir\file" is a share, not "C:\dir\file". The source is only compared, never opened.
+        const auto localExport = fs::absolute(widthDir / L"share.json");
+        check(widthReloaded.exportJson(localExport, L"\\" + localExport.wstring().substr(2)),
+              "stats export tells a network source from a local file");
+
         // Reset clears data and writes fresh clean JSON
         reloaded.reset();
         check(reloaded.save() && reloaded.empty() && reloaded.dailyGoalMinutes() == 30,

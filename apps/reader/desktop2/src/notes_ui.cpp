@@ -74,6 +74,10 @@ void App::saveNotes() {
 
 void App::syncNotesPages() {
     if (!doc) { noteResults.clear(); return; }
+    vector<std::pair<fs::path, u64>> known;
+    for (const auto &it : library.items) known.emplace_back(it.path, it.size);
+    for (const auto &r : settings.items) known.emplace_back(r.path, r.size);
+    notes.adoptLegacyNotes(doc->path, doc->bytes, known);
     notes.syncForBook(currentBookKey(), *doc);
     refreshNotesView();
 }

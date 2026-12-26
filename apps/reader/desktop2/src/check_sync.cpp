@@ -926,6 +926,73 @@ void App::checkSync(const fs::path &out, const fs::path &fixtures, std::ostream 
               "sync device with the local book still generates a deletion tombstone for a removed note");
     }
 
+    // 4c. Full-width and ASCII file names are separate books, and a note whose legacy path no
+    //     longer leads to a file is neither attached to another book nor reported as deleted.
+    {
+        auto widthDir = syncRoot / L"width";
+        const auto ascii = widthDir / L"A.txt", wide = widthDir / L"Ａ.txt";
+        const auto nested = widthDir / L"书（一）" / L"C.txt";
+        string asciiId, wideId, nestedId;
+        check(writeAllBytes(ascii, "ascii body") && writeAllBytes(wide, "wide body") &&
+              writeAllBytes(nested, "nested body") && computeFileSha256(ascii, asciiId) &&
+              computeFileSha256(wide, wideId) && computeFileSha256(nested, nestedId),
+              "sync full-width path fixtures created");
+
+        SyncLocalDraft draft;
+        draft.deviceId = string(32, 'c');
+        draft.capturedAt = 5000;
+        draft.libraryItems.push_back({1, ascii, L"A", L"", L"", 0, {}, false, false, 1, 0});
+        draft.libraryItems.push_back({2, wide, L"Ａ", L"", L"", 0, {}, false, false, 1, 0});
+        draft.libraryItems.push_back({3, nested, L"C", L"", L"", 0, {}, false, false, 1, 0});
+        auto addNote = [&](const wchar_t *id, const wstring &key) {
+            Annotation a;
+            a.id = id;
+            a.bookKey = key;
+            draft.notes.push_back({a});
+        };
+        const wstring legacyKey = folded(AnnotationStore::bookKeyFor(nested));
+        addNote(L"note-ascii", AnnotationStore::bookKeyFor(ascii));
+        addNote(L"note-wide", AnnotationStore::bookKeyFor(wide));
+        addNote(L"note-legacy", legacyKey);
+
+        // Round-trip an entry in the earlier format, which names the wrong book for this path.
+        const auto cacheDir = syncRoot / L"width-cache";
+        writeAllBytes(cacheDir / L"sync_ids.json", "{" + jsonEscape(legacyKey) + ":{\"id\":" +
+                      jsonEscape(wideId) + ",\"size\":1,\"stamp\":1}}");
+        SyncStore cacheStore(cacheDir);
+        cacheStore.load();
+        check(cacheStore.idCache.contains(legacyKey) && cacheStore.idCache[legacyKey].legacy &&
+              cacheStore.resolveBookId(fs::path(legacyKey)).empty() &&
+              cacheStore.resolveBookId(ascii) == asciiId && cacheStore.resolveBookId(wide) == wideId &&
+              cacheStore.saveIdCache(), "sync ID cache keeps full-width and ASCII paths apart");
+        cacheStore.load();
+        check(cacheStore.idCache[legacyKey].legacy &&
+              !cacheStore.idCache[pathKey(ascii.wstring())].legacy &&
+              cacheStore.idCache[pathKey(wide.wstring())].bookId == wideId,
+              "sync ID cache reload keeps exact and legacy entries distinct");
+        draft.idCacheSnapshot = cacheStore.idCache;
+
+        SyncSnapshot baseline;
+        baseline.books[nestedId].bookId = nestedId;
+        for (const char *id : {"note-legacy", "note-removed"}) {
+            SyncNote n;
+            n.id = id;
+            n.updatedAt = 1000;
+            baseline.books[nestedId].notes[n.id] = n;
+        }
+        std::map<wstring, SyncIdCacheEntry> cacheUpdates;
+        auto in = buildSyncInputFromDraft(draft, baseline, cacheUpdates);
+        const auto &asciiNotes = in.snapshot.books[asciiId].notes;
+        const auto &wideNotes = in.snapshot.books[wideId].notes;
+        const auto &nestedNotes = in.snapshot.books[nestedId].notes;
+        check(asciiId != wideId && asciiNotes.size() == 1 && asciiNotes.contains("note-ascii") &&
+              wideNotes.size() == 1 && wideNotes.contains("note-wide"),
+              "sync assigns notes to the exact full-width or ASCII file");
+        check(!nestedNotes.contains("note-legacy") && nestedNotes.contains("note-removed") &&
+              nestedNotes.at("note-removed").deleted,
+              "sync never uploads a locally held legacy note as a deletion");
+    }
+
     // 5. Real ephemeral C++ loopback WebDAV server integration tests
     {
         const string davUser = "exr-test-user";
@@ -1168,7 +1235,7 @@ void App::checkSync(const fs::path &out, const fs::path &fixtures, std::ostream 
 
         // Capture lightweight draft (zero hashing on UI thread)
         auto draft = captureSyncLocalDraft();
-        check(sync.idCache.find(folded(bookAPdf.wstring())) == sync.idCache.end(),
+        check(sync.idCache.find(pathKey(bookAPdf.wstring())) == sync.idCache.end(),
               "sync captureSyncLocalDraft does not hash books on UI thread");
 
         // Run real async SyncWorker off-thread
@@ -1180,7 +1247,7 @@ void App::checkSync(const fs::path &out, const fs::path &fixtures, std::ostream 
         bgWorker.take(progs, results);
         check(done && results.size() == 1 && results.front().generation == gen &&
               results.front().report.ok &&
-              results.front().idCacheUpdates.contains(folded(bookAPdf.wstring())),
+              results.front().idCacheUpdates.contains(pathKey(bookAPdf.wstring())),
               "sync SyncWorker computes SHA-256 IDs off-thread and completes async sync");
 
         // Simulate concurrent local edits made WHILE the sync was in flight

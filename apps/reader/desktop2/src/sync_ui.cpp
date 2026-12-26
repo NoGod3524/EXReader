@@ -289,20 +289,20 @@ void App::applySyncResult(const SyncResult &res) {
     std::map<wstring, const Annotation *> draftNotesById;
     if (res.draft) {
         for (const auto &it : res.draft->libraryItems) draftLibById[it.id] = &it;
-        for (const auto &r : res.draft->fixedRecords) draftFixedByPath[folded(r.path.wstring())] = &r;
+        for (const auto &r : res.draft->fixedRecords) draftFixedByPath[pathKey(r.path.wstring())] = &r;
         for (const auto &st : res.draft->flowStates) draftFlowByKey[st.flowKey] = &st;
         for (const auto &dn : res.draft->notes) draftNotesById[dn.ann.id] = &dn.ann;
     }
 
     bool dirtySettings = false, dirtyLib = false, dirtyNotes = false;
     int keptConcurrent = 0;
-    wstring activeBookKey = doc ? folded(doc->path.wstring()) : wstring{};
+    wstring activeBookKey = doc ? pathKey(doc->path.wstring()) : wstring{};
 
     for (const auto &[bid, localPath] : res.bookIdToLocalPath) {
         auto bit = res.merged.books.find(bid);
         if (bit == res.merged.books.end()) continue;
         const auto &bstate = bit->second;
-        wstring lpKey = folded(localPath.wstring());
+        wstring lpKey = pathKey(localPath.wstring());
         bool isCurrentDoc = doc && (lpKey == activeBookKey);
 
         // 1. Reading location & bookmarks (ONLY when history is enabled & not concurrently edited).

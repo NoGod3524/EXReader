@@ -313,6 +313,7 @@ string serializeAnnotation(const Annotation &a, bool redactQuote, bool includeBo
     os << "      \"updatedAt\": " << a.updatedAt << ",\n";
     if (includeBookMeta) {
         os << "      \"bookKey\": " << jsonEscape(a.bookKey) << ",\n";
+        if (!a.legacyKey) os << "      \"exactKey\": true,\n";
         os << "      \"fileName\": " << jsonEscape(a.fileName) << ",\n";
         os << "      \"docTitle\": " << jsonEscape(a.docTitle) << ",\n";
         os << "      \"docSize\": " << a.docSize << ",\n";
@@ -537,9 +538,7 @@ bool parseJson(const string &input, JsonVal &out, string *error) {
 
 wstring AnnotationStore::bookKeyFor(const fs::path &path) {
     if (path.empty()) return {};
-    std::error_code ec;
-    auto abs = fs::absolute(path, ec).lexically_normal();
-    return folded((ec ? path : abs).wstring());
+    return pathKey(absolutePath(path).wstring());
 }
 
 void AnnotationStore::load() {
@@ -596,9 +595,12 @@ NotesLoad AnnotationStore::readStore(const fs::path &p, vector<Annotation> &out)
         if (auto *v = elem.get("revision")) a.revision = max<u64>(1, v->asUInt64(1));
         if (auto *v = elem.get("createdAt")) a.createdAt = v->asUInt64(0);
         if (auto *v = elem.get("updatedAt")) a.updatedAt = v->asUInt64(a.createdAt);
-        if (auto *v = elem.get("bookKey")) a.bookKey = folded(v->asWString());
+        if (auto *v = elem.get("bookKey")) a.bookKey = pathKey(v->asWString());
         if (a.bookKey.empty()) continue;
         if (auto *v = elem.get("fileName")) a.fileName = v->asWString();
+        const auto *exact = elem.get("exactKey");
+        a.legacyKey = !exact || !exact->asBool(false);
+        if (a.legacyKey) a.bookKey = restorePathKey(a.bookKey, a.fileName);
         if (auto *v = elem.get("docTitle")) a.docTitle = v->asWString();
         if (auto *v = elem.get("docSize")) a.docSize = v->asUInt64(0);
         if (auto *v = elem.get("kind")) a.kind = (v->asString() == "page_note") ? NoteKind::PageNote : NoteKind::Highlight;
@@ -843,6 +845,40 @@ wstring AnnotationStore::undoLastDelete() {
     return restoredId;
 }
 
+void AnnotationStore::adoptLegacyNotes(const fs::path &path, u64 docSize,
+                                       const vector<std::pair<fs::path, u64>> &known) {
+    const wstring key = bookKeyFor(path), oldKey = folded(key);
+    if (!docSize || key == oldKey) return;
+    const wstring name = pathKey(path.filename().wstring());
+    auto lookAlike = [&](const wstring &other) { return other != key && folded(other) == oldKey; };
+    auto sizeFits = [&](u64 size) { return !size || size == docSize; };
+    vector<Annotation *> claims;
+    for (auto &a : items) {
+        if (pathKey(a.fileName) != name || !lookAlike(a.bookKey)) continue;
+        if (!a.legacyKey) {
+            if (sizeFits(a.docSize)) return; // another annotated file fits as well
+        } else if (a.docSize == docSize) {
+            claims.push_back(&a);
+        }
+    }
+    if (claims.empty()) return;
+    for (const auto &[other, size] : known) {
+        if (sizeFits(size) && pathKey(other.filename().wstring()) == name && lookAlike(bookKeyFor(other))) return;
+    }
+    wstring checked;
+    bool gone = false;
+    for (auto *a : claims) {
+        if (a->bookKey != checked) {
+            checked = a->bookKey;
+            gone = confirmedAbsent(checked);
+        }
+        if (!gone) continue;
+        a->bookKey = key;
+        a->legacyKey = false;
+        dirty = true;
+    }
+}
+
 void AnnotationStore::syncForBook(const wstring &bookKey, const Book &book) {
     for (auto &a : items) {
         if (a.bookKey != bookKey) continue;
@@ -1016,10 +1052,10 @@ bool AnnotationStore::writeExportFile(const fs::path &dest, const fs::path &sour
         return false;
     }
     std::error_code ec;
-    auto absDest = fs::absolute(dest, ec).lexically_normal();
+    auto absDest = absolutePath(dest, ec);
     if (!sourceDocPath.empty()) {
-        auto absSrc = fs::absolute(sourceDocPath, ec).lexically_normal();
-        if (!_wcsicmp(absDest.c_str(), absSrc.c_str())) {
+        auto absSrc = absolutePath(sourceDocPath, ec);
+        if (CompareStringOrdinal(absDest.c_str(), -1, absSrc.c_str(), -1, TRUE) == CSTR_EQUAL) {
             errorMsg = L"不能覆盖原始文档，请另选导出文件名。";
             return false;
         }

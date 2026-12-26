@@ -55,7 +55,8 @@ struct Annotation {
     u64 createdAt = 0;
     u64 updatedAt = 0;
 
-    wstring bookKey;       // lowercase normalized absolute path
+    wstring bookKey;       // pathKey() of the normalized absolute path
+    bool legacyKey = false; // saved before keys kept full-width characters
     wstring fileName;
     wstring docTitle;
     u64 docSize = 0;
@@ -178,6 +179,11 @@ public:
     void clearUndo() { undoStack.clear(); }
 
     void syncForBook(const wstring &bookKey, const Book &book);
+    // Claims legacy notes whose folder lost its full-width characters. Requires the same
+    // file name and size, no file at the old spelling, and no other known file (path and
+    // last recorded size, 0 if unknown) that fits as well; anything else stays as saved.
+    void adoptLegacyNotes(const fs::path &path, u64 docSize,
+                          const vector<std::pair<fs::path, u64>> &known);
 
     // Export generators (UTF-8).
     string exportMarkdown(const wstring &bookKey, const wstring &docTitle,

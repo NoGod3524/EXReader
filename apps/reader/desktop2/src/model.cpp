@@ -7,6 +7,8 @@ namespace {
 constexpr unsigned stateVersion=0x45585004;
 constexpr unsigned typoVersion=0x45585401;
 constexpr unsigned fixedLayoutVersion=0x45584301;
+// Optional trailer of typography.dat and fixed_layout.dat: keys keep full-width characters.
+constexpr unsigned exactKeysMark=0x45584B01;
 constexpr size_t maxRecords=48;
 constexpr size_t maxFlowEntries=256;
 constexpr size_t maxFixedPrefEntries=256;
@@ -51,9 +53,39 @@ FlowStyle readFlowStyle(std::istream &in){
     fs.normalize();
     return fs;
 }
+bool hasExactKeys(std::istream &in){
+    unsigned mark=0;
+    return in.read(reinterpret_cast<char*>(&mark),sizeof(mark)) && mark==exactKeysMark;
+}
+template<class T>void renameKey(std::map<wstring,T> &states,const wstring &from,const wstring &to){
+    if(states.contains(to))return;
+    auto node=states.extract(from);
+    if(node.empty())return;
+    node.key()=to;
+    states.insert(std::move(node));
+}
 }
 wstring Settings::flowKey(const fs::path &path)const{
-    return folded(path.wstring());
+    return pathKey(path.wstring());
+}
+void Settings::restorePathKeys(const vector<fs::path> &libraryPaths){
+    if(!legacyFlowKeys && !legacyFixedKeys)return;
+    std::map<wstring,wstring> known; // folded key -> real key, empty when several books share it
+    auto add=[&](const fs::path &path){
+        const auto key=flowKey(path);
+        auto [it,fresh]=known.try_emplace(folded(key),key);
+        if(!fresh && it->second!=key)it->second.clear();
+    };
+    for(const auto &r:items)add(r.path);
+    for(const auto &p:libraryPaths)add(p);
+    for(const auto &[old,key]:known){
+        if(key.empty() || key==old || (!flowStates.contains(old) && !fixedPrefs.contains(old)))continue;
+        // A file at the old spelling may be the real owner, so leave its state alone.
+        if(!confirmedAbsent(old))continue;
+        if(legacyFlowKeys)renameKey(flowStates,old,key);
+        if(legacyFixedKeys)renameKey(fixedPrefs,old,key);
+    }
+    legacyFlowKeys=legacyFixedKeys=false;
 }
 FlowStyle Settings::styleFor(const fs::path &path)const{
     if(!path.empty()){
@@ -132,7 +164,7 @@ void Settings::clearAllFlowHistory(){
     }
 }
 void Settings::loadTypography(){
-    globalFlow={};flowStates.clear();
+    globalFlow={};flowStates.clear();legacyFlowKeys=false;
     std::ifstream in(base/L"typography.dat",std::ios::binary);
     if(!in)return;
     try{
@@ -163,6 +195,7 @@ void Settings::loadTypography(){
                 loaded.emplace(std::move(key),std::move(st));
         }
         flowStates=std::move(loaded);
+        legacyFlowKeys=!hasExactKeys(in);
     }catch(...){flowStates.clear();}
 }
 bool Settings::saveTypography()const{
@@ -198,6 +231,7 @@ bool Settings::saveTypography()const{
                     }
                 }else put(s,0u);
             }
+            if(!legacyFlowKeys)put(s,exactKeysMark);
             s.close();
             if(!s){DeleteFileW(temp.c_str());return false;}
         }
@@ -237,7 +271,7 @@ void Settings::resetFixedPrefsFor(const fs::path &path){
     fixedPrefs.erase(flowKey(path));
 }
 void Settings::loadFixedPrefs(){
-    fixedPrefs.clear();
+    fixedPrefs.clear();legacyFixedKeys=false;
     std::ifstream in(base/L"fixed_layout.dat",std::ios::binary);
     if(!in)return;
     try{
@@ -259,6 +293,7 @@ void Settings::loadFixedPrefs(){
             if(!key.empty())loaded.emplace(std::move(key),p);
         }
         fixedPrefs=std::move(loaded);
+        legacyFixedKeys=!hasExactKeys(in);
     }catch(...){fixedPrefs.clear();}
 }
 bool Settings::saveFixedPrefs()const{
@@ -281,6 +316,7 @@ bool Settings::saveFixedPrefs()const{
                 put(s,flags);
                 put(s,p.cropSafety);
             }
+            if(!legacyFixedKeys)put(s,exactKeysMark);
             s.close();
             if(!s){DeleteFileW(temp.c_str());return false;}
         }
@@ -293,7 +329,7 @@ bool Settings::saveFixedPrefs()const{
 }
 int Settings::index(const fs::path &path)const{
     for(size_t i=0;i<items.size();i++)
-        if(!_wcsicmp(items[i].path.c_str(),path.c_str()))return int(i);
+        if(CompareStringOrdinal(items[i].path.c_str(),-1,path.c_str(),-1,TRUE)==CSTR_EQUAL)return int(i);
     return -1;
 }
 void Settings::update(const Record &r){
@@ -587,7 +623,7 @@ void App::stepFlowFontSize(int delta){
 void App::open(const fs::path &path,const wstring &password,bool comicOnly){
     if(busy || path.empty())return;
     std::error_code ec;
-    auto full=fs::absolute(path,ec).lexically_normal();
+    auto full=absolutePath(path,ec);
     if(comicOnly && (!formatOf(full,true) || formatOf(full,true)->kind!=EXR_CBZ)){
         notice(L"请选择无加密的 CBZ、7Z、CB7 或图片 ZIP。");return;
     }

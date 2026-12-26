@@ -25,6 +25,9 @@ void App::init(HWND w){
     hwnd=w;
     settings.load();colors=Palette::withTheme(settings.dark);
     library.load();
+    vector<fs::path> libraryPaths;
+    for(const auto &it:library.items)libraryPaths.push_back(it.path);
+    settings.restorePathKeys(libraryPaths);
     notes.load();
     stats.load();
     sync.load();
