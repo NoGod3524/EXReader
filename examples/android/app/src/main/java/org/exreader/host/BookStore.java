@@ -18,6 +18,29 @@ final class BookStore implements AutoCloseable {
     private final Thread sdkOwner=Thread.currentThread();
     void searchOwner(){if(Thread.currentThread()!=sdkOwner)throw new IllegalStateException("Search requires the existing SDK owner");}
     private final NativeLibrary library;
+    // The same SDK source that was fully hashed remains a version witness.
+    // A read fails on deletion or commits by another connection. Never persist
+    // this trust across process lifetimes, and never cache a document payload.
+    private static final class Witness {
+        final NativeLibrary.Source source;
+        final VerifiedSource identity;
+        Witness(NativeLibrary.Source source, VerifiedSource identity) {
+            this.source = source;
+            this.identity = identity;
+        }
+    }
+    private final java.util.LinkedHashMap<Long, Witness> witnesses =
+            new java.util.LinkedHashMap<>(16, 0.75f, true);
+
+    void forgetSource(long id) {
+        Witness old = witnesses.remove(id);
+        if (old != null) old.source.close();
+    }
+
+    private void closeWitnesses() {
+        for (Witness witness : witnesses.values()) witness.source.close();
+        witnesses.clear();
+    }
     private final CatalogStore catalog;
     private final android.content.SharedPreferences bookRequests;
     private boolean metadataRepairPending;
@@ -43,6 +66,7 @@ final class BookStore implements AutoCloseable {
         organization = new OrganizationStore(this,context.getSharedPreferences("organization",Context.MODE_PRIVATE));
         try { repairMissingMappings(); }
         catch (RuntimeException | Error error) {
+            closeWitnesses();
             try { library.close(); } catch (RuntimeException cleanup) { error.addSuppressed(cleanup); }
             try { catalog.close(); } catch (RuntimeException cleanup) { error.addSuppressed(cleanup); }
             throw error;
@@ -81,15 +105,57 @@ final class BookStore implements AutoCloseable {
     private VerifiedSource verifySource(NativeLibrary.Book book, String expectedSha256,
                                         long expectedBytes, HostTask task) throws IOException {
         long id = book.id;
+        task.check();
+        boolean eligible = expectedSha256 != null && expectedBytes > NativeLarge.SMALL_LIMIT
+                && (book.format == NativeLibrary.FORMAT_PDF || book.format == NativeLibrary.FORMAT_CBZ);
+        Witness prior = witnesses.get(id);
+        if (prior != null && eligible) {
+            VerifiedSource known = prior.identity;
+            if (known.book.id == id && known.book.format == book.format && known.bytes == expectedBytes
+                    && known.sha256.equals(expectedSha256)) {
+                try {
+                    if (prior.source.read(0, new byte[1], 1) == 1)
+                        return new VerifiedSource(book, known.sha256, known.bytes, known.location);
+                } catch (RuntimeException stale) { /* Revalidate against a fresh SDK source. */ }
+            }
+            forgetSource(id);
+        }
+        NativeLibrary.Source source = library.source(id);
+        try {
+            VerifiedSource verified = hashSource(book, source, expectedSha256, expectedBytes, task);
+            if (eligible) {
+                if (witnesses.size() >= 16) forgetSource(witnesses.keySet().iterator().next());
+                witnesses.put(id, new Witness(source, verified));
+                source = null;
+            }
+            return verified;
+        } finally {
+            if (source != null) source.close();
+        }
+    }
+
+    VerifiedSource verifyLarge(ExReader2Core.Book identity, HostTask task) throws IOException {
+        VerifiedSource checked = verifySource(identity.sdkId, identity.sha256, identity.bytes, task);
+        if (identity.bytes <= NativeLarge.SMALL_LIMIT || checked.bytes != identity.bytes
+                || !checked.key.equals(identity.key) || !checked.format.equals(identity.format)
+                || !checked.sha256.equals(identity.sha256))
+            throw new IOException("书籍原件身份不一致");
+        return checked;
+    }
+
+    private VerifiedSource hashSource(NativeLibrary.Book book, NativeLibrary.Source source,
+                                      String expectedSha256, long expectedBytes, HostTask task)
+            throws IOException {
+        long id = book.id;
         MessageDigest digest;
         try { digest = MessageDigest.getInstance("SHA-256"); }
         catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
         long bytes;
-        try (NativeLibrary.Source source = library.source(id)) {
+        {
             bytes = source.size;
             if (expectedSha256 != null && bytes != expectedBytes)
                 throw new IOException("Copied and SDK source lengths differ");
-            byte[] chunk = new byte[65536];
+            byte[] chunk = new byte[bytes > NativeLarge.SMALL_LIMIT ? 4 << 20 : 65536];
             for (long offset = 0; offset < bytes;) {
                 task.check();
                 int count = (int)Math.min(chunk.length, bytes - offset);
@@ -111,7 +177,12 @@ final class BookStore implements AutoCloseable {
         return new VerifiedSource(book, hash.toString(), bytes, location);
     }
 
+    static boolean supportsLegacyCatalog(int format) {
+        return format >= NativeLibrary.FORMAT_TXT && format <= NativeLibrary.FORMAT_CBZ;
+    }
+
     void finalizeImport(VerifiedSource source) {
+        if (!supportsLegacyCatalog(source.book.format)) return;
         try { catalog.attach(source); ensureOriginalRevision(source); }
         catch (RuntimeException error) { metadataRepairPending = true; throw error; }
     }
@@ -161,6 +232,7 @@ final class BookStore implements AutoCloseable {
             return;
         }
         for (NativeLibrary.Book book : books) {
+            if (!supportsLegacyCatalog(book.format)) continue;
             try {
                 boolean missing=!catalog.hasLocalBook(book.id);
                 CatalogStore.ShelfBook local=missing?null:catalog.localShelfBook(book.id);
@@ -238,6 +310,7 @@ final class BookStore implements AutoCloseable {
     }
 
     void deleteBook(long bookId) {
+        forgetSource(bookId);
         // Remove first: a failed/interrupted SDK delete leaves a recoverable missing mapping.
         catalog.removeLocalBook(bookId);
         library.deleteBook(bookId);
@@ -245,6 +318,7 @@ final class BookStore implements AutoCloseable {
 
     @Override
     public void close() {
+        closeWitnesses();
         try { library.close(); }
         finally { catalog.close(); }
     }

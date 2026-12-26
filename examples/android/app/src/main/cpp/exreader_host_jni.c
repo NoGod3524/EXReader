@@ -409,22 +409,27 @@ JNIEXPORT jlongArray JNICALL Java_org_exreader_host_NativeLibrary_nativeOpenSour
 JNIEXPORT jint JNICALL Java_org_exreader_host_NativeLibrary_nativeReadSource(
     JNIEnv *env, jclass type, jlong handle, jlong offset, jbyteArray bytes, jint count) {
   exr_source *source = (exr_source *)(intptr_t)handle;
-  unsigned char buffer[65536]; size_t total = 0;
+  size_t total = 0;
   (void)type;
-  if (!source || !bytes || offset < 0 || count <= 0 || count > (jint)sizeof(buffer)
+  if (!source || !bytes || offset < 0 || count <= 0 || count > (4 << 20)
       || count > (*env)->GetArrayLength(env, bytes) || (uint64_t)offset > source->size
       || (uint64_t)count > source->size - (uint64_t)offset) {
     throw_argument(env, "Invalid source read range"); return 0;
   }
+  // Never pin the Java heap across SQLite I/O or put multi-MiB buffers on the stack.
+  unsigned char *buffer = malloc((size_t)count);
+  if (!buffer) { throw_status(env, EXR_MEMORY, NULL, "Source buffer allocation failed"); return 0; }
   while (total < (size_t)count) {
     size_t read = source->read_at(source->context, (uint64_t)offset + total,
                                   buffer + total, (size_t)count - total);
     if (read == 0 || read > (size_t)count - total) {
+      free(buffer);
       throw_status(env, EXR_IO, NULL, "Stored original could not be read"); return 0;
     }
     total += read;
   }
   (*env)->SetByteArrayRegion(env, bytes, 0, count, (const jbyte *)buffer);
+  free(buffer);
   return (*env)->ExceptionCheck(env) ? 0 : count;
 }
 
@@ -449,7 +454,7 @@ JNIEXPORT jlongArray JNICALL Java_org_exreader_host_NativeLibrary_nativeImportFi
   (void)type;
   memset(&error, 0, sizeof(error));
   if (!store) return NULL;
-  if (format < EXR_TXT || format > EXR_CBZ) {
+  if (format < EXR_TXT || format > EXR_PPTX) {
     throw_argument(env, "Unsupported import format");
     return NULL;
   }
@@ -483,6 +488,13 @@ JNIEXPORT jlongArray JNICALL Java_org_exreader_host_NativeLibrary_nativeImportFi
       free(file);
       free(name);
       throw_status(env, EXR_IO, NULL, "Cannot read the selected book");
+      return NULL;
+    }
+    if ((format == EXR_PPT || format == EXR_PPTX) && size > 32u * 1024u * 1024u) {
+      free(data);
+      free(file);
+      free(name);
+      throw_status(env, EXR_LIMIT, NULL, "PowerPoint import exceeds 32 MiB limit");
       return NULL;
     }
     if (historical) status = exr_library_import(store, (exr_format)format, data, size, name, &id, &error);
@@ -888,6 +900,10 @@ JNIEXPORT void JNICALL Java_org_exreader_host_NativeLibrary_nativeDeleteBook(
   if (status != EXR_OK) throw_status(env, status, &error, "Cannot remove the book");
 }
 
+#include "ppt_renderer_jni.inc"
+#ifdef EXR2_LARGE_DOCS
+#include "large_docs_jni.inc"
+#endif
 #ifdef READER_HOST_SEARCH
 #include "search_jni.inc"
 #endif

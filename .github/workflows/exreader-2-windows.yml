@@ -1,0 +1,356 @@
+name: EXReader 2.0 Windows
+
+on:
+  push:
+    branches: [codex/desktop-2.0]
+    paths:
+      - '.github/workflows/exreader-2-windows.yml'
+      - 'apps/reader/desktop2/**'
+      - 'apps/reader/file-icons/ico/**'
+      - 'bindings/assets/NotoSans-Regular.ttf'
+      - 'bindings/assets/NotoSans-OFL.txt'
+      - 'showcase/runtime/notices.zip'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'include/**'
+      - 'src/**'
+      - 'LICENSE'
+      - 'THIRD_PARTY_NOTICES.md'
+      - 'VERSION'
+      - 'tests/fixtures/**'
+      - 'tests/reading_real_e1/inputs/pg2701.epub'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exreader-2-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  EXR_SDK_VERSION: '3.42.0'
+  EXR2_VERSION: '2.0.0'
+
+jobs:
+  windows:
+    name: Windows x64 portable build and acceptance
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Checkout source without credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Validate version metadata
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $sdk = (Get-Content -LiteralPath 'VERSION' -Raw).Trim()
+          if ($sdk -ne $env:EXR_SDK_VERSION) {
+            throw "VERSION mismatch: expected=$env:EXR_SDK_VERSION actual=$sdk"
+          }
+          $header = Get-Content -LiteralPath 'include/exr/version.h' -Raw
+          if (-not $header.Contains("#define EXR_SDK_VERSION `"$env:EXR_SDK_VERSION`"")) {
+            throw "include/exr/version.h does not declare SDK $env:EXR_SDK_VERSION"
+          }
+          if (-not $header.Contains('#define EXR_ABI_VERSION 1u')) {
+            throw "include/exr/version.h does not declare ABI 1"
+          }
+          $desktop = Get-Content -LiteralPath 'apps/reader/desktop2/CMakeLists.txt' -Raw
+          if (-not $desktop.Contains("project(EXReaderDesktop VERSION $env:EXR2_VERSION ")) {
+            throw "Desktop project version does not match $env:EXR2_VERSION"
+          }
+          Write-Output "Versions verified: SDK $sdk, Desktop $env:EXR2_VERSION, ABI 1"
+
+      - name: Set up MSYS2 UCRT64 MinGW toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-python
+            git
+            perl
+
+      - name: Record toolchain versions
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          mkdir -p build/exreader-2-windows/logs
+          log=build/exreader-2-windows/logs/toolchain.txt
+          {
+            echo "runner=${RUNNER_OS} ${RUNNER_ARCH}"
+            echo "msystem=${MSYSTEM}"
+            echo "gcc=$(gcc --version | head -n 1)"
+            echo "g++=$(g++ --version | head -n 1)"
+            echo "cmake=$(cmake --version | head -n 1)"
+            echo "ninja=$(ninja --version)"
+            "$MINGW_PREFIX/bin/python.exe" --version
+            git --version
+            echo "perl=$(perl -e 'print $^V')"
+            echo "objdump=$(objdump --version | head -n 1)"
+          } > "$log"
+          cygpath -m "$(command -v objdump)" > build/exreader-2-windows/objdump-path.txt
+          cat "$log"
+
+      - name: Prepare and verify pinned public font and license assets
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $logDir = 'build/exreader-2-windows/logs'
+          New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+          & ./apps/reader/desktop2/ci/prepare-assets.ps1 `
+            -OutputDir './build/exreader-2-windows/stage' `
+            -DownloadDir './build/exreader-2-windows/downloads' *>&1 |
+            Tee-Object -FilePath (Join-Path $logDir 'prepare-assets.log')
+
+      - name: Build EXReader 3.42.0 engine and Desktop 2.0.0 client
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          ws="$(cygpath -m "$root")"
+          out="$ws/build/exreader-2-windows"
+          logs="$root/build/exreader-2-windows/logs"
+          mkdir -p "$logs"
+          cmake -S "$ws" -B "$out/engine" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc \
+            -DPython3_EXECUTABLE:FILEPATH="$(cygpath -m "$MINGW_PREFIX/bin/python.exe")" \
+            -DEXR_BUILD_SHARED_COMPAT=ON \
+            -DEXR_BUILD_TESTS=OFF \
+            -DEXR_BUILD_TOOLS=OFF \
+            -DEXR_BUILD_INSTANT_READER=OFF \
+            -DEXR_BUILD_JNI=OFF \
+            -DEXR_REPRODUCIBLE=ON \
+            -DEXR_INSTALL_EXAMPLES=OFF \
+            -DEXR_INSTALL_DOCS=OFF \
+            2>&1 | tee "$logs/engine-configure.log"
+          cmake --build "$out/engine" --target exreader --parallel 4 \
+            2>&1 | tee "$logs/engine-build.log"
+          dll_count="$(find "$root/build/exreader-2-windows/engine" -type f -name libexreader.dll | wc -l | tr -d ' ')"
+          if [ "$dll_count" -ne 1 ]; then
+            echo "expected one libexreader.dll; actual count=$dll_count" >&2
+            exit 1
+          fi
+          dll_posix="$(find "$root/build/exreader-2-windows/engine" -type f -name libexreader.dll -print -quit)"
+          dll_win="$(cygpath -m "$dll_posix")"
+          grep -E '^EXR_(BUILD_SHARED_COMPAT|BUILD_TESTS|BUILD_TOOLS|REPRODUCIBLE|ENABLE_PDF|ENABLE_POWERPOINT|ENABLE_PDF_EDIT|ENABLE_DOCX_EDIT|ENABLE_PDF_CRYPTO|ENABLE_AUDIO|ENABLE_LIBRARY|ENABLE_TEXT_INDEX|ENABLE_IMAGE_WEBP|ENABLE_IMAGE_TIFF|ENABLE_IMAGE_AVIF):BOOL=' \
+            "$root/build/exreader-2-windows/engine/CMakeCache.txt" > "$logs/engine-flags.txt"
+          cmake -S "$ws/apps/reader/desktop2" -B "$out/desktop" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER=g++ \
+            -DCMAKE_RC_COMPILER=windres \
+            -DEXR_DESKTOP_SDK="$dll_win" \
+            -DEXR_DESKTOP_FONTS="$out/stage/fonts" \
+            -DEXR_DESKTOP_LICENSES="$out/stage/licenses" \
+            2>&1 | tee "$logs/desktop-configure.log"
+          cmake --build "$out/desktop" --parallel 4 \
+            2>&1 | tee "$logs/desktop-build.log"
+          for file in EXReader.exe libexreader.dll README.md; do
+            if [ ! -f "$root/build/exreader-2-windows/desktop/bin/$file" ]; then
+              echo "missing expected staged file: $file (candidate build/exreader-2-windows/desktop/bin/$file)" >&2
+              exit 1
+            fi
+          done
+          echo "Built engine DLL: $dll_win"
+
+      - name: Verify staged portable file set before packaging
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $bin = 'build/exreader-2-windows/desktop/bin'
+          $files = @(Get-ChildItem -LiteralPath $bin -Recurse -File -Force)
+          if ($files.Count -ne 75) {
+            throw "Staged file count mismatch: expected=75 actual=$($files.Count) under $bin"
+          }
+          if (Test-Path -LiteralPath (Join-Path $bin 'data')) {
+            throw "Unexpected data directory in staged output: $bin/data"
+          }
+          $guides = @(Get-ChildItem -LiteralPath (Join-Path $bin 'assets') -Filter 'EXReader*.pdf' -File)
+          if ($guides.Count -ne 1) {
+            throw "Expected one packaged guide PDF: actual=$($guides.Count)"
+          }
+          Write-Output "Staged tree contains the expected 75 files, guide PDF and no data directory."
+
+      - name: Package allowlisted portable ZIP
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $logDir = 'build/exreader-2-windows/logs'
+          New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+          & ./apps/reader/desktop2/package-portable.ps1 `
+            -Bin './build/exreader-2-windows/desktop/bin' `
+            -OutputDir './build/exreader-2-windows/release' `
+            -Version $env:EXR2_VERSION *>&1 |
+            Tee-Object -FilePath (Join-Path $logDir 'package.log')
+          $zip = "build/exreader-2-windows/release/EXReader-Desktop-$env:EXR2_VERSION-Windows-x64.zip"
+          if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) {
+            throw "Portable ZIP was not created: $zip"
+          }
+          if (-not (Test-Path -LiteralPath "$zip.sha256" -PathType Leaf)) {
+            throw "Portable SHA-256 file was not created: $zip.sha256"
+          }
+
+      - name: Verify archive, PE imports, run full acceptance and collect evidence
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $logDir = 'build/exreader-2-windows/logs'
+          New-Item -ItemType Directory -Path 'build/exreader-2-windows/final' -Force | Out-Null
+          $objdump = (Get-Content -LiteralPath 'build/exreader-2-windows/objdump-path.txt' -Raw).Trim()
+          if (-not (Test-Path -LiteralPath $objdump -PathType Leaf)) {
+            throw "objdump not found at reported path: $objdump"
+          }
+          $zip = "build/exreader-2-windows/release/EXReader-Desktop-$env:EXR2_VERSION-Windows-x64.zip"
+          # The verifier switches to a separate working directory before streaming output.
+          $verifyLog = Join-Path $PWD.Path 'build/exreader-2-windows/verify-console.log'
+          & ./apps/reader/desktop2/ci/verify-package.ps1 `
+            -Zip $zip `
+            -Sha256File "$zip.sha256" `
+            -BuildBin './build/exreader-2-windows/desktop/bin' `
+            -WorkDir './build/exreader-2-windows/verify' `
+            -Fixtures './tests/fixtures' `
+            -EvidenceDir './build/exreader-2-windows/final/evidence' `
+            -LogsDir $logDir `
+            -AssetVerification './build/exreader-2-windows/stage/asset-verification.txt' `
+            -Objdump $objdump `
+            -Version $env:EXR2_VERSION *>&1 |
+            Tee-Object -FilePath $verifyLog
+
+      - name: Assemble release artifact, checksums and build notes
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $release = 'build/exreader-2-windows/release'
+          $final = (Resolve-Path -LiteralPath 'build/exreader-2-windows/final').Path.TrimEnd('\', '/')
+          $artifactDir = Join-Path $final 'artifacts'
+          $evidence = Join-Path $final 'evidence'
+          $logs = Join-Path $evidence 'logs'
+          New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null
+          $zipName = "EXReader-Desktop-$env:EXR2_VERSION-Windows-x64.zip"
+          $zipPath = Join-Path $release $zipName
+          $shaPath = "$zipPath.sha256"
+          Copy-Item -LiteralPath $zipPath -Destination (Join-Path $artifactDir $zipName)
+          Copy-Item -LiteralPath $shaPath -Destination (Join-Path $artifactDir "$zipName.sha256")
+          Copy-Item -LiteralPath 'build/exreader-2-windows/verify-console.log' -Destination (Join-Path $logs 'verify.log')
+
+          $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $reportPath = Join-Path $evidence 'acceptance-report.txt'
+          $reportLines = @(Get-Content -LiteralPath $reportPath -Encoding UTF8)
+          $passCount = @($reportLines | Where-Object { $_ -match '^PASS ' }).Count
+          $checkCount = @($reportLines | Where-Object { $_ -match '^Checking ' }).Count
+          $signatureStatus = (Get-Content -LiteralPath (Join-Path $evidence 'authenticode-status.txt') -Raw).Trim()
+          $reportHash = (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sourceSha = [string]$env:GITHUB_SHA
+          $runUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          $notesLines = @(
+            "EXReader Desktop $env:EXR2_VERSION - Windows x64 developer build",
+            '============================================================',
+            "Package: $zipName",
+            "Package SHA-256: $zipHash",
+            "Application version: $env:EXR2_VERSION",
+            "Engine SDK: $env:EXR_SDK_VERSION (ABI 1), built from source in this checkout",
+            'Platform: Windows x64, built on a GitHub-hosted windows-2022 runner with MSYS2 UCRT64 MinGW-w64 GCC and Ninja',
+            "Source commit: $sourceSha",
+            "Workflow run: $runUrl",
+            '',
+            'Distribution status',
+            '-------------------',
+            'This is an unsigned developer build from GitHub Actions. It is NOT a signed',
+            'Microsoft Store/MSIX package and it is NOT Authenticode-signed. No certificate,',
+            'private key, signing secret, credential, user data, SDK binary or local QA',
+            'material is included in this artifact. Windows SmartScreen may warn; verify the',
+            'SHA-256 before use.',
+            "Authenticode status reported by Get-AuthenticodeSignature: $signatureStatus",
+            '',
+            'Validation',
+            '----------',
+            'The release ZIP was re-opened and checked against the exact 75-file allowlist.',
+            'Font, license, icon, guide, README, executable and DLL hashes were verified.',
+            'EXReader.exe and libexreader.dll imports were checked against the system DLLs;',
+            'no MinGW runtime DLL is required.',
+            'The original apps/reader/desktop2/acceptance.ps1 was run against a fresh',
+            'extraction from a separate working directory. It passed with exit code 0,',
+            "$checkCount document inputs, $passCount PASS lines and final line 'Failures 0'.",
+            "Acceptance report SHA-256: $reportHash",
+            'Selected screenshots are from synthetic test fixtures only. See evidence/.',
+            '',
+            'Artifact layout',
+            '---------------',
+            "artifacts/$zipName",
+            "artifacts/$zipName.sha256",
+            'evidence/acceptance-report.txt',
+            'evidence/acceptance.log',
+            'evidence/verification.txt',
+            'evidence/asset-verification.txt',
+            'evidence/authenticode-status.txt',
+            'evidence/logs/',
+            'evidence/screenshots/',
+            'SHA256SUMS'
+          )
+          $notes = $notesLines -join "`n"
+          $notesPath = Join-Path $final 'BUILD-NOTES.txt'
+          [IO.File]::WriteAllText($notesPath, ($notes -replace "`r`n", "`n") + "`n", $utf8)
+
+          $sumLines = New-Object System.Collections.Generic.List[string]
+          $finalPrefix = $final.TrimEnd('\', '/') + '\'
+          $filesToHash = @(Get-ChildItem -LiteralPath $final -Recurse -File -Force |
+            Where-Object Name -ne 'SHA256SUMS' | Sort-Object FullName)
+          foreach ($file in $filesToHash) {
+            $relative = $file.FullName.Substring($finalPrefix.Length).Replace('\', '/')
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sumLines.Add("$hash  $relative")
+          }
+          $sumPath = Join-Path $final 'SHA256SUMS'
+          [IO.File]::WriteAllText($sumPath, (($sumLines -join "`n") + "`n"), [Text.Encoding]::ASCII)
+          foreach ($line in $sumLines) {
+            if ($line -notmatch '^([0-9a-f]{64})  (.+)$') {
+              throw "Malformed generated checksum line: $line"
+            }
+            $expected = $Matches[1]
+            $target = Join-Path $final ($Matches[2].Replace('/', '\'))
+            $actual = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) {
+              throw "Generated checksum mismatch for $($Matches[2]): expected=$expected actual=$actual"
+            }
+          }
+
+          $forbidden = @(Get-ChildItem -LiteralPath $final -Recurse -File -Force | Where-Object {
+            $_.Extension -in @('.exe', '.dll', '.lib', '.a', '.o', '.obj', '.p12', '.pfx', '.pem', '.key', '.jks', '.keystore') -or
+            $_.Name -match '^(?:\.env(?:\..*)?|id_rsa.*|id_ed25519.*)$'
+          })
+          if ($forbidden.Count -ne 0) {
+            throw "Forbidden binary or credential-like file in artifact: $($forbidden[0].FullName)"
+          }
+          $textFiles = @(Get-ChildItem -LiteralPath $final -Recurse -File -Force | Where-Object {
+            $_.Extension -in @('.txt', '.md', '.log', '.json', '.sha256') -or $_.Name -eq 'SHA256SUMS'
+          })
+          foreach ($file in $textFiles) {
+            $text = [IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8)
+            if ($text -match 'BEGIN [A-Z ]*PRIVATE KEY') {
+              throw "Sensitive marker found in artifact text: $($file.FullName)"
+            }
+          }
+          Write-Output "Artifact assembled: $final"
+          Write-Output "Package SHA-256: $zipHash"
+          Write-Output "Checksum manifest: $sumPath ($($sumLines.Count) files)"
+
+      - name: Upload Windows developer package and validation evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: exreader-2-windows-dev-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/exreader-2-windows/final/
+          if-no-files-found: error
+          retention-days: 30

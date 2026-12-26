@@ -154,8 +154,13 @@ public final class ImportEntry {
         intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {
             "application/epub+zip", "application/pdf", "application/x-cbz", "application/vnd.comicbook+zip",
             "text/plain", "text/html", "application/xhtml+xml", "application/x-fictionbook+xml",
+            "application/x-fbz", "application/x-fictionbook+zip",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/rtf",
-            "text/rtf", "application/x-mobipocket-ebook", "application/octet-stream" });
+            "text/rtf", "application/x-mobipocket-ebook", "application/vnd.amazon.ebook",
+            "application/x-mobi8-ebook", "application/vnd.amazon.mobi8-ebook",
+            "application/vnd.ms-powerpoint",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "application/octet-stream" });
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple);
         return intent;
     }
@@ -468,14 +473,24 @@ public final class ImportEntry {
         if (indexOf(b, Math.min(n, 1024), "%PDF-") >= 0) return require(hint, ImportFormat.PDF);
         if (n >= 4 && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4) {
             if (indexOf(b, n, "mimetypeapplication/epub+zip") == 30) return require(hint, ImportFormat.EPUB);
-            if (hint == ImportFormat.EPUB || hint == ImportFormat.CBZ || hint == ImportFormat.DOCX) return hint;
+            if (indexOf(b, n, "ppt/presentation.xml") >= 0) return require(hint, ImportFormat.PPTX);
+            if (hint == ImportFormat.EPUB || hint == ImportFormat.CBZ || hint == ImportFormat.DOCX
+                    || hint == ImportFormat.PPTX || hint == ImportFormat.FB2) return hint;
             throw new Failure(ImportError.Code.UNSUPPORTED_FORMAT, "ZIP container without a book type");
+        }
+        if (n >= 8 && (b[0] & 0xff) == 0xd0 && (b[1] & 0xff) == 0xcf && (b[2] & 0xff) == 0x11
+                && (b[3] & 0xff) == 0xe0 && (b[4] & 0xff) == 0xa1 && (b[5] & 0xff) == 0xb1
+                && (b[6] & 0xff) == 0x1a && (b[7] & 0xff) == 0xe1) {
+            if (hint == ImportFormat.PPT || indexOfBytes(b, n, PPT_STREAM_UTF16) >= 0)
+                return require(hint, ImportFormat.PPT);
+            throw new Failure(ImportError.Code.UNSUPPORTED_FORMAT, "OLE2 container is not PowerPoint");
         }
         if (n >= 5 && b[0] == '{' && b[1] == '\\' && b[2] == 'r' && b[3] == 't' && b[4] == 'f')
             return require(hint, ImportFormat.RTF);
         if (n >= 68 && indexOf(b, 68, "BOOKMOBI") == 60) return require(hint, ImportFormat.MOBI);
         if (hint == ImportFormat.PDF || hint == ImportFormat.EPUB || hint == ImportFormat.CBZ
-                || hint == ImportFormat.DOCX || hint == ImportFormat.RTF || hint == ImportFormat.MOBI)
+                || hint == ImportFormat.DOCX || hint == ImportFormat.RTF || hint == ImportFormat.MOBI
+                || hint == ImportFormat.PPT || hint == ImportFormat.PPTX)
             throw new Failure(ImportError.Code.UNSUPPORTED_FORMAT, "Content does not match " + hint);
         boolean utf16 = n >= 2 && ((b[0] & 0xff) == 0xff && (b[1] & 0xff) == 0xfe
                 || (b[0] & 0xff) == 0xfe && (b[1] & 0xff) == 0xff);
@@ -486,6 +501,20 @@ public final class ImportEntry {
         return ImportFormat.TXT;
     }
 
+    private static final byte[] PPT_STREAM_UTF16 = {
+        'P', 0, 'o', 0, 'w', 0, 'e', 0, 'r', 0, 'P', 0, 'o', 0, 'i', 0, 'n', 0, 't', 0,
+        ' ', 0, 'D', 0, 'o', 0, 'c', 0, 'u', 0, 'm', 0, 'e', 0, 'n', 0, 't', 0
+    };
+
+    private static int indexOfBytes(byte[] b, int n, byte[] needle) {
+        for (int i = 0; i + needle.length <= n; i++) {
+            int j = 0;
+            while (j < needle.length && b[i + j] == needle[j]) j++;
+            if (j == needle.length) return i;
+        }
+        return -1;
+    }
+
     private static ImportFormat require(ImportFormat hint, ImportFormat actual) throws Failure {
         if (hint != null && hint != actual)
             throw new Failure(ImportError.Code.UNSUPPORTED_FORMAT, "Content is " + actual + ", not " + hint);
@@ -494,12 +523,7 @@ public final class ImportEntry {
 
     private static int indexOf(byte[] b, int n, String needle) {
         byte[] k = needle.getBytes(StandardCharsets.ISO_8859_1);
-        for (int i = 0; i + k.length <= n; i++) {
-            int j = 0;
-            while (j < k.length && b[i + j] == k[j]) j++;
-            if (j == k.length) return i;
-        }
-        return -1;
+        return indexOfBytes(b, n, k);
     }
 
     private static ImportFormat hintFor(String providerType, String intentType, String displayName) {
@@ -510,6 +534,9 @@ public final class ImportEntry {
             if (dot >= 0) {
                 String ext = displayName.substring(dot + 1).toLowerCase(Locale.ROOT);
                 if (ext.equals("htm") || ext.equals("xhtml")) ext = "html";
+                else if (ext.equals("fbz")) ext = "fb2";
+                else if (ext.equals("prc") || ext.equals("azw") || ext.equals("azw3") || ext.equals("kf8"))
+                    ext = "mobi";
                 f = ImportFormat.fromExtension(ext);
             }
         }
@@ -524,10 +551,14 @@ public final class ImportEntry {
             case "application/x-cbz": case "application/vnd.comicbook+zip": return ImportFormat.CBZ;
             case "text/plain": return ImportFormat.TXT;
             case "text/html": case "application/xhtml+xml": return ImportFormat.HTML;
-            case "application/x-fictionbook+xml": case "application/x-fb2": return ImportFormat.FB2;
+            case "application/x-fictionbook+xml": case "application/x-fb2":
+            case "application/x-fictionbook+zip": case "application/x-fbz": return ImportFormat.FB2;
             case "application/vnd.openxmlformats-officedocument.wordprocessingml.document": return ImportFormat.DOCX;
             case "application/rtf": case "text/rtf": return ImportFormat.RTF;
-            case "application/x-mobipocket-ebook": return ImportFormat.MOBI;
+            case "application/x-mobipocket-ebook": case "application/vnd.amazon.ebook":
+            case "application/x-mobi8-ebook": case "application/vnd.amazon.mobi8-ebook": return ImportFormat.MOBI;
+            case "application/vnd.ms-powerpoint": return ImportFormat.PPT;
+            case "application/vnd.openxmlformats-officedocument.presentationml.presentation": return ImportFormat.PPTX;
             default: return null;
         }
     }

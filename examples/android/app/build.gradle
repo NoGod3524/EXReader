@@ -25,6 +25,10 @@ def exrWave3Prefix = project.findProperty('exrWave3Prefix') ?: "${rootProject.pr
 def exrPreferencesPrefix = project.findProperty('exrPreferencesPrefix') ?: "${rootProject.projectDir}/../../stage/android-preferences"
 def exrDav = project.findProperty('exrDav') ?: "${rootProject.projectDir}/../../stage/android-dav"
 def exrSideload = project.findProperty('exrSideload') ?: "${rootProject.projectDir}/../../stage/android-sideload"
+// Focused EXReader 2.0 CI builds only the production app and the new contract
+// test instead of assembling the legacy host test source sets. Default stays
+// false so every existing workflow and test layout is unchanged.
+def exrClient2Only = project.findProperty('exrClient2Only') == 'true'
 
 android {
     namespace 'org.exreader.host'
@@ -36,8 +40,8 @@ android {
         applicationId 'org.exreader.host'
         minSdk 26
         targetSdk 35
-        versionCode 1
-        versionName '0.1.0'
+        versionCode 2
+        versionName '2.0.0'
         buildConfigField 'boolean', 'READER_SYNC', exrSync.toString()
         buildConfigField 'boolean', 'READER_SEARCH', exrSearch.toString()
         buildConfigField 'boolean', 'READER_NAVIGATION', exrNavigation.toString()
@@ -97,7 +101,7 @@ android {
     lint {
         abortOnError false
     }
-    if(exrSync) {
+    if(exrSync && !exrClient2Only) {
         sourceSets {
             debug {
                 manifest.srcFile '../../../tests/reader_host_session_android/debug/AndroidManifest.xml'
@@ -110,7 +114,7 @@ android {
             }
         }
     }
-    if(exrReading) {
+    if(exrReading && !exrClient2Only) {
         sourceSets {
             debug { java.srcDir '../../../tests/reader_android_reading/debug/java' }
             androidTest {
@@ -120,19 +124,19 @@ android {
             }
         }
     }
-    if(exrPreferences) {
+    if(exrPreferences && !exrClient2Only) {
         sourceSets {
             debug { java.srcDir '../../../tests/reader_android_preferences/debug/java' }
             androidTest { java.srcDir (exrPageTheme ? '../../../build/android-page-theme/candidate/preferences/java' : '../../../tests/reader_android_preferences/java') }
         }
     }
-    if(exrNavigation) {
+    if(exrNavigation && !exrClient2Only) {
         sourceSets {
             debug { java.srcDir '../../../tests/reader_android_navigation/debug/java' }
             androidTest { java.srcDir '../../../tests/reader_android_navigation/java' }
         }
     }
-    if(exrSearch) {
+    if(exrSearch && !exrClient2Only) {
         sourceSets {
             debug { java.srcDir '../../../tests/reader_android_search/debug/java' }
             androidTest { java.srcDir '../../../tests/reader_android_search/java' }
@@ -141,8 +145,11 @@ android {
     if(project.findProperty('exrHostImport') == 'true') {
         sourceSets.androidTest.java.srcDir '../../../tests/reader_android_host_import/java'
     }
-    if(exrPageTheme) { sourceSets.androidTest.java.srcDir '../../../tests/reader_android_page_theme/java' }
-    if(exrWave3) { sourceSets.androidTest.java.srcDir '../../../tests/reader_wave3_c11/java' }
+    if(exrPageTheme && !exrClient2Only) { sourceSets.androidTest.java.srcDir '../../../tests/reader_android_page_theme/java' }
+    if(exrWave3 && !exrClient2Only) { sourceSets.androidTest.java.srcDir '../../../tests/reader_wave3_c11/java' }
+    if(project.findProperty('exrClient2Tests') == 'true') {
+        sourceSets.androidTest.java.srcDir '../../../tests/reader_client2_android/java'
+    }
     if(exrRecordInterop) {
         sourceSets.debug.java.srcDir '../../../tests/reader_android_record_interop/debug/java'
         sourceSets.androidTest.java.srcDir '../../../tests/reader_android_record_interop/java'
@@ -156,4 +163,5 @@ dependencies {
     implementation project(':webdav')
     implementation project(':credentials')
     implementation project(':importentry')
+    implementation('com.squareup.okhttp3:okhttp:4.12.0') { version { strictly '4.12.0' } }
 }

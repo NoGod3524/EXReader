@@ -40,7 +40,19 @@ public final class ReaderView extends View {
     private final Paint selectionPaint = new Paint();
     private final Paint handlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint emptyPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint savedHighlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private int backgroundColor = Color.rgb(247, 247, 242);
+
+    static final class RangeMark {
+        final long start, end;
+        final int color;
+        final int page; // Fixed-page index, or -1 for document-level reflow anchors.
+        RangeMark(long start, long end, int color, int page) {
+            this.start = start; this.end = end; this.color = color; this.page = page;
+        }
+    }
+    private List<RangeMark> rangeMarks = Collections.emptyList();
 
     private PageSnapshot page;
     private Listener listener;
@@ -276,6 +288,18 @@ public final class ReaderView extends View {
         this.listener = listener;
     }
 
+    public void setCanvasColor(int color) {
+        if (backgroundColor == color) return;
+        backgroundColor = color;
+        invalidate();
+    }
+
+    /** Draws saved, non-destructive highlight boxes under the active selection. */
+    public void setRangeMarks(List<RangeMark> marks) {
+        rangeMarks = marks == null ? Collections.emptyList() : marks;
+        invalidate();
+    }
+
     public void setPage(PageSnapshot snapshot) {
         handler.removeCallbacks(longPressRunnable);
         down = false;
@@ -475,7 +499,7 @@ public final class ReaderView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        canvas.drawColor(Color.rgb(247, 247, 242));
+        canvas.drawColor(backgroundColor);
         if (page == null || page.bitmap == null) {
             canvas.drawText("No page loaded", 40f, 80f, emptyPaint);
             return;
@@ -485,6 +509,7 @@ public final class ReaderView extends View {
                 offsetX + page.bitmap.getWidth() * fit,
                 offsetY + page.bitmap.getHeight() * fit);
         canvas.drawBitmap(page.bitmap, null, destination, bitmapPaint);
+        if (!rangeMarks.isEmpty()) drawSavedHighlights(canvas);
         if (selection != null) {
             for (RectF rect : selection.rects) {
                 canvas.drawRect(toViewX(rect.left), toViewY(rect.top), toViewX(rect.right), toViewY(rect.bottom), selectionPaint);
@@ -497,6 +522,34 @@ public final class ReaderView extends View {
             }
         }
         observedDraw();
+    }
+
+    private void drawSavedHighlights(Canvas canvas) {
+        for (RangeMark mark : rangeMarks) {
+            if (mark.end <= mark.start) continue;
+            if (page.fixed) {
+                if (mark.page >= 0 && mark.page != page.index) continue;
+                for (int i = 0; i < page.regionCount(); i++) {
+                    if (page.ends[i] <= mark.start || page.starts[i] >= mark.end) continue;
+                    RectF box = quadBox(page.quads[i]);
+                    drawSavedBox(canvas, box, mark.color);
+                }
+            } else {
+                if (mark.page >= 0) continue;
+                if (mark.end <= page.start || mark.start >= page.end) continue;
+                for (int i = 0; i < page.glyphCount(); i++) {
+                    if (page.ends[i] <= mark.start || page.starts[i] >= mark.end) continue;
+                    drawSavedBox(canvas, glyphBox(i), mark.color);
+                }
+            }
+        }
+    }
+
+    private void drawSavedBox(Canvas canvas, RectF content, int color) {
+        savedHighlightPaint.setColor((color & 0x00FFFFFF) | 0x52000000);
+        RectF view = new RectF(toViewX(content.left - 1f), toViewY(content.top - 1f),
+                toViewX(content.right + 1f), toViewY(content.bottom + 1f));
+        canvas.drawRoundRect(view, 3f, 3f, savedHighlightPaint);
     }
 
     @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {

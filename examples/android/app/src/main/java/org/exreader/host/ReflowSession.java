@@ -65,6 +65,12 @@ final class ReflowSession implements AutoCloseable {
     }
     boolean bounded() { return bounded!=null; }
     PageLoad restore(int displayIndex,HostTask task) throws Exception { return bounded.restore(displayIndex,task); }
+    PageLoad seekFlowOffset(int part,long offset,int displayIndex,HostTask task) throws Exception {
+        return bounded!=null?bounded.seekFlowOffset(part,offset,displayIndex,task):seek(offset,task);
+    }
+    PageLoad seekFlowLocation(int part,long byteStart,long byteEnd,String quote,String prefix,String suffix,String chapter,boolean highlight,int displayIndex,HostTask task) throws Exception {
+        return bounded!=null?bounded.seekFlowLocation(part,byteStart,byteEnd,quote,prefix,suffix,chapter,highlight,displayIndex,task):seek(byteStart,task);
+    }
     PageLoad seek(NativeLibrary.Note note,HostTask task) throws Exception {
         return bounded!=null?bounded.seek(note,task):seek(note.start,task);
     }
@@ -253,7 +259,7 @@ final class ReflowSession implements AutoCloseable {
             PageSnapshot result=new PageSnapshot(bitmap,false,at,-1,frame.meta[0],frame.meta[1],text,1f,width,height,starts,ends,null,x,baseline,advance,sizes,lines,bounds,0,bookId);
             byte[] expected=java.util.Arrays.copyOfRange(text,(int)frame.meta[0],(int)frame.meta[1]);
             if(!java.util.Arrays.equals(expected,frame.text))throw new IllegalStateException("Rendered document text projection mismatch");
-            if(!"3.41.0".equals(frame.sdk))throw new IllegalStateException("Page theme requires SDK3.41");
+            if(!"3.41.0".equals(frame.sdk)&&!"3.42.0".equals(frame.sdk))throw new IllegalStateException("Page theme requires SDK3.41 or newer");
             result.pageTheme=theme;result.themeSdk=frame.sdk;result.themeBoxes=frame.boxes;result.layoutFont=size;result.layoutLine=appearance.line;result.layoutParagraph=appearance.paragraph;result.layoutMargin=appearance.margin;return result;
         }catch(RuntimeException|Error error){bitmap.recycle();throw error;}
     }

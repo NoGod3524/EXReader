@@ -1,0 +1,403 @@
+name: EXReader 2.0 Android
+
+on:
+  push:
+    branches: [codex/desktop-2.0]
+    paths:
+      - 'apps/reader/clients2/**'
+      - 'apps/reader/large-docs2/**'
+      - 'apps/reader/portable-sync2/**'
+      - 'apps/reader/store/**'
+      - 'apps/reader/commands/**'
+      - 'apps/reader/revisions/**'
+      - 'apps/reader/sync/**'
+      - 'apps/reader/session/**'
+      - 'apps/reader/reading-state/**'
+      - 'apps/reader/reading-commands/**'
+      - 'apps/reader/annotation-view/**'
+      - 'apps/reader/annotation-import/**'
+      - 'apps/reader/annotation-export/**'
+      - 'apps/reader/jump-history/**'
+      - 'apps/reader/sync-status-view/**'
+      - 'apps/reader/font-library/**'
+      - 'apps/reader/original-export/**'
+      - 'apps/reader/search/**'
+      - 'apps/reader/navigation/**'
+      - 'apps/reader/preferences/**'
+      - 'examples/android/**'
+      - 'extras/android-import-entry/**'
+      - 'extras/webdav/**'
+      - 'extras/credentials/**'
+      - 'extras/sideload/**'
+      - 'tests/reader_client2_android/**'
+      - 'tests/fixtures/**'
+      - 'tools/sdk_version.py'
+      - 'tools/reader_catalog_assets.py'
+      - 'tools/host_font.py'
+      - '.github/workflows/exreader-2-android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exreader-2-android-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  EXR_SDK_VERSION: '3.42.0'
+  EXR_ANDROID_NDK: '27.0.12077973'
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Install Android platform, build tools, CMake, NDK and API 34 image
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y patchelf ninja-build jq unzip
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+          printf 'y\n%.0s' {1..100} | "$sdk/cmdline-tools/latest/bin/sdkmanager" --licenses
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools" \
+            "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" \
+            "ndk;${EXR_ANDROID_NDK}" "emulator" "system-images;android-34;default;x86_64"
+
+      - name: Verify SDK 3.42.0, fixtures, catalog asset and pinned font
+        run: |
+          set -euo pipefail
+          version="$(python3 tools/sdk_version.py)"
+          test "$version" = "$EXR_SDK_VERSION"
+          ws="$PWD/build/exreader-2"
+          mkdir -p "$ws/fixtures" "$ws/logs" "$ws/artifacts" "$ws/evidence"
+          cp tests/fixtures/pdf-public.pdf "$ws/fixtures/EXReader-Guide.pdf"
+          cp tests/fixtures/structure.epub "$ws/fixtures/EXReader-Story.epub"
+          cp tests/fixtures/comic.cbz "$ws/fixtures/EXReader-Comic.cbz"
+          cp tests/fixtures/sample.txt "$ws/fixtures/EXReader-Text.txt"
+          cp tests/fixtures/ppt-real/wide-16x9/wide-16x9.ppt "$ws/fixtures/EXReader-Slides.ppt"
+          cp tests/fixtures/pptx-real/twenty/twenty.pptx "$ws/fixtures/EXReader-Deck.pptx"
+          c++ -std=c++20 -O2 apps/reader/large-docs2/tests/fixtures.cpp -o "$ws/large-fixtures"
+          "$ws/large-fixtures" "$ws/fixtures"
+          mv "$ws/fixtures/panels.pdf" "$ws/fixtures/EXReader-Atlas.pdf"
+          mv "$ws/fixtures/panels.cbz" "$ws/fixtures/EXReader-Panels.cbz"
+          sha256sum "$ws"/fixtures/EXReader-* | tee "$ws/fixtures/SHA256SUMS.txt"
+          python3 tools/reader_catalog_assets.py \
+            --output examples/android/app/src/main/assets/reader-catalog-v1.json
+          python3 - <<'PY'
+          import shutil, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tools')
+          from host_font import fetch
+          folder = fetch(Path('build/exreader-2/font'))
+          assets = Path('examples/android/app/src/main/assets')
+          assets.mkdir(parents=True, exist_ok=True)
+          shutil.copyfile(folder / 'Reader.otf', assets / 'Reader.otf')
+          shutil.copyfile(folder / 'OFL.txt', assets / 'OFL.txt')
+          PY
+          test -s examples/android/app/src/main/assets/reader-catalog-v1.json
+          test -s examples/android/app/src/main/assets/Reader.otf
+          test -s examples/android/app/src/main/assets/OFL.txt
+
+      - name: Build and run portable C++20 client core tests
+        run: |
+          set -euo pipefail
+          ws="$PWD/build/exreader-2"
+          mkdir -p "$ws/logs"
+          cmake -S apps/reader/clients2 -B "$ws/core-tests" -DCMAKE_BUILD_TYPE=Release \
+            2>&1 | tee "$ws/logs/core-configure.log"
+          cmake --build "$ws/core-tests" --parallel 4 \
+            2>&1 | tee "$ws/logs/core-build.log"
+          ctest --test-dir "$ws/core-tests" --output-on-failure \
+            2>&1 | tee "$ws/logs/core-tests.log"
+
+      - name: Build and run portable C++20 cross-device sync tests
+        run: |
+          set -euo pipefail
+          ws="$PWD/build/exreader-2"
+          mkdir -p "$ws/logs"
+          cmake -S apps/reader/portable-sync2 -B "$ws/portable-sync2-tests" -DCMAKE_BUILD_TYPE=Release \
+            2>&1 | tee "$ws/logs/portable-sync2-configure.log"
+          cmake --build "$ws/portable-sync2-tests" --parallel 4 \
+            2>&1 | tee "$ws/logs/portable-sync2-build.log"
+          ctest --test-dir "$ws/portable-sync2-tests" --output-on-failure \
+            2>&1 | tee "$ws/logs/portable-sync2-tests.log"
+
+      - name: Build SDK, product modules and JNI libraries for x86_64 and arm64-v8a
+        run: |
+          set -euo pipefail
+          ws="$PWD/build/exreader-2"
+          toolchain="$ANDROID_HOME/ndk/${EXR_ANDROID_NDK}/build/cmake/android.toolchain.cmake"
+          build_module() {
+            local abi="$1" name="$2" source="$3"
+            shift 3
+            local base="$ws/$abi"
+            cmake -S "$source" -B "$base/module-$name" -G Ninja \
+              -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DANDROID_ABI="$abi" \
+              -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static \
+              -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+              -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
+              -DEXR_SDK="$base/sdk-stage" -DEXR_SDK_VERSION="$EXR_SDK_VERSION" \
+              -DEXR_READER_SELECTOR_BYTES_CANDIDATE=ON \
+              -DREADER_PRODUCT_PREFIX="$base/stage" \
+              -DCMAKE_PREFIX_PATH="$base/stage;$base/sdk-stage" \
+              -DCMAKE_INSTALL_PREFIX="$base/stage" "$@" \
+              2>&1 | tee "$base/logs/$name-configure.log"
+            cmake --build "$base/module-$name" --parallel 4 --target install \
+              2>&1 | tee "$base/logs/$name-build.log"
+          }
+          for abi in x86_64 arm64-v8a; do
+            base="$ws/$abi"
+            mkdir -p "$base/logs" "$base/sdk-stage" "$base/stage"
+            cmake -S . -B "$base/sdk" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$toolchain" \
+              -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-26 \
+              -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX="$base/sdk-stage" \
+              -DEXR_BUILD_TOOLS=OFF -DEXR_BUILD_TESTS=OFF \
+              -DEXR_BUILD_JNI=ON -DEXR_ENABLE_LIBRARY=ON -DEXR_ENABLE_AUDIO=ON \
+              -DEXR_ENABLE_PDF=ON -DEXR_ENABLE_PDF_EDIT=OFF -DEXR_ENABLE_PDF_CRYPTO=OFF \
+              -DEXR_ENABLE_AAC=OFF -DEXR_ENABLE_TEXT_INDEX=OFF -DEXR_BUILD_TEXT_INDEX=OFF \
+              -DEXR_ENABLE_IMAGE_WEBP=OFF -DEXR_ENABLE_IMAGE_TIFF=OFF \
+              -DEXR_ENABLE_IMAGE_AVIF=OFF -DEXR_BUILD_SHARED_COMPAT=ON \
+              2>&1 | tee "$base/logs/sdk-configure.log"
+            cmake --build "$base/sdk" --parallel 4 --target install \
+              2>&1 | tee "$base/logs/sdk-build.log"
+            test -f "$base/sdk-stage/lib/libexreader_jni.so"
+
+            build_module "$abi" store apps/reader/store/native
+            build_module "$abi" webdav extras/webdav
+            build_module "$abi" sideload extras/sideload
+            build_module "$abi" revisions apps/reader/revisions
+            build_module "$abi" commands apps/reader/commands
+            build_module "$abi" sync apps/reader/sync
+            build_module "$abi" session apps/reader/session
+            build_module "$abi" reading-state apps/reader/reading-state \
+              -DEXR_READER_PURE_CAPTURE_CANDIDATE=ON
+            test -f "$base/stage/include/reader_reading_state_capture_raw_candidate.h"
+            build_module "$abi" reading-commands apps/reader/reading-commands
+            build_module "$abi" annotation-view apps/reader/annotation-view
+            build_module "$abi" annotation-import apps/reader/annotation-import \
+              -DREADER_ANNOTATION_IMPORT_BUILD=ON
+            build_module "$abi" annotation-export apps/reader/annotation-export
+            build_module "$abi" jump-history apps/reader/jump-history
+            build_module "$abi" sync-status-view apps/reader/sync-status-view
+            build_module "$abi" font-library apps/reader/font-library \
+              -DREADER_FONT_LIBRARY_BUILD=ON
+            build_module "$abi" original-export apps/reader/original-export
+            build_module "$abi" search apps/reader/search
+            build_module "$abi" navigation apps/reader/navigation
+            build_module "$abi" preferences apps/reader/preferences
+
+            sdk="$base/sdk-stage"
+            engine=
+            for candidate in "$sdk"/lib/libexreader.so.3.*.* "$sdk"/lib/libexreader.so.*.* "$sdk"/lib/libexreader.so; do
+              if [ -f "$candidate" ]; then
+                engine="$candidate"
+                break
+              fi
+            done
+            if [ -z "$engine" ]; then
+              echo "expected=SDK shared library actual=none candidate=$sdk/lib/libexreader.so*" >&2
+              exit 1
+            fi
+            test -f "$sdk/lib/libexreader_jni.so"
+            soname="$(patchelf --print-soname "$engine")"
+            if [ -n "$soname" ] && [ "$soname" != "libexreader.so" ]; then
+              patchelf --set-soname libexreader.so "$engine"
+            fi
+            needed="$(patchelf --print-needed "$sdk/lib/libexreader_jni.so")"
+            while IFS= read -r old; do
+              if [[ "$old" == libexreader.so.[0-9]* ]]; then
+                patchelf --replace-needed "$old" libexreader.so "$sdk/lib/libexreader_jni.so"
+              fi
+            done <<< "$needed"
+            if [ "$engine" != "$sdk/lib/libexreader.so" ] \
+                && [ ! "$engine" -ef "$sdk/lib/libexreader.so" ]; then
+              cp --remove-destination "$engine" "$sdk/lib/libexreader.so"
+            fi
+            for alias in libexreader.so.1 libexreader.so.3.40.0 libexreader.so.3.42.0; do
+              path="$sdk/lib/$alias"
+              if [ "$engine" != "$path" ] && [ ! "$engine" -ef "$path" ]; then
+                cp --remove-destination "$engine" "$path"
+              fi
+            done
+            jni="$base/jni-libs"
+            mkdir -p "$jni"
+            cp "$engine" "$jni/libexreader.so"
+            cp "$sdk/lib/libexreader_jni.so" "$jni/libexreader_jni.so"
+          done
+
+      - name: Build x86_64 debug app, contract test APK and UI test module
+        run: |
+          set -euo pipefail
+          ws="$PWD/build/exreader-2"
+          base="$ws/x86_64"
+          mkdir -p "$ws/logs"
+          mkdir -p examples/android/app/src/main/jniLibs/x86_64
+          cp "$base/jni-libs/libexreader.so" "$base/jni-libs/libexreader_jni.so" \
+            examples/android/app/src/main/jniLibs/x86_64/
+          gradle -p examples/android --no-daemon --stacktrace \
+            -PexrSdk="$base/sdk-stage" -PexrProduct="$base/stage" \
+            -PexrAbi=x86_64 -PexrSdkVersion="$EXR_SDK_VERSION" \
+            -PexrClient2Only=true -PexrClient2Tests=true \
+            -PexrTestRunner=org.exreader.host.ExReader2ContractTest \
+            -PexrSync=true -PexrSearch=true -PexrNavigation=true -PexrReading=true \
+            -PexrPreferences=true -PexrPageTheme=true -PexrSelectorBytes=true \
+            -PexrWave3=true -PexrWave3Prefix="$base/stage" \
+            -PexrSearchPrefix="$base/stage" -PexrNavigationPrefix="$base/stage" \
+            -PexrPreferencesPrefix="$base/stage" -PexrDav="$base/stage" \
+            -PexrSideload="$base/stage" \
+            :app:assembleDebug :app:assembleDebugAndroidTest \
+            :client2test:assembleDebug :client2test:assembleDebugAndroidTest \
+            2>&1 | tee "$ws/logs/gradle-x86_64-debug.log"
+          cp examples/android/app/build/outputs/apk/debug/app-debug.apk \
+            "$ws/artifacts/exreader2-x86_64-debug.apk"
+          cp examples/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk \
+            "$ws/artifacts/exreader2-x86_64-debug-androidTest.apk"
+          cp examples/android/client2test/build/outputs/apk/debug/client2test-debug.apk \
+            "$ws/artifacts/exreader2-client2test-debug.apk"
+          cp examples/android/client2test/build/outputs/apk/androidTest/debug/client2test-debug-androidTest.apk \
+            "$ws/artifacts/exreader2-client2test-debug-androidTest.apk"
+
+      - name: Build arm64-v8a debug APK and unsigned release APK
+        run: |
+          set -euo pipefail
+          ws="$PWD/build/exreader-2"
+          base="$ws/arm64-v8a"
+          rm -f examples/android/app/src/main/jniLibs/x86_64/*.so
+          mkdir -p examples/android/app/src/main/jniLibs/arm64-v8a
+          cp "$base/jni-libs/libexreader.so" "$base/jni-libs/libexreader_jni.so" \
+            examples/android/app/src/main/jniLibs/arm64-v8a/
+          gradle -p examples/android --no-daemon --stacktrace \
+            -PexrSdk="$base/sdk-stage" -PexrProduct="$base/stage" \
+            -PexrAbi=arm64-v8a -PexrSdkVersion="$EXR_SDK_VERSION" \
+            -PexrClient2Only=true \
+            -PexrSync=true -PexrSearch=true -PexrNavigation=true -PexrReading=true \
+            -PexrPreferences=true -PexrPageTheme=true -PexrSelectorBytes=true \
+            -PexrWave3=true -PexrWave3Prefix="$base/stage" \
+            -PexrSearchPrefix="$base/stage" -PexrNavigationPrefix="$base/stage" \
+            -PexrPreferencesPrefix="$base/stage" -PexrDav="$base/stage" \
+            -PexrSideload="$base/stage" \
+            :app:assembleDebug :app:assembleRelease \
+            2>&1 | tee "$ws/logs/gradle-arm64-v8a.log"
+          cp examples/android/app/build/outputs/apk/debug/app-debug.apk \
+            "$ws/artifacts/exreader2-arm64-v8a-debug.apk"
+          test -f examples/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          cp examples/android/app/build/outputs/apk/release/app-release-unsigned.apk \
+            "$ws/artifacts/exreader2-arm64-v8a-release-unsigned.apk"
+          {
+            echo "Debug APKs are signed with the ephemeral CI Android debug keystore generated by Gradle; no release secrets are used."
+            echo "exreader2-arm64-v8a-release-unsigned.apk is intentionally unsigned for owner-controlled release signing."
+            echo "SDK version: $EXR_SDK_VERSION"
+            echo "Source: $GITHUB_SHA"
+          } > "$ws/artifacts/SIGNING.txt"
+          sha256sum "$ws"/artifacts/*.apk | tee "$ws/artifacts/SHA256SUMS"
+
+      - name: Verify native ABI contents of built APKs
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, zipfile
+          root = pathlib.Path('build/exreader-2/artifacts')
+          for name, abi in (
+              ('exreader2-x86_64-debug.apk', 'x86_64'),
+              ('exreader2-arm64-v8a-debug.apk', 'arm64-v8a'),
+              ('exreader2-arm64-v8a-release-unsigned.apk', 'arm64-v8a'),
+          ):
+              apk = root / name
+              assert apk.is_file() and apk.stat().st_size > 0, name
+              with zipfile.ZipFile(apk) as archive:
+                  libs = [item for item in archive.namelist() if item.startswith('lib/')]
+                  required = [f'lib/{abi}/{lib}' for lib in (
+                      'libexreader.so', 'libexreader_jni.so', 'libexreader_host.so',
+                      'libexreader_product.so', 'libexreader2_client.so')]
+                  for wanted in required:
+                      assert wanted in libs, (name, wanted, libs)
+                  assert all(item.startswith(f'lib/{abi}/') for item in libs), (name, libs)
+          print('native ABI contents verified for the debug and unsigned release APKs')
+          PY
+
+      - name: Enable emulator accelerator
+        run: sudo chmod 666 /dev/kvm
+
+      - name: Run client core contract and production UI walkthrough on API 34 x86_64
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash tests/reader_client2_android/run_emulator_validation.sh
+
+      - name: Reject credentials and private keys in uploaded files
+        id: artifact_safety
+        if: always()
+        run: |
+          set -euo pipefail
+          for dir in build/exreader-2/artifacts build/exreader-2/evidence \
+              build/exreader-2/logs build/exreader-2/x86_64/logs build/exreader-2/arm64-v8a/logs; do
+            [ -d "$dir" ] || continue
+            found="$(find "$dir" -type f \( -name '*.jks' -o -name '*.keystore' \
+              -o -name '*.p12' -o -name '*.pfx' -o -name '*.pem' -o -name '*.key' \
+              -o -name 'id_rsa*' -o -name 'id_ed25519*' -o -name '.env' -o -name '.env.*' \) -print -quit)"
+            if [ -n "$found" ]; then
+              echo "Refusing to upload credential-like file: $found" >&2
+              exit 1
+            fi
+          done
+
+      - name: Upload EXReader 2.0 APKs, reports, screenshots and logs
+        if: ${{ always() && steps.artifact_safety.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: exreader-2-android-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/exreader-2/artifacts/
+            build/exreader-2/evidence/
+            build/exreader-2/logs/
+            build/exreader-2/fixtures/SHA256SUMS.txt
+            build/exreader-2/x86_64/logs/
+            build/exreader-2/arm64-v8a/logs/
+            !**/*.jks
+            !**/*.keystore
+            !**/*.p12
+            !**/*.pfx
+            !**/*.pem
+            !**/*.key
+            !**/.env
+            !**/.env.*
+          if-no-files-found: warn
+          retention-days: 14
