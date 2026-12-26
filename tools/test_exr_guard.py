@@ -53,6 +53,36 @@ class Sandbox(unittest.TestCase):
         self.assertTrue(fresh.exists() and (deps / "user.exe").exists() and (deps / "keep.rlib").exists())
         self.assertEqual(lock.stat().st_size, 0)
 
+    @unittest.skipUnless(os.name == "nt", "Windows Cargo artifacts")
+    def test_trim_uses_each_profile_lock_and_preserves_release_binaries(self):
+        root = self.base / "run"
+        target = root / "target"
+        idle = types.SimpleNamespace(may_run=lambda names: False)
+        running = types.SimpleNamespace(may_run=lambda names: "cargo.exe" in names)
+        for profile in ("debug", "release"):
+            deps = target / profile / "deps"
+            deps.mkdir(parents=True)
+            test = deps / "reflow-0123456789abcdef.exe"
+            test.write_bytes(b"test")
+            os.utime(test, (1_700_000_000, 1_700_000_000))
+        deps = target / "release" / "deps"
+        test = deps / "reflow-0123456789abcdef.exe"
+        # No release lock yet. A debug lock must never authorize a release trim.
+        (target / "debug" / ".cargo-lock").touch()
+        self.assertEqual(guard.trim_tests(root, guard.TRIM_CACHE, idle), 4)
+        self.assertTrue(test.exists())
+        ordinary = target / "release" / "reader.exe"
+        ordinary.write_bytes(b"app")
+        os.utime(ordinary, (1_700_000_000, 1_700_000_000))
+        linked = deps / "reader-0123456789abcdef.exe"
+        linked.hardlink_to(ordinary)
+        (target / "release" / ".cargo-lock").touch()
+        self.assertEqual(guard.trim_tests(root, guard.TRIM_CACHE, running), 0)
+        self.assertTrue(test.exists())
+        self.assertEqual(guard.trim_tests(root, guard.TRIM_CACHE, idle), 4)
+        self.assertFalse(test.exists())
+        self.assertTrue(ordinary.exists() and linked.exists())
+
     @unittest.skipUnless(os.name == "nt", "Windows job membership")
     def test_job_checks_only_its_own_children_before_trim(self):
         record, lock, path = self.active()

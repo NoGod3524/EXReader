@@ -519,17 +519,24 @@ def trim_tests(path, cache, job):
     """Only prune idle, reproducible Windows test executables and their symbols."""
     if cache < TRIM_CACHE or os.name != "nt":
         return 0
+    cutoff = time.time() - 120
+    removed = sum(_trim_profile(path, profile, job, cutoff) for profile in ("debug", "release"))
+    if removed:
+        print(f"[EXReader] trimmed {removed/GIB:.3f} GiB of test outputs", file=sys.stderr, flush=True)
+    return removed
+
+
+def _trim_profile(path, profile, job, cutoff):
     import msvcrt
-    debug = path / "target" / "debug"
-    deps = debug / "deps"
-    lock = debug / ".cargo-lock"
+    build = path / "target" / profile
+    deps = build / "deps"
+    lock = build / ".cargo-lock"
     if not lock.exists() or not deps.is_dir():
         return 0
-    for folder in (path, path / "target", debug, deps):
+    for folder in (path, path / "target", build, deps):
         checked_root(folder)
     checked(lock, directory=False)
     removed = 0
-    cutoff = time.time() - 120
     # Never truncate Cargo's lock file. Closing this handle releases the lock.
     try:
         with lock.open("r+b", buffering=0) as handle:
@@ -545,7 +552,7 @@ def trim_tests(path, cache, job):
                     if not item.exists():
                         continue
                     info = item.lstat()
-                    # Cargo can hard-link ordinary binaries to target/debug.
+                    # Cargo can hard-link ordinary binaries to the profile root.
                     if info.st_nlink != 1 or info.st_mtime >= cutoff:
                         break
                     checked(item, directory=False)
@@ -556,8 +563,6 @@ def trim_tests(path, cache, job):
                     removed += info.st_size
     except (FileNotFoundError, PermissionError):
         pass
-    if removed:
-        print(f"[EXReader] trimmed {removed/GIB:.3f} GiB of test outputs", file=sys.stderr, flush=True)
     return removed
 
 
