@@ -156,9 +156,18 @@ pub(super) fn shape_for_line(
     Ok((shaped, kern))
 }
 
+/// The script which shaping of a scalar needs, unless it adapts to others.
+pub(super) fn script_of(codepoint: u32) -> Option<icu_properties::props::Script> {
+    use icu_properties::{CodePointMapData, props::Script};
+    let script = CodePointMapData::<Script>::new().get32(codepoint);
+    (!matches!(script, Script::Common | Script::Inherited | Script::Unknown)).then_some(script)
+}
+
 fn adjacent(font: &crate::text::FontSet, a: &PlacedGlyphItem, b: &PlacedGlyphItem) -> bool {
     !(font.uses_layout_tables(a.glyph.font_index)
         && b.glyph.boundaries & u32::from(crate::text::BOUNDARY_LINE) != 0)
+        && a.glyph.codepoint != 9
+        && b.glyph.codepoint != 9
         && a.glyph.node == b.glyph.node
         && a.glyph.font_index == b.glyph.font_index
         && (a.glyph.flags ^ b.glyph.flags) & GLYPH_SIDEWAYS == 0
@@ -174,10 +183,16 @@ fn adjacent(font: &crate::text::FontSet, a: &PlacedGlyphItem, b: &PlacedGlyphIte
 impl FlowBuilder<'_> {
     /// Layout-only Chinese punctuation rules. Do not change the Unicode
     /// boundary map exposed by the standalone analyzer.
-    pub(super) fn protect_spaces(&self, items: &mut [PlacedGlyphItem]) {
+    pub(super) fn protect_spaces(&self, items: &mut [PlacedGlyphItem], head: &str) {
         use crate::text::{BOUNDARY_GLUE, BOUNDARY_LINE, BOUNDARY_MANDATORY};
-        let mut opening = false;
-        let mut spaced = false;
+        let mut spaced = head.ends_with(' ');
+        let mut opening = match head.trim_end_matches(' ').chars().next_back() {
+            Some('\u{201c}') => {
+                let index = items.first().map(|it| it.glyph.font_index);
+                (self.font.as_ref().zip(index)).is_some_and(|(f, i)| f.has_glyph(i, 0x3002))
+            }
+            last => matches!(last, Some('（' | '「' | '『')),
+        };
         for it in items {
             let g = &mut it.glyph;
             if g.codepoint == 0x20 {
@@ -312,7 +327,19 @@ impl FlowBuilder<'_> {
             return Ok(None);
         }
         let mut result = Vec::new();
-        for run in items[start..end].chunk_by(|a, b| adjacent(font, a, b)) {
+        let mut script = None;
+        for run in items[start..end].chunk_by(|a, b| {
+            let mut joined = adjacent(font, a, b);
+            if joined && font.uses_layout_tables(a.glyph.font_index) {
+                script = script_of(a.glyph.codepoint).or(script);
+                let next = script_of(b.glyph.codepoint);
+                joined = script.is_none() || next.is_none() || script == next;
+            }
+            if !joined {
+                script = None;
+            }
+            joined
+        }) {
             let first = run[0].glyph;
             let last = run[run.len() - 1].glyph;
             let touches_left = left && first.start == items[start].glyph.start;

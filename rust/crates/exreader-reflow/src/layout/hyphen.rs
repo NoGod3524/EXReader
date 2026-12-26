@@ -289,7 +289,7 @@ impl FlowBuilder<'_> {
             }
             item.break_ok = g.boundaries & u32::from(crate::text::BOUNDARY_LINE) != 0;
         }
-        self.protect_spaces(&mut out);
+        self.protect_spaces(&mut out, "");
         Ok(out)
     }
 
@@ -530,7 +530,7 @@ impl FlowBuilder<'_> {
             }
             if after_count > 0 && point != end {
                 rescan_join(&mut buffer[split..], after_count)?;
-                self.protect_spaces(&mut buffer[split..split + after_count]);
+                self.protect_spaces(&mut buffer[split..split + after_count], "");
             }
             return Ok(Some(split));
         }

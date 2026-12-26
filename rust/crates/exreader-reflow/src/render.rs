@@ -10,8 +10,8 @@
 //! visible text glyphs return [`Status::Font`] instead of producing a blank image.
 
 mod colr;
+mod coverage;
 mod gray;
-mod stem;
 mod svg;
 
 #[derive(Default)]
@@ -26,7 +26,7 @@ use exreader_core::bitmap::{Bitmap, PixelFormat};
 use exreader_core::error::{Control, Error, Result, Stage, Status, check_cancelled, poll_control};
 use swash::scale::image::{Content, Image as SwashImage};
 use swash::scale::{ScaleContext, Source};
-use swash::zeno::{Angle, Format as ZenoFormat, Mask, Origin, Placement, Transform, Vector};
+use swash::zeno::Placement;
 
 use crate::graphics::{Canvas, CanvasConfig};
 use crate::layout::{
@@ -203,8 +203,6 @@ pub(crate) struct GlyphCacheKey {
     font_index: usize,
     glyph_id: u32,
     size_bits: u32,
-    sub_x: i8,
-    sub_y: i8,
     sideways: bool,
     fake_italic: bool,
     embolden: bool,
@@ -318,7 +316,6 @@ fn render_page_internal(
                         &mut glyph_work,
                         control,
                         g,
-                        layout.fixed_viewport().fixed,
                         None,
                         None,
                         theme,
@@ -374,7 +371,6 @@ fn render_page_internal(
                     &mut glyph_work,
                     control,
                     g,
-                    layout.fixed_viewport().fixed,
                     next,
                     Some(line),
                     theme,
@@ -600,7 +596,6 @@ fn draw_glyph(
     glyph_work: &mut usize,
     control: Option<&Control<'_>>,
     g: &Glyph,
-    fixed: bool,
     next: Option<&Glyph>,
     line: Option<&Line>,
     theme: Option<&Theme>,
@@ -627,7 +622,7 @@ fn draw_glyph(
         .decoration_metrics(g.font_index)
         .ok_or_else(|| Error::new(Status::Font, "The rendering font lacks a required face"))?;
     draw_ink(
-        canvas, font, scale_ctx, g, color, fixed, false, control, glyph_work,
+        canvas, font, scale_ctx, g, color, false, control, glyph_work,
     )?;
 
     // Decorations (underline / strikethrough).
@@ -644,7 +639,6 @@ fn draw_ink(
     scale_ctx: &mut RasterContext,
     g: &Glyph,
     color: u32,
-    fixed: bool,
     outline_only: bool,
     control: Option<&Control<'_>>,
     work: &mut usize,
@@ -657,24 +651,15 @@ fn draw_ink(
     let fake_italic = g.flags & GLYPH_ITALIC != 0 && !metrics.is_italic;
     let fake_bold = g.flags & GLYPH_BOLD != 0 && metrics.weight < 600;
     let [_, _, _, _, tx, ty] = crate::text::glyph_matrix(g)?;
-    // The SDK places a horizontal outline mask at the nearest integer
-    // destination after GPOS offsets. Fixed viewport and color glyphs
-    // retain their own image-space transforms.
-    let (origin_x, origin_y) = if !fixed && !font.is_color_face(face_idx) {
-        ((tx as f32).round(), (ty as f32).round())
-    } else {
-        (tx as f32, ty as f32)
-    };
-    let sub_x = ((origin_x - origin_x.floor()) * 4.).round() as i8;
-    let sub_y = ((origin_y - origin_y.floor()) * 4.).round() as i8;
+    // Outline masks move to the nearest pixel after GPOS offsets. Color
+    // glyphs retain their own image-space transforms.
+    let (origin_x, origin_y) = ((tx as f32).round(), (ty as f32).round());
     let intrinsic = !outline_only && font.is_color_face(face_idx);
     let embolden = fake_bold && !font.is_color_face(face_idx);
     let key = GlyphCacheKey {
         font_index: face_idx,
         glyph_id: g.glyph,
         size_bits: g.size.to_bits(),
-        sub_x,
-        sub_y,
         sideways,
         fake_italic,
         embolden,
@@ -712,8 +697,6 @@ fn draw_ink(
             face_idx,
             g,
             scale_ctx,
-            sub_x,
-            sub_y,
             sideways,
             fake_italic,
             embolden,
@@ -758,9 +741,7 @@ fn draw_ink(
             };
             canvas.glyph_bitmap(&img.bitmap, matrix, color as u8, clip)?;
             if img.flags & GLYPH_IMAGE_OUTLINE_OVERLAY != 0 {
-                draw_ink(
-                    canvas, font, scale_ctx, g, color, fixed, true, control, work,
-                )?;
+                draw_ink(canvas, font, scale_ctx, g, color, true, control, work)?;
             }
         }
         Raster::Layers(layers) => {
@@ -771,7 +752,7 @@ fn draw_ink(
                     ..*g
                 };
                 draw_ink(
-                    canvas, font, scale_ctx, &layer, l.color, fixed, true, control, work,
+                    canvas, font, scale_ctx, &layer, l.color, true, control, work,
                 )?;
             }
         }
@@ -785,8 +766,6 @@ fn rasterize_glyph_swash(
     face_idx: usize,
     g: &Glyph,
     scale_ctx: &mut RasterContext,
-    sub_x: i8,
-    sub_y: i8,
     sideways: bool,
     fake_italic: bool,
     embolden: bool,
@@ -809,26 +788,22 @@ fn rasterize_glyph_swash(
     let size = font.painted_size(face_idx, g.size).max(1.);
     let src = font.source(face_idx)?;
     let gid = u16::try_from(g.glyph).map_err(|_| Error::argument("Glyph index out of range"))?;
-    // Rotate grid-aligned coverage bytes after scan conversion to
-    // preserve the same edge quantization in either writing direction.
-    // Synthetic styles are applied before that rotation.
-    let rotate_mask = sideways && sub_x == 0 && sub_y == 0;
-    let transform =
-        (sideways && !rotate_mask).then(|| Transform::rotation(Angle::from_degrees(-90.0)));
-    // Page Y increases downwards, but the outline mask has a bottom-left
-    // origin. A positive fractional baseline moves ink down the page.
-    let offset = Vector::new(f32::from(sub_x) * 0.25, -f32::from(sub_y) * 0.25);
-    let fitted = if gid == 0 {
-        None
-    } else {
-        scale_ctx.gray.path(font, face_idx, size, gid)
+    // The coverage of a sideways glyph is turned after scan conversion.
+    let overlap = overlaps(font, face_idx, gid);
+    let finish = |mut outline: coverage::Outline| {
+        if embolden {
+            outline.embolden(size);
+        }
+        if fake_italic {
+            outline.slant();
+        }
+        let (data, placement) = outline
+            .coverage(overlap)
+            .ok_or_else(|| Error::limit("Outline raster exceeds glyph surface limits"))?;
+        Ok(Some(turned_mask(data, placement, sideways)))
     };
-    if !embolden
-        && !fake_italic
-        && (!sideways || rotate_mask)
-        && let Some(path) = fitted
-    {
-        return scan_mask(path, offset, rotate_mask);
+    if let Some((points, verbs)) = scale_ctx.gray.path(font, face_idx, size, gid) {
+        return finish(coverage::Outline::new(points, verbs));
     }
     let swash_font =
         swash::FontRef::from_index(src.data.as_slice(), src.collection_index() as usize)
@@ -839,107 +814,28 @@ fn rasterize_glyph_swash(
     // index is stable for its lifetime. Swash keys size and axis coords
     // separately when reusing the hinter.
     let scale_id = [face_idx as u64, u64::from(src.collection_index())];
-    let mut scale = |hint| {
-        scale_ctx
-            .swash
-            .builder_with_id(swash_font, scale_id)
-            .size(size)
-            .hint(hint)
-            .normalized_coords(coords)
-            .build()
-            .scale_outline(gid)
-    };
-    // An automatically fitted path already has final grayscale coordinates.
-    // For synthesis we only need Swash's layer structure, so avoid a second
-    // (LCD) hint pass if an unhinted outline has the same topology.
-    let template = fitted.and_then(|(points, verbs)| {
-        scale(false).filter(|o| o.verbs() == verbs && o.points().len() == points.len())
-    });
-    let Some(mut outline) = template.or_else(|| scale(true)) else {
+    let mut scaler = scale_ctx
+        .swash
+        .builder_with_id(swash_font, scale_id)
+        .size(size)
+        .hint(true)
+        .normalized_coords(coords)
+        .build();
+    let Some(outline) = scaler.scale_outline(gid) else {
         return Ok(None);
     };
-    // Swash applies synthesis to its own layered outline. Use the normal
-    // fitted points only when every contour and control point corresponds.
-    if let Some((points, verbs)) = fitted
-        && outline.verbs() == verbs
-        && outline.points().len() == points.len()
-    {
-        outline.points_mut().copy_from_slice(points);
-    }
-    // The missing-glyph box has no script or baseline. When the hinter
-    // translates a rectangular fallback, finish grid-fitting the nearer
-    // horizontal edge, preserving the distance between both edges.
-    if gid == 0
-        && (!sideways || rotate_mask)
-        && let [a, b, c, d] = outline.points_mut()
-        && a.y.to_bits() == b.y.to_bits()
-        && c.y.to_bits() == d.y.to_bits()
-        && a.x.to_bits() == d.x.to_bits()
-        && b.x.to_bits() == c.x.to_bits()
-    {
-        let first = a.y;
-        let second = c.y;
-        let mut plain = scale_ctx
-            .swash
-            .builder_with_id(swash_font, scale_id)
-            .size(size)
-            .hint(false)
-            .normalized_coords(coords)
-            .build();
-        if let Some(mut original) = plain.scale_outline(gid)
-            && let [start, _, end, _] = original.points_mut()
-            && (first - start.y).abs() > 1. / 64.
-            && ((first - start.y) - (second - end.y)).abs() <= 1. / 64.
-        {
-            let da = first.round() - first;
-            let db = second.round() - second;
-            let shift = if da.abs() <= db.abs() { da } else { db };
-            for point in outline.points_mut() {
-                point.y += shift;
-            }
-        }
-    }
-    if embolden {
-        // Swash expands each side by the supplied radius. Quantize the
-        // radius, then skew the resulting contour for combined styles.
-        let radius = (crate::text::embolden_strength(g.size) * 32.).floor() / 64.;
-        outline.embolden(radius, radius);
-    }
-    if fake_italic {
-        for p in outline.points_mut() {
-            p.x += (p.y * 64. * (f32::from(0x366a_u16) / 65_536.)).round() / 64.;
-        }
-    }
-    if let Some(transform) = transform {
-        outline.transform(&transform);
-    }
-    if fake_italic
-        && sub_x == 0
-        && sub_y == 0
-        && let Some(image) = stem::mask(outline.points_mut())
-    {
-        return Ok(Some(turned_mask(image.data, image.placement, rotate_mask)));
-    }
-    scan_mask(outline.path(), offset, rotate_mask)
+    finish(coverage::Outline::new(outline.points(), outline.verbs()))
 }
 
-fn scan_mask(
-    path: impl swash::zeno::PathData,
-    offset: Vector,
-    rotate_mask: bool,
-) -> Result<Option<SwashImage>> {
-    let mut mask = Mask::new(path);
-    let mut too_large = false;
-    mask.origin(Origin::BottomLeft)
-        .format(ZenoFormat::Alpha)
-        .offset(offset)
-        .render_offset(offset)
-        .inspect(|_, w, h| too_large = w.max(h) > 8192 || u64::from(w) * u64::from(h) > 16_777_216);
-    if too_large {
-        return Err(Error::limit("Outline raster exceeds glyph surface limits"));
-    }
-    let (data, placement) = mask.render();
-    Ok(Some(turned_mask(data, placement, rotate_mask)))
+/// Whether the font marks the contours of a glyph as overlapping.
+fn overlaps(font: &FontSet, index: usize, gid: u16) -> bool {
+    use skrifa::{FontRef, GlyphId, MetadataProvider};
+    font.source(index)
+        .ok()
+        .and_then(|src| FontRef::from_index(&src.data, src.collection_index()).ok())
+        .and_then(|face| face.outline_glyphs().get(GlyphId::from(gid)))
+        .and_then(|glyph| glyph.has_overlaps())
+        .unwrap_or(false)
 }
 
 /// A finished coverage mask, turned clockwise for a column if requested.
@@ -978,8 +874,8 @@ fn blit_swash_image(
     g: &Glyph,
     fake_bold: bool,
 ) -> Result<()> {
-    let dx = (origin_x.floor() as i32).saturating_add(img.placement.left);
-    let dy = (origin_y.floor() as i32).saturating_sub(img.placement.top);
+    let dx = (origin_x as i32).saturating_add(img.placement.left);
+    let dy = (origin_y as i32).saturating_sub(img.placement.top);
     let mw = img.placement.width;
     let mh = img.placement.height;
     if mw == 0 || mh == 0 {

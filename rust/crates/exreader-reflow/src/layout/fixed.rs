@@ -208,7 +208,7 @@ impl<'a> FlowBuilder<'a> {
         let mut w = length(style.width, cb.width);
         let mut h = length(style.height, cb.height);
         if self.source.kind(node) == NodeKind::Image {
-            if let Some((_, bitmap)) = self.resolve_image_for_node(node) {
+            if let Some((_, Some(bitmap))) = self.resolve_image_for_node(node) {
                 let ratio = bitmap.width as f32 / bitmap.height.max(1) as f32;
                 let width =
                     w.unwrap_or_else(|| h.map_or(bitmap.width as f32, |height| height * ratio));

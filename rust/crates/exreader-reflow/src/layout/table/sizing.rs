@@ -121,10 +121,16 @@ fn measure_block(
         }
     }
     let content = FlowBuilder::content_measure(content)?;
+    // A block narrowed by its limit is still placed by automatic margins.
+    let mut outer = x + left;
+    if st.margin_auto[start] {
+        let room = (width - (content + before + after) - right).max(0.);
+        outer += room / if st.margin_auto[end] { 2. } else { 1. };
+    }
     let insets = f64::from(x + left + before + after + right + end_inset);
-    let around = [x + left + before, end_inset + (after + right)];
+    let around = [outer + before, end_inset + (after + right)];
     if image {
-        let size = measure_image_intrinsic(builder, node, st, vertical).min(content);
+        let size = builder.image_extent(node, st, content);
         let extent = f64::from(around[0] + size + around[1]);
         return Ok((extent.max(insets), extent.max(insets)));
     }
@@ -183,10 +189,9 @@ fn measure_children(
     let flush = |atoms: &mut Vec<InlineAtom>, min: &mut f64, max: &mut f64| -> Result<()> {
         if !atoms.is_empty() {
             let (low, high) =
-                measure_paragraph_intrinsic(builder, Some(node), atoms, st, vertical, control)?;
+                measure_paragraph_intrinsic(builder, node, atoms, st, around, vertical, control)?;
             atoms.clear();
-            let extent = |line: f32| f64::from(around[0] + line + around[1]);
-            (*min, *max) = (min.max(extent(low)), max.max(extent(high)));
+            (*min, *max) = (min.max(low), max.max(high));
         }
         Ok(())
     };
@@ -216,38 +221,15 @@ fn measure_children(
     Ok((min, max))
 }
 
-// Percentages have no basis until the columns are allocated.
-fn measure_image_intrinsic(
-    builder: &FlowBuilder<'_>,
-    node: usize,
-    st: &ComputedStyle,
-    vertical: bool,
-) -> f32 {
-    let mut fixed = st.clone();
-    for length in [
-        &mut fixed.width,
-        &mut fixed.height,
-        &mut fixed.max_width,
-        &mut fixed.max_height,
-    ] {
-        if matches!(length, CssLength::Percent(_)) {
-            *length = CssLength::Auto;
-        }
-    }
-    let unbounded = f32::INFINITY;
-    builder
-        .image_size(node, &fixed, vertical, unbounded, unbounded, unbounded)
-        .inline
-}
-
 fn measure_paragraph_intrinsic(
     builder: &FlowBuilder<'_>,
-    owner: Option<usize>,
+    owner: usize,
     atoms: &[InlineAtom],
     block_st: &ComputedStyle,
+    around: [f32; 2],
     vertical: bool,
     control: Option<&Control<'_>>,
-) -> Result<(f32, f32)> {
+) -> Result<(f64, f64)> {
     if atoms.is_empty() {
         return Ok((0.0, 0.0));
     }
@@ -283,6 +265,7 @@ fn measure_paragraph_intrinsic(
             InlineAtom::Break { node, offset } => {
                 items.push(crate::layout::PlacedGlyphItem {
                     provider_break: None,
+                    rtl: false,
                     changed_spelling: false,
                     kern: 0.0,
                     glyph: crate::text::Glyph {
@@ -320,10 +303,17 @@ fn measure_paragraph_intrinsic(
                 });
                 scalar_idx += 1;
             }
-            InlineAtom::Image { node, style, .. } => {
-                let adv = measure_image_intrinsic(builder, *node, style, vertical);
+            InlineAtom::Image {
+                node,
+                style,
+                width,
+                height,
+                ..
+            } => {
+                let adv = if vertical { *height } else { *width };
                 items.push(crate::layout::PlacedGlyphItem {
                     provider_break: None,
+                    rtl: false,
                     changed_spelling: false,
                     kern: 0.0,
                     glyph: crate::text::Glyph {
@@ -365,6 +355,7 @@ fn measure_paragraph_intrinsic(
                 let em = style.font_size;
                 items.push(crate::layout::PlacedGlyphItem {
                     provider_break: None,
+                    rtl: false,
                     changed_spelling: false,
                     kern: 0.0,
                     glyph: crate::text::Glyph {
@@ -425,19 +416,17 @@ fn measure_paragraph_intrinsic(
     // mandatory breaks, stripping leading/trailing collapsible spaces).
     // Account for the first line exactly once in both measurements. An
     // inline prefix measured to place a float is not a new paragraph.
-    let mut indent = owner.map_or(0., |node| {
-        if builder.title_root(node).is_some() {
-            return 0.;
-        }
-        if !block_st.text_indent_declared
-            && builder.source.kind(node) == NodeKind::Paragraph
-            && cjk::opens_paragraph(atoms)
-        {
-            return block_st.font_size * 2.;
-        }
+    let mut indent = if builder.title_root(owner).is_some() {
+        0.
+    } else if !block_st.text_indent_declared
+        && builder.source.kind(owner) == NodeKind::Paragraph
+        && cjk::opens_paragraph(atoms)
+    {
+        block_st.font_size * 2.
+    } else {
         block_st.text_indent.max(0.)
-    });
-    builder.protect_spaces(&mut items);
+    };
+    builder.protect_spaces(&mut items, "");
     for it in &mut items {
         // A soft hyphen stays invisible unless the line breaks behind it.
         if it.glyph.codepoint == 0xad {
@@ -451,27 +440,37 @@ fn measure_paragraph_intrinsic(
             cjk::line_width(&items[..=last], font, f32::INFINITY, false) - items[0].kern
         })
     };
-    let mut min_w = 0.0f32;
-    let mut max_w = 0.0f32;
+    // Unwrapped lines add up in double precision, and broken ones do not.
+    let unwrapped = |line: &[PlacedGlyphItem]| -> f64 {
+        let used = line.iter().rposition(|it| !it.is_space);
+        let used = &line[..used.map_or(0, |last| last + 1)];
+        let compressed = cjk::finish(used, font, f32::INFINITY, false);
+        let glyphs = compressed.as_deref().unwrap_or(used).iter().enumerate();
+        glyphs
+            .map(|(i, it)| f64::from(it.glyph.advance + if i > 0 { it.kern } else { 0. }))
+            .sum()
+    };
+    let [x, inset] = around;
+    let (mut min, mut max) = (0_f64, 0_f64);
     for line in items.split(|it| it.mandatory_break) {
         if line.is_empty() {
             continue;
         }
-        max_w = max_w.max(indent + width(line));
+        max = max.max(f64::from(x) + (f64::from(indent) + unwrapped(line)) + f64::from(inset));
         let mut start = 0;
         for end in 1..=line.len() {
             let ends = line.get(end).is_none_or(|next| {
                 next.break_ok && !next.no_start && !next.is_space && !line[end - 1].no_end
             });
             if ends {
-                min_w = min_w.max(indent + width(&line[start..end]));
+                min = min.max(f64::from(x + width(&line[start..end]) + indent + inset));
                 indent = 0.;
                 start = end;
             }
         }
         indent = 0.;
     }
-    Ok((min_w, max_w))
+    Ok((min, max))
 }
 
 // Declared table widths include column spacing. In the separate border

@@ -323,6 +323,18 @@ impl History {
 }
 
 pub(super) fn mark(text: &str, map: &mut [u8]) {
+    // LB9 keeps a mark on its base, also where graphemes are separate.
+    let mut base = false;
+    for (index, ch) in text.char_indices() {
+        let class = class(ch);
+        if base && combining(class) {
+            if map[index] & BOUNDARY_GRAPHEME != 0 {
+                map[index] |= BOUNDARY_GLUE;
+            }
+        } else {
+            base = !hard(class) && !matches!(class, Class::Space | Class::ZWSpace);
+        }
+    }
     let mut chars = units(text);
     let Some(mut left) = chars.next() else {
         return;

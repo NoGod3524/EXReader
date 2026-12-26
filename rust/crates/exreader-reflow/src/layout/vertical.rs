@@ -101,6 +101,7 @@ impl FlowBuilder<'_> {
             let last = byte + ch.len_utf8() == text.len();
             items.push(PlacedGlyphItem {
                 provider_break: None,
+                rtl: false,
                 changed_spelling: false,
                 kern: 0.0,
                 glyph: Glyph {
@@ -118,7 +119,7 @@ impl FlowBuilder<'_> {
                     flags: GLYPH_VERTICAL | GLYPH_COMBINED | GLYPH_SHAPED,
                     clip_left: 0.,
                     clip_right: 0.,
-                    line_height: em * style.line_height,
+                    line_height: style.leading(),
                     cluster_start: *source_start,
                     cluster_end: *source_end,
                     boundaries: if first {

@@ -66,12 +66,12 @@ fn thin_stem_uses_normal_grayscale_and_caches_each_size() {
 #[test]
 fn synthetic_styles_keep_normal_fitting_across_sizes() {
     let font = stem_font();
-    // Whole-page coverage before eliding the second hint pass. On the
+    // Whole-page coverage measured with exr_render_page_color. On the
     // narrow stem the raw outline and the fitted one differ visibly.
     for (style, expected) in [
         ("font-weight:bold", [3462u32, 9732, 20520]),
-        ("font-style:italic", [1718, 3944, 7467]),
-        ("font-weight:bold;font-style:italic", [3457, 9703, 20487]),
+        ("font-style:italic", [1726, 3964, 7492]),
+        ("font-weight:bold;font-style:italic", [3463, 9724, 20522]),
     ] {
         let html = format!("<p style='{style}'>甲</p>");
         let doc = exreader_formats::open_memory(Format::Html, html.as_bytes()).unwrap();

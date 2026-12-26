@@ -51,6 +51,7 @@ impl PackedLine {
                 other.glyph == g
                     && other.provider_break == it.provider_break
                     && other.changed_spelling == it.changed_spelling
+                    && other.rtl == it.rtl
                     && other.kern.to_bits() == it.kern.to_bits()
                     && other.break_ok == it.break_ok
                     && other.mandatory_break == it.mandatory_break

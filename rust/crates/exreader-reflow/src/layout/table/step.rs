@@ -865,6 +865,11 @@ impl FlowBuilder<'_> {
             let lines = rows.start..=rows.end;
             for (row, position) in lines.clone().zip(&positions[lines]) {
                 let at = position - origin - offset;
+                let line = if table.fragmented {
+                    y + at
+                } else {
+                    y + position - origin
+                };
                 if at < -0.001 || at > height + 0.001 || (row == rows.start && offset <= 0. && !top)
                 {
                     continue;
@@ -879,26 +884,26 @@ impl FlowBuilder<'_> {
                         }
                     }
                     let width = border_width(*edge);
-                    let start = table.x + table.columns[column];
-                    let end = table.x + table.columns[column + 1];
-                    self.flow_edge(
-                        table.node,
-                        *edge,
-                        [start - left, y + at - width / 2.],
-                        [end - start + left + right, width],
-                    );
+                    let x = table.x + table.columns[column] - left;
+                    let length = table.columns[column + 1] - table.columns[column] + left + right;
+                    self.flow_edge(table.node, *edge, [x, line - width / 2.], [length, width]);
                 }
             }
             for row in rows {
                 let begin = (positions[row] - origin - offset).max(0.);
                 let end = (positions[row + 1] - origin - offset).min(height);
-                if end <= begin {
+                let (line, length) = if table.fragmented {
+                    (y + begin, end - begin)
+                } else {
+                    (y + positions[row] - origin, table.heights[row])
+                };
+                if length <= 0. {
                     continue;
                 }
                 for (column, edge) in collapsed.col_edges[row].iter().enumerate() {
                     let width = border_width(*edge);
                     let x = table.x + table.columns[column] - width / 2.;
-                    self.flow_edge(table.node, *edge, [x, y + begin], [width, end - begin]);
+                    self.flow_edge(table.node, *edge, [x, line], [width, length]);
                 }
             }
             return;
@@ -911,14 +916,20 @@ impl FlowBuilder<'_> {
             }
             let borders = sides.map(|side| cell.st.borders[side]);
             let [above, right, below, left] = borders.map(border_width);
+            let x = table.x + table.columns[cell.col];
+            let width = table.cell_width(cell);
+            if !table.fragmented {
+                let at = [x, y + positions[cell.row] - origin];
+                let size = [width, table.cell_height(positions, cell)];
+                self.flow_borders(cell.node, cell.st.borders, at, size);
+                continue;
+            }
             let begin = positions[cell.row] - origin - offset;
             let end = positions[cell.row + cell.rowspan] - origin - offset - table.block_spacing;
             let (low, high) = (begin.max(0.), end.min(height));
             if high <= low {
                 continue;
             }
-            let x = table.x + table.columns[cell.col];
-            let width = table.cell_width(cell);
             let extent = high - low;
             if begin >= -0.001 {
                 self.flow_edge(
@@ -936,18 +947,12 @@ impl FlowBuilder<'_> {
                     [width, below.min(extent)],
                 );
             }
-            // Side borders of a whole row stop at its horizontal borders.
-            let (inner, length) = if table.fragmented {
-                (low, extent)
-            } else {
-                (low + above, (extent - above - below).max(0.))
-            };
-            self.flow_edge(cell.node, borders[3], [x, y + inner], [left, length]);
+            self.flow_edge(cell.node, borders[3], [x, y + low], [left, extent]);
             self.flow_edge(
                 cell.node,
                 borders[1],
-                [x + width - right, y + inner],
-                [right, length],
+                [x + width - right, y + low],
+                [right, extent],
             );
         }
     }

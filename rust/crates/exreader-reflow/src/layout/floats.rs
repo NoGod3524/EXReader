@@ -209,7 +209,6 @@ impl FlowBuilder<'_> {
         st: &ComputedStyle,
         control: Option<&Control<'_>>,
     ) -> Result<bool> {
-        let vertical = self.writing_mode.is_vertical();
         let sides = logical_sides(self.writing_mode);
         let place = self.placed_box(st, width);
         let [mt, mr, mb, ml] = place.margin;
@@ -217,18 +216,9 @@ impl FlowBuilder<'_> {
             let padding = st.padding_pct[i].map_or(st.padding[i], |p| share(p, width));
             padding.max(0.) + border_width(st.borders[i])
         });
-        let around = ml + mr + inset[1] + inset[3];
-        let content = (width - around)
-            .min(place.limit.map_or(width, |v| v - inset[1] - inset[3]))
-            .max(1.);
-        let mut image = st.clone();
-        image.max_width = CssLength::Auto;
-        if let Some(declared) = place.declared.filter(|_| !vertical) {
-            image.width = CssLength::Px((declared - inset[1] - inset[3]).min(content));
-        }
-        let room = (self.flow_room() - mt - mb - inset[0] - inset[2]).max(1.);
-        let size = self.image_size(node, &image, vertical, content, room, room);
-        let outer = size.inline + around;
+        let unit = self.unit_image(node, st, width, place.margin, inset);
+        let size = unit.size;
+        let outer = unit.width + mr + ml;
         let height = (size.block + inset[0] + inset[2] + mt + mb).max(1.);
         let Some((_, y)) = self.float_slot(outer, height, st.clear_side, x, width)? else {
             self.advance_floats(control)?;
@@ -250,7 +240,7 @@ impl FlowBuilder<'_> {
                 &OpenBlockBox {
                     node,
                     inline_start: left + ml,
-                    inline_size: outer - ml - mr,
+                    inline_size: unit.width,
                     start_pos: y + mt,
                     parent_inset: self.bottom_inset,
                     box_insert_at: self.boxes.len(),
@@ -260,7 +250,7 @@ impl FlowBuilder<'_> {
             );
         }
         self.cursor_block = y + mt + inset[0];
-        self.push_image(node, left + ml + inset[3], size);
+        self.push_image(node, left + ml + inset[3] + unit.shift, size);
         self.cursor_block = saved;
         self.note_inline(left + outer);
         self.add_float(st.float_side, [left, y], [outer, height])?;
@@ -332,7 +322,7 @@ impl FlowBuilder<'_> {
             return Err(Error::format("Floating unit has no fragment"));
         };
         let long = self.allow_breaks && (!slice.finished || first.block + mt + mb > room + 0.01);
-        let outer = unit.inline.max(first.inline) + ml + mr;
+        let outer = unit.inline.max(first.inline) + mr + ml;
         let mut height = first.block + mt + mb;
         if outer > width + 0.01 || !height.is_finite() {
             return Err(Error::limit(

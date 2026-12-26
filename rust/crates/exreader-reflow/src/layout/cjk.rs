@@ -4,8 +4,8 @@
 //! mutate the paragraph, so a new page can lay out the same text afresh.
 
 use super::{
-    FontSet, GLYPH_COMBINED, GLYPH_HIDDEN, GLYPH_VERTICAL, Glyph, InlineAtom, PlacedGlyphItem,
-    hyphen,
+    FontSet, GLYPH_COMBINED, GLYPH_HIDDEN, GLYPH_SIDEWAYS, GLYPH_VERTICAL, Glyph, InlineAtom,
+    PlacedGlyphItem, hyphen,
 };
 
 fn punctuation(cp: u32) -> bool {
@@ -20,41 +20,6 @@ fn eligible(g: &Glyph, font: Option<&FontSet>) -> bool {
         && (g.advance - g.size).abs() < 0.01
         && g.size > 0.
         && (g.codepoint >= 0x3000 || font.is_some_and(|f| f.has_glyph(g.font_index, 0x3002)))
-}
-
-// The vertical pen advances downward. Clamp each trim independently to
-// blank space on the appropriate side of the glyph. Terminal runs cannot
-// share a horizontal em without risking overlapping upright outlines.
-fn vertical_trim(items: &[PlacedGlyphItem], i: usize, font: Option<&FontSet>) -> (f32, f32) {
-    let item = &items[i];
-    let g = &item.glyph;
-    if !eligible(g, font) || g.flags & super::GLYPH_SIDEWAYS != 0 {
-        return (0., 0.);
-    }
-    let opens = i == 0 && item.no_end;
-    let pair = items.get(i + 1).is_some_and(|right| {
-        eligible(&right.glyph, font)
-            && right.glyph.bidi_level == g.bidi_level
-            && hyphen::separate(item, right)
-    });
-    if !(opens || pair) {
-        return (0., 0.);
-    }
-    let Some((top, bottom)) = font.and_then(|f| f.vertical_ink(g)) else {
-        return (0., 0.);
-    };
-    let budget = g.size * 0.5;
-    let trailing = if pair {
-        (g.advance - bottom).clamp(0., budget)
-    } else {
-        0.
-    };
-    let leading = if opens {
-        top.clamp(0., budget - trailing)
-    } else {
-        0.
-    };
-    (leading + trailing, leading)
 }
 
 fn cjk(cp: u32) -> bool {
@@ -108,25 +73,6 @@ pub(super) fn gap(left: &PlacedGlyphItem, right: &PlacedGlyphItem) -> bool {
         && !(punctuation(a.codepoint) && punctuation(b.codepoint))
 }
 
-/// Accumulates the edge and adjacency trims of a vertical candidate line.
-#[derive(Default)]
-pub(super) struct Measure {
-    room: f32,
-}
-impl Measure {
-    pub(super) fn push(&mut self, items: &[PlacedGlyphItem], font: Option<&FontSet>) -> f32 {
-        let i = items.len() - 1;
-        if items[i].glyph.flags & GLYPH_VERTICAL != 0 {
-            if i <= 1 {
-                self.room = vertical_trim(items, 0, font).0;
-            } else {
-                self.room += vertical_trim(items, i - 1, font).0;
-            }
-        }
-        self.room
-    }
-}
-
 fn opening(cp: u32) -> bool {
     matches!(
         cp,
@@ -150,7 +96,9 @@ fn opening(cp: u32) -> bool {
 
 // Space above half an em which a mark can still give up. Curly quotes and
 // dashes also occur in Latin text and require a face with CJK punctuation.
-fn room(g: &Glyph, advance: f32, font: Option<&FontSet>) -> f32 {
+// Upright marks in a column only give up blank space, on the side of the
+// `leading` edge or behind their ink.
+fn room(g: &Glyph, advance: f32, font: Option<&FontSet>, leading: bool) -> f32 {
     if g.flags & (GLYPH_COMBINED | GLYPH_HIDDEN) != 0
         || !punctuation(g.codepoint)
         || g.size <= 0.
@@ -160,7 +108,14 @@ fn room(g: &Glyph, advance: f32, font: Option<&FontSet>) -> f32 {
     {
         return 0.;
     }
-    (advance - g.size * 0.5).max(0.)
+    let room = (advance - g.size * 0.5).max(0.);
+    if g.flags & (GLYPH_VERTICAL | GLYPH_SIDEWAYS) != GLYPH_VERTICAL {
+        return room;
+    }
+    let ink = font.and_then(|f| f.vertical_ink(g));
+    ink.map_or(0., |(top, bottom)| {
+        room.min(if leading { top } else { advance - bottom }.max(0.))
+    })
 }
 
 fn adjacent(left: &PlacedGlyphItem, right: &PlacedGlyphItem, font: Option<&FontSet>) -> bool {
@@ -174,7 +129,10 @@ fn adjacent(left: &PlacedGlyphItem, right: &PlacedGlyphItem, font: Option<&FontS
 // The final run of marks shares a single em.
 fn terminal_run(items: &[PlacedGlyphItem], end: usize, font: Option<&FontSet>) -> usize {
     let mut tail = end;
+    // A shared em would stack the ink of marks in a column.
+    let vertical = |it: &PlacedGlyphItem| it.glyph.flags & GLYPH_VERTICAL != 0;
     while tail > 0
+        && !vertical(&items[tail - 1])
         && eligible(&items[tail - 1].glyph, font)
         && (tail == end
             || (adjacent(&items[tail - 1], &items[tail], font)
@@ -206,13 +164,17 @@ fn arrange(
             .get(i + 1)
             .is_some_and(|next| adjacent(it, next, font))
         {
-            advance -= room(g, advance, font);
+            advance -= room(g, advance, font, false);
         }
         if i == first && opening(g.codepoint) {
-            let take = room(g, advance, font);
+            let take = room(g, advance, font, true);
             advance -= take;
             if let Some(out) = output.as_deref_mut() {
-                out[i].glyph.offset_x -= take;
+                if g.flags & (GLYPH_VERTICAL | GLYPH_SIDEWAYS) == GLYPH_VERTICAL {
+                    out[i].glyph.offset_y += take;
+                } else {
+                    out[i].glyph.offset_x -= take;
+                }
             }
         }
         if i >= tail && i < end && end - tail > 1 {
@@ -220,7 +182,7 @@ fn arrange(
         }
         width += advance + it.kern;
         if i > first && i < tail {
-            spare += room(g, advance, font);
+            spare += room(g, advance, font, false);
         }
         if let Some(out) = output.as_deref_mut() {
             out[i].glyph.advance = advance;
@@ -235,7 +197,7 @@ fn arrange(
             && first < tail
         {
             for it in &mut out[first + 1..tail] {
-                let take = shrink.min(room(&it.glyph, it.glyph.advance, font));
+                let take = shrink.min(room(&it.glyph, it.glyph.advance, font, false));
                 it.glyph.advance -= take;
                 shrink -= take;
             }
@@ -295,16 +257,6 @@ pub(super) fn line_width(
     limit: f32,
     east_asian: bool,
 ) -> f32 {
-    if items
-        .first()
-        .is_some_and(|it| it.glyph.flags & GLYPH_VERTICAL != 0)
-    {
-        return items
-            .iter()
-            .enumerate()
-            .map(|(i, it)| it.glyph.advance + it.kern - vertical_trim(items, i, font).0)
-            .sum();
-    }
     arrange(items, font, east_asian.then_some(limit), None)
 }
 
@@ -314,21 +266,10 @@ pub(super) fn finish(
     limit: f32,
     east_asian: bool,
 ) -> Option<Vec<PlacedGlyphItem>> {
-    if !items
-        .iter()
-        .any(|it| room(&it.glyph, it.glyph.advance, font) > 0.)
-    {
+    if !items.iter().any(|it| punctuation(it.glyph.codepoint)) {
         return None;
     }
     let mut result = items.to_vec();
-    if items[0].glyph.flags & GLYPH_VERTICAL != 0 {
-        for (i, it) in result.iter_mut().enumerate() {
-            let (trim, leading) = vertical_trim(items, i, font);
-            it.glyph.advance -= trim;
-            it.glyph.offset_y += leading;
-        }
-    } else {
-        arrange(items, font, east_asian.then_some(limit), Some(&mut result));
-    }
+    arrange(items, font, east_asian.then_some(limit), Some(&mut result));
     Some(result)
 }

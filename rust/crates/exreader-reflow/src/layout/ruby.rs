@@ -335,10 +335,7 @@ impl FlowBuilder<'_> {
             at += run.text.len();
             scalar += run.text.chars().count();
         }
-        let mut order: Vec<usize> = (0..items.len()).collect();
-        let level = |i: usize| items[i].glyph.bidi_level;
-        reorder_levels(&mut order, level);
-        keep_clusters(&mut order, &items, level);
+        let order = visual_order(&items, |i| items[i].glyph.bidi_level);
         line.range = (usize::MAX, 0);
         for index in order {
             let it = &items[index];
@@ -525,6 +522,7 @@ impl FlowBuilder<'_> {
         let style = self.source.style(node);
         items.push(PlacedGlyphItem {
             provider_break: None,
+            rtl: false,
             changed_spelling: false,
             kern: 0.,
             glyph: Glyph {
@@ -575,6 +573,7 @@ impl FlowBuilder<'_> {
         &mut self,
         groups: &Groups,
         line: &RubyLine<'_>,
+        level: impl Fn(usize) -> u32,
         extra: impl Fn(usize) -> f32,
     ) {
         let mut pen = line.start;
@@ -592,9 +591,13 @@ impl FlowBuilder<'_> {
                 pen += it.glyph.advance;
                 continue;
             }
+            if it.glyph.codepoint == 0xa && it.glyph.start == it.glyph.end {
+                continue;
+            }
             pen += it.kern;
             let mut g = it.glyph;
             hide(&mut g);
+            g.bidi_level = level(index);
             g.x = pen;
             pen += g.advance;
             pen += extra(index);
@@ -679,7 +682,9 @@ impl FlowBuilder<'_> {
 
 /// Invisible controls keep their source range, but no drawable glyph.
 pub(super) fn hide(g: &mut Glyph) {
-    if g.flags & GLYPH_HIDDEN != 0 {
+    // Fonts with layout tables still map them, except for the join controls.
+    let joins = matches!(g.codepoint, 0x200c | 0x200d);
+    if g.flags & GLYPH_HIDDEN != 0 && (joins || g.flags & GLYPH_SHAPED == 0) {
         g.glyph = 0;
         g.font_index = 0;
     }

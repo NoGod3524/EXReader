@@ -197,6 +197,34 @@ fn strike(font: &FontRef<'_>, size: f32) -> Option<BitmapSize> {
         .copied()
 }
 
+/// Ascent and descent of a face without outlines, at the smallest strike which
+/// covers the size or else the largest one.
+fn bitmap_line(font: &FontRef<'_>, size: f32) -> Option<(f32, f32)> {
+    let sizes = font.cblc().ok()?.bitmap_sizes();
+    let ppem = |s: &BitmapSize| f32::from(s.ppem_y());
+    let used = || sizes.iter().filter(|s| s.ppem_y() > 0);
+    let strike = (used().filter(|s| ppem(s) >= size))
+        .min_by_key(|s| s.ppem_y())
+        .or_else(|| used().max_by_key(|s| s.ppem_y()))?;
+    let line = &strike.hori;
+    let (above, below) = (line.max_before_bl(), line.min_after_bl());
+    let pixels = i16::from(strike.ppem_y());
+    // Many fonts leave these fields empty or drop the sign of the descent.
+    let (ascent, descent) = match (line.ascender(), line.descender()) {
+        (0, 0) if (above, below) != (0, 0) => (i16::from(above), i16::from(below)),
+        (0, 0) => (pixels, 0),
+        (ascent, descent @ 1..) if below < 0 => (i16::from(ascent), -i16::from(descent)),
+        (ascent, descent) => (i16::from(ascent), i16::from(descent)),
+    };
+    let descent = if ascent == descent {
+        ascent - pixels
+    } else {
+        descent
+    };
+    let scale = size / ppem(strike);
+    Some((f32::from(ascent) * scale, f32::from(-descent) * scale))
+}
+
 /// The pixel size at which metrics are scaled. Only native TrueType hinting
 /// honours head.flags bit 3.
 fn scaled_size(font: &FontRef<'_>, size: f32) -> f32 {
@@ -446,6 +474,12 @@ impl FontSet {
     /// whole pixels at the scale of a strike when the face has one.
     pub(crate) fn line_metrics(&self, index: usize, size: f32) -> Result<(f32, f32)> {
         let m = self.metrics(index)?;
+        if (self.faces.get(index)).is_some_and(|face| face.decorations.bitmap_only)
+            && let Some((font, _)) = self.pixel_font(index)
+            && let Some(line) = bitmap_line(&font, size)
+        {
+            return Ok(line);
+        }
         let size = self.painted_size(index, size);
         let fit = |em: f32| quantized(em * size).ceil();
         Ok((fit(m.ascent_em), fit(m.descent_em.abs())))
@@ -579,10 +613,9 @@ impl FontSet {
                 design.advance_width(GlyphId::new(g.glyph)).map(f32::round)
             };
             if let Some(units) = units {
-                // Ignore rounding errors of a run without adjustments.
-                let delta = g.advance_x - units * scale;
-                let delta = if delta.abs() < scale * 0.5 { 0. } else { delta };
-                g.advance_x = painted.advance(g.glyph, units) + delta;
+                // Adjustments are whole design units, scaled on their own.
+                let delta = (g.advance_x / scale).round() - units;
+                g.advance_x = painted.advance(g.glyph, units) + delta * scale;
             }
             pen += g.advance_x;
         }

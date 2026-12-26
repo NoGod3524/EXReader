@@ -71,6 +71,28 @@ pub(crate) fn embolden_strength(size: f32) -> f32 {
     ((size.round() * 64. - 1.).max(0.) / 24.).floor() / 64.
 }
 
+/// Whether a scalar requires bidirectional analysis of its paragraph.
+pub(crate) fn directional(ch: char) -> bool {
+    use IcuBidiClass as Class;
+    let class = CodePointMapData::<IcuBidiClass>::new().get(ch);
+    ch >= '\u{80}'
+        && [
+            Class::RightToLeft,
+            Class::ArabicLetter,
+            Class::ArabicNumber,
+            Class::LeftToRightEmbedding,
+            Class::RightToLeftEmbedding,
+            Class::LeftToRightOverride,
+            Class::RightToLeftOverride,
+            Class::PopDirectionalFormat,
+            Class::LeftToRightIsolate,
+            Class::RightToLeftIsolate,
+            Class::FirstStrongIsolate,
+            Class::PopDirectionalIsolate,
+        ]
+        .contains(&class)
+}
+
 /// Bold glyph style flag (`EXR_GLYPH_BOLD`).
 pub const GLYPH_BOLD: u32 = 1;
 /// Italic glyph style flag (`EXR_GLYPH_ITALIC`).
@@ -1291,19 +1313,19 @@ impl FontSet {
 
     /// Check Unicode cmap coverage on one face (`exr_font_has_glyph`).
     pub fn has_glyph(&self, index: usize, codepoint: u32) -> bool {
-        let Some(face) = self.faces.get(index) else {
-            return false;
-        };
-        if face.glyph_only {
-            return false;
-        }
-        let Some(ch) = char::from_u32(codepoint) else {
-            return false;
-        };
-        SkrifaFontRef::from_index(face.input.data.as_slice(), face.input.collection_index())
-            .ok()
-            .and_then(|f| f.charmap().map(ch))
-            .is_some_and(|g| g.to_u32() != 0)
+        self.nominal_glyph(index, codepoint) != 0
+    }
+
+    /// The glyph mapped to a scalar, or zero.
+    pub(crate) fn nominal_glyph(&self, index: usize, codepoint: u32) -> u32 {
+        let face = self.faces.get(index).filter(|face| !face.glyph_only);
+        face.zip(char::from_u32(codepoint))
+            .and_then(|(face, ch)| {
+                let data = face.input.data.as_slice();
+                let font = SkrifaFontRef::from_index(data, face.input.collection_index());
+                font.ok()?.charmap().map(ch)
+            })
+            .map_or(0, skrifa::GlyphId::to_u32)
     }
 
     /// Resolve a Unicode scalar to `(font_index, glyph_id)` across the fallback list.
@@ -2601,16 +2623,20 @@ fn reorder_myanmar_prebase(text: &str, font: &SkrifaFontRef<'_>, glyphs: &mut [S
     }
 }
 
+/// Scalars without ink or advance of their own.
+pub(crate) fn hidden(c: char) -> bool {
+    use icu_properties::{CodePointSetData, props::DefaultIgnorableCodePoint};
+    c.is_control()
+        || CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
+        || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
 fn mark_controls(
     utf8: &str,
     font: &SkrifaFontRef<'_>,
     space_glyph: u32,
     glyphs: &mut [ShapedGlyph],
 ) {
-    let ignorable =
-        icu_properties::CodePointSetData::new::<icu_properties::props::DefaultIgnorableCodePoint>();
-    let hidden =
-        |c: char| c.is_control() || ignorable.contains(c) || matches!(c, '\u{2028}' | '\u{2029}');
     let cmap = font.charmap();
     for cluster in glyphs.chunk_by_mut(|a, b| a.start == b.start) {
         let first = cluster[0];

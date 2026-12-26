@@ -23,6 +23,15 @@ pub(super) struct ImageSize {
     pub placeholder: bool,
 }
 
+/// A picture in a formatting context of its own.
+pub(super) struct UnitImage {
+    pub size: ImageSize,
+    /// Border box of the context.
+    pub width: f32,
+    /// Inline offset of the picture in its content box.
+    pub shift: f32,
+}
+
 impl ImageSize {
     pub(super) fn physical(self, vertical: bool) -> (f32, f32) {
         if vertical {
@@ -48,8 +57,8 @@ impl FlowBuilder<'_> {
     ) -> ImageSize {
         let asset = self.resolve_image_for_node(node);
         let (mut inline, mut block) = asset
-            .as_ref()
-            .map_or(PLACEHOLDER, |(_, d)| (d.width as f32, d.height as f32));
+            .and_then(|(_, dimensions)| dimensions)
+            .map_or(PLACEHOLDER, |d| (d.width as f32, d.height as f32));
         let mut limits = [
             (style.width, style.height),
             (style.max_width, style.max_height),
@@ -89,8 +98,8 @@ impl FlowBuilder<'_> {
         ImageSize {
             inline,
             block,
-            resource: asset.as_ref().map(|(id, _)| *id),
-            placeholder: asset.is_none(),
+            resource: asset.map(|(id, _)| id),
+            placeholder: asset.is_none_or(|(_, dimensions)| dimensions.is_none()),
         }
     }
 
@@ -148,17 +157,13 @@ impl FlowBuilder<'_> {
     ) -> Result<()> {
         let frame = &self.frames[idx];
         let (node, avail_x, avail_w) = (frame.node, frame.avail_x, frame.avail_w);
-        let vertical = self.writing_mode.is_vertical();
         let sides = super::floats::logical_sides(self.writing_mode);
         let margin = sides.map(|i| st.margin[i].max(0.));
         let inset = self.image_insets(st);
-        let around = margin[1] + margin[3] + inset[1] + inset[3];
-        let room = self.flow_room().max(1.);
-        let fit = (room - margin[0] - margin[2] - inset[0] - inset[2]).max(1.);
-        let width = (avail_w - around).max(1.);
-        let size = self.image_size(node, st, vertical, width, room, fit);
+        let unit = self.unit_image(node, st, avail_w, margin, inset);
+        let size = unit.size;
         let height = margin[0] + inset[0] + size.block + inset[2] + margin[2];
-        let outer = size.inline + around;
+        let outer = unit.width + margin[1] + margin[3];
         let Some(left) = self.line_slot(avail_x, avail_w, height, outer)? else {
             return self.advance_floats(control);
         };
@@ -180,7 +185,7 @@ impl FlowBuilder<'_> {
             let block = OpenBlockBox {
                 node,
                 inline_start: x,
-                inline_size: size.inline + inset[1] + inset[3],
+                inline_size: unit.width,
                 start_pos: first + margin[0],
                 parent_inset: self.bottom_inset,
                 box_insert_at: self.boxes.len(),
@@ -189,12 +194,97 @@ impl FlowBuilder<'_> {
             self.finalize_open_block(&block, true);
         }
         self.cursor_block = first + margin[0] + inset[0];
-        self.push_image(node, x + inset[3], size);
+        self.push_image(node, x + inset[3] + unit.shift, size);
         self.cursor_block = first + height;
         self.note_inline(x - margin[3] + outer);
         self.pending_break_after |= st.page_break_after && self.allow_breaks;
         self.frames.remove(idx);
         Ok(())
+    }
+
+    /// Alignment of a picture in spare room of its own box.
+    fn image_shift(&self, st: &ComputedStyle, free: f32) -> f32 {
+        let sides = super::floats::logical_sides(self.writing_mode);
+        if st.margin_auto[sides[3]] {
+            return free / if st.margin_auto[sides[1]] { 2. } else { 1. };
+        }
+        match st.text_align {
+            TextAlign::Center => free / 2.,
+            TextAlign::Right => free,
+            _ => 0.,
+        }
+    }
+
+    /// Far edge of a picture in a box of undetermined width, which leaves its
+    /// percentages without a basis.
+    pub(super) fn image_extent(&self, node: usize, st: &ComputedStyle, width: f32) -> f32 {
+        let mut fixed = st.clone();
+        for length in [
+            &mut fixed.width,
+            &mut fixed.height,
+            &mut fixed.max_width,
+            &mut fixed.max_height,
+        ] {
+            if matches!(length, CssLength::Percent(_)) {
+                *length = CssLength::Auto;
+            }
+        }
+        let room = self.flow_room().max(1.);
+        let vertical = self.writing_mode.is_vertical();
+        let size = self.image_size(node, &fixed, vertical, width, room, room);
+        self.image_shift(st, width - size.inline) + size.inline
+    }
+
+    /// A picture which is laid out on its own, beside floats or as one. Its
+    /// box first takes the declared width in `basis`, or the natural one
+    /// after alignment, and the picture then fits that box.
+    pub(super) fn unit_image(
+        &self,
+        node: usize,
+        st: &ComputedStyle,
+        basis: f32,
+        margin: [f32; 4],
+        inset: [f32; 4],
+    ) -> UnitImage {
+        let vertical = self.writing_mode.is_vertical();
+        let room = self.flow_room().max(1.);
+        let used = |length| match length {
+            CssLength::Px(px) => Some(px),
+            CssLength::Percent(p) => Some(share(p, basis)),
+            CssLength::Auto => None,
+        };
+        let mut st = st.clone();
+        let (declared, limit) = if vertical {
+            (used(st.height), used(st.max_height))
+        } else {
+            (used(st.width), used(st.max_width))
+        };
+        let available = basis - margin[1] - margin[3];
+        let insets = inset[1] + inset[3];
+        let mut extent = declared
+            .unwrap_or_else(|| self.image_extent(node, &st, available - inset[3] - inset[1]))
+            + insets;
+        if let Some(limit) = limit {
+            extent = extent.min(limit + insets);
+        }
+        let outer = extent.min(available).max(1.);
+        let width = (outer - inset[3] - inset[1]).max(1.);
+        let (declared_slot, limit_slot) = if vertical {
+            (&mut st.height, &mut st.max_height)
+        } else {
+            (&mut st.width, &mut st.max_width)
+        };
+        for slot in [declared_slot, limit_slot] {
+            if *slot != CssLength::Auto {
+                *slot = CssLength::Px(width);
+            }
+        }
+        let size = self.image_size(node, &st, vertical, width, room, room);
+        UnitImage {
+            size,
+            width: outer,
+            shift: self.image_shift(&st, width - size.inline),
+        }
     }
 
     fn image_insets(&self, st: &ComputedStyle) -> [f32; 4] {
@@ -211,16 +301,15 @@ impl FlowBuilder<'_> {
     ) -> (f32, f32, bool) {
         let margin = super::floats::logical_sides(self.writing_mode).map(|i| st.margin[i].max(0.));
         let inset = self.image_insets(st);
-        let around = margin[1] + margin[3] + inset[1] + inset[3];
         let x = avail_x + margin[3] + inset[3];
-        let width = (avail_w - around).max(1.);
+        let width = (avail_w - margin[3] - margin[1] - inset[3] - inset[1]).max(1.);
         self.open_page_at(node);
         let boxed = has_box_decoration(st);
         if boxed {
             self.open_blocks.push(OpenBlockBox {
                 node,
-                inline_start: x - inset[3],
-                inline_size: width + inset[1] + inset[3],
+                inline_start: avail_x + margin[3],
+                inline_size: width + inset[3] + inset[1],
                 start_pos: self.cursor_block,
                 parent_inset: self.bottom_inset,
                 box_insert_at: self.boxes.len(),
@@ -242,7 +331,6 @@ impl FlowBuilder<'_> {
         width: f32,
         st: &ComputedStyle,
     ) -> bool {
-        let sides = super::floats::logical_sides(self.writing_mode);
         let room = self.flow_room().max(1.);
         let left = self.flow_bottom() - self.cursor_block;
         // A leading margin must not push an otherwise empty cover to a new
@@ -260,16 +348,7 @@ impl FlowBuilder<'_> {
         if size.block > left + 0.01 && self.can_break_page() {
             return false;
         }
-        let free = (width - size.inline).max(0.);
-        x += if st.margin_auto[sides[3]] {
-            free / if st.margin_auto[sides[1]] { 2. } else { 1. }
-        } else {
-            match st.text_align {
-                TextAlign::Center => free / 2.,
-                TextAlign::Right => free,
-                _ => 0.,
-            }
-        };
+        x += self.image_shift(st, (width - size.inline).max(0.));
         self.push_image(node, x, size);
         self.cursor_block += size.block;
         true
@@ -295,7 +374,7 @@ impl FlowBuilder<'_> {
             kind: BoxKind::Image,
             node,
             page: self.page,
-            resource: size.resource.unwrap_or(0),
+            resource: size.resource.unwrap_or(usize::MAX),
             start,
             end,
             x,

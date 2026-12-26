@@ -341,6 +341,12 @@ pub struct ComputedStyle {
 }
 
 impl ComputedStyle {
+    /// Used line height in pixels.
+    pub fn leading(&self) -> f32 {
+        self.absolute_leading
+            .unwrap_or(self.line_height * self.font_size)
+    }
+
     /// Root default style matching `exr_layout_options`.
     pub fn root(font_size: f32, line_height: f32, direction: Direction) -> Self {
         Self {
@@ -1902,22 +1908,21 @@ fn apply_declaration(
         "line-height" => {
             // Keep absolute lengths intact so pagination can reject a line
             // that cannot fit even on an empty page.
-            let leading = if low == "normal" {
-                Some(1.2)
-            } else if let Some(pct) = low.strip_suffix('%') {
-                pct.parse::<f32>().ok().map(|v| v / 100.0)
+            let (leading, absolute) = if low == "normal" {
+                (Some(1.2), None)
             } else if let Ok(unitless) = low.parse::<f32>() {
-                (unitless == 0. || (0.8..=10.0).contains(&unitless)).then_some(unitless)
+                let valid = unitless == 0. || (0.8..=10.0).contains(&unitless);
+                (valid.then_some(unitless), None)
             } else {
-                parse_px(&low, st.font_size, root_fs).map(|px| px / st.font_size.max(1.0))
+                let length = low.strip_suffix('%').map_or_else(
+                    || parse_px(&low, st.font_size, root_fs),
+                    |pct| pct.parse().ok().map(|v| share(v, st.font_size)),
+                );
+                (length.map(|px| px / st.font_size.max(1.0)), length)
             };
             if let Some(value) = leading.filter(|v| v.is_finite() && *v >= 0.0) {
                 st.line_height = value;
-                st.absolute_leading = if low == "normal" || low.parse::<f32>().is_ok() {
-                    None
-                } else {
-                    Some(value * st.font_size)
-                };
+                st.absolute_leading = absolute;
             }
         }
         "text-align" => match low.as_str() {
@@ -2374,7 +2379,7 @@ fn parse_font_size(val: &str, parent_fs: f32, root_fs: f32) -> Option<f32> {
     // keyword leaves an earlier declaration or the element default intact.
     // In particular, "medium" must not be parsed as a border thickness.
     if let Some(p) = val.strip_suffix('%') {
-        p.parse::<f32>().ok().map(|v| parent_fs * v / 100.)
+        p.parse::<f32>().ok().map(|v| share(v, parent_fs))
     } else if matches!(val, "thin" | "medium" | "thick") {
         None
     } else {
