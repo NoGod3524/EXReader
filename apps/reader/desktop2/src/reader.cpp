@@ -117,16 +117,18 @@ Range PageText::word(int glyph) const{
     return r;
 }
 vector<Match> PageText::find(int page,const wstring &needle,size_t limit) const{
-    // Fold full-width Latin and ignore artificial line breaks, preserving a
-    // lookup back to the original UTF-16 offsets used by the selection UI.
+    // Fold full-width Latin and ignore artificial line breaks and soft hyphens
+    // on both sides, preserving a lookup back to the original UTF-16 offsets
+    // used by the selection UI.
+    auto ignored=[](wchar_t c){return blank(c) || c==0xad;};
     wstring target=folded(needle);
-    target.erase(std::remove_if(target.begin(),target.end(),blank),target.end());
+    target.erase(std::remove_if(target.begin(),target.end(),ignored),target.end());
     vector<Match> hits;
     if(target.empty() || plain.empty() || !limit)return hits;
     wstring haystack=folded(plain);
     vector<int> offsets;offsets.reserve(haystack.size());
     for(size_t i=0;i<haystack.size();++i){
-        if(blank(haystack[i]) || haystack[i]==0xad)continue;
+        if(ignored(haystack[i]))continue;
         haystack[offsets.size()]=haystack[i];
         offsets.push_back(int(i));
     }

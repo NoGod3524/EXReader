@@ -172,6 +172,18 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
         check(activeMatch==before,"find previous");
         find(L"a NEW page");settle();
         check(matches.size()==1 && current==2,"case-insensitive phrase search");
+        {
+            const wstring shy(1,wchar_t(0xad));
+            PageText page;page.plain=L"x re"+shy+L"ader Reader";
+            auto same=[&](const wstring &needle){
+                auto found=page.find(3,needle,10);
+                return found.size()==2 && found[0].page==3 && found[0].start==2 && found[0].end==9 &&
+                       found[1].start==10 && found[1].end==16;
+            };
+            check(same(L"reader") && same(shy+L"rea"+shy+L"der"+shy),
+                  "soft hyphens ignored in page text and query with original offsets");
+            check(page.find(3,shy+L" "+shy,10).empty(),"query of only soft hyphens and blanks matches nothing");
+        }
         key(VK_ESCAPE,false,false,false);settle();
         key('B',true,false,false);
         check(record.marks.contains(2),"page bookmark");
