@@ -2210,14 +2210,16 @@ impl PdfDevice for PdfCanvas<'_> {
             let region = c.clipped();
             let n = region.area().max(1);
             let nested = c.layers.iter().any(|l| l.knockout);
-            let track = !isolated || knockout || nested;
-            let bytes = n * if space == GROUP_CMYK {
-                48
-            } else if track {
-                24
-            } else {
-                4
-            };
+            // Fixed-page rendering consumes the inks directly. Only public
+            // canvases must also account for a live composited RGB preview.
+            // Match the native group budget, including ancestor shape masks.
+            let inks = space == GROUP_CMYK;
+            let state = !isolated || knockout || nested || inks;
+            let preview = state && (!inks || c.tile_origin.is_none());
+            let bytes = n
+                * (4 + usize::from(preview) * size_of::<[f32; 5]>()
+                    + usize::from(inks) * size_of::<[f32; 6]>()
+                    + usize::from(nested) * size_of::<f32>());
             if bytes > c.layer_budget.saturating_sub(c.layer_bytes) {
                 return Err(Error::limit("Group depth/byte budget exceeded"));
             }

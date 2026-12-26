@@ -75,6 +75,42 @@ fn host_fonts_change_raster_and_keep_semantic_text() {
 }
 
 #[test]
+fn cmyk_soft_mask_fits_the_native_tile_budgets() {
+    use exreader_core::fixed::TileRect;
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tests/fixtures/pdf-color/native-image-mask.pdf");
+    let data = std::fs::read(file).unwrap();
+    let doc = PdfDocument::open_memory(&data, &PdfOpenOptions::default(), None).unwrap();
+    let render = |edge, budget| {
+        let options = RenderOptions {
+            layer_budget: budget,
+            background: 0xffff_ffff,
+            channels: 4,
+            ..Default::default()
+        };
+        let tile = TileRect {
+            x: 0,
+            y: 0,
+            width: edge,
+            height: edge,
+        };
+        doc.render_tile(0, 1201. / 16., tile, &options, None)
+    };
+    let page = render(1201, 0).unwrap();
+    for (oversize, edge, budget) in [(1201, 512, 10 << 20), (512, 256, 3 << 20)] {
+        assert_eq!(render(oversize, budget).unwrap_err().status, Status::Limit);
+        let tile = render(edge, budget).unwrap();
+        for y in 0..edge as usize {
+            let from = y * page.stride as usize;
+            let offset = y * tile.stride as usize;
+            let len = edge as usize * 4;
+            assert!(page.pixels[from..from + len] == tile.pixels[offset..offset + len]);
+        }
+    }
+    assert_eq!(render(256, 64).unwrap_err().status, Status::Limit);
+}
+
+#[test]
 fn work_budget_and_cancelled_page_recovery() {
     use exreader_core::error::Control;
     use std::cell::Cell;
