@@ -185,10 +185,10 @@ static void affine(void) {
       exr_raster_work tight={.limit=6*12};
       memset(target,255,sizeof(target));memset(expected,255,sizeof(expected));
       OK(exr_vector_texture_paint(&ref,&t,m,1,&full,NULL,NULL,&error));
-      OK(exr_vector_texture_blend_inks(&dst,&t,NULL,m,1,&bounds,EXR_BLEND_NORMAL,NULL,NULL,0,&tight,NULL,&error));
+      OK(exr_vector_texture_blend_inks(&dst,&t,NULL,m,1,&bounds,EXR_BLEND_NORMAL,NULL,NULL,0,NULL,&tight,NULL,&error));
       CHECK(tight.used==tight.limit && !memcmp(target,expected,sizeof(target)));
       tight.used=0;tight.limit--;
-      CHECK(exr_vector_texture_blend_inks(&dst,&t,NULL,m,1,&bounds,EXR_BLEND_NORMAL,NULL,NULL,0,&tight,NULL,&error)==EXR_LIMIT);
+      CHECK(exr_vector_texture_blend_inks(&dst,&t,NULL,m,1,&bounds,EXR_BLEND_NORMAL,NULL,NULL,0,NULL,&tight,NULL,&error)==EXR_LIMIT);
     }
   }
   memset(target,255,sizeof(target)); OK(exr_vector_image(&dst,&src,matrix,.5,0,&clip,&work,NULL,&error)); pixel(&dst,0,0,255,191,191,255);
@@ -1663,15 +1663,15 @@ static void nearest_pairs(void) {
       const exr_clip_mask *m=test==1 ? &clip : NULL;
       for(unsigned i=0;i<sizeof(a);i++) a[i]=b[i]=plain[i]=(unsigned char)(i*31+j);
       if(test==3) {
-        OK(exr_vector_texture_blend_inks(&ref,&slow,NULL,matrix[j],1,NULL,EXR_BLEND_NORMAL,NULL,NULL,0,&wb,NULL,&error));
+        OK(exr_vector_texture_blend_inks(&ref,&slow,NULL,matrix[j],1,NULL,EXR_BLEND_NORMAL,NULL,NULL,0,NULL,&wb,NULL,&error));
         CHECK(wb.used>1);wa.limit=wb.limit=wb.used-1;wb.used=0;memcpy(b,a,sizeof(a));
       }
       exr_status expected=test==3 ? EXR_LIMIT : test==5 ? EXR_CANCELLED : EXR_OK;
-      CHECK(exr_vector_texture_blend_inks(&ref,&slow,NULL,matrix[j],opacity,m,EXR_BLEND_NORMAL,state,NULL,0,&wb,test==5 ? &cb : NULL,&error)==expected);
-      CHECK(exr_vector_texture_blend_inks(&dst,&compact,NULL,matrix[j],opacity,m,EXR_BLEND_NORMAL,state,NULL,1,&wa,test==5 ? &ca : NULL,&error)==expected);
+      CHECK(exr_vector_texture_blend_inks(&ref,&slow,NULL,matrix[j],opacity,m,EXR_BLEND_NORMAL,state,NULL,0,NULL,&wb,test==5 ? &cb : NULL,&error)==expected);
+      CHECK(exr_vector_texture_blend_inks(&dst,&compact,NULL,matrix[j],opacity,m,EXR_BLEND_NORMAL,state,NULL,1,NULL,&wa,test==5 ? &ca : NULL,&error)==expected);
       CHECK(wa.used==wb.used && !memcmp(a,b,sizeof(a)));
       wa.used=0;
-      CHECK(exr_vector_texture_blend_inks(&expanded,&full,NULL,matrix[j],opacity,m,EXR_BLEND_NORMAL,state,NULL,0,&wa,test==5 ? &ca : NULL,&error)==expected);
+      CHECK(exr_vector_texture_blend_inks(&expanded,&full,NULL,matrix[j],opacity,m,EXR_BLEND_NORMAL,state,NULL,0,NULL,&wa,test==5 ? &ca : NULL,&error)==expected);
       CHECK(wa.used==wb.used && !memcmp(plain,b,sizeof(b)));
     }
   }
@@ -1689,8 +1689,8 @@ static void nearest_pairs(void) {
   for(unsigned j=0;j<sizeof(matrix)/sizeof(*matrix);j++) {
     exr_bitmap dst={19,13,79,a,4},ref=dst;ref.pixels=b;
     memset(a,77,sizeof(a));memcpy(b,a,sizeof(b));
-    OK(exr_vector_texture_blend_inks(&ref,&slow,NULL,matrix[j],1,NULL,EXR_BLEND_NORMAL,NULL,NULL,0,NULL,NULL,&error));
-    OK(exr_vector_texture_blend_inks(&dst,&full,NULL,matrix[j],1,NULL,EXR_BLEND_NORMAL,NULL,NULL,0,NULL,NULL,&error));
+    OK(exr_vector_texture_blend_inks(&ref,&slow,NULL,matrix[j],1,NULL,EXR_BLEND_NORMAL,NULL,NULL,0,NULL,NULL,NULL,&error));
+    OK(exr_vector_texture_blend_inks(&dst,&full,NULL,matrix[j],1,NULL,EXR_BLEND_NORMAL,NULL,NULL,0,NULL,NULL,NULL,&error));
     CHECK(!memcmp(a,b,sizeof(a)));
   }
 }
@@ -1781,7 +1781,7 @@ static void compact_preview(const char *mask_dict,int matte,enum preview_case mo
     CHECK(exr_vector_texture_paint(&compact,preview,transforms[i],alpha,NULL,NULL,NULL,&error)==EXR_ARGUMENT);
     OK(exr_vector_texture_paint(&original,source,transforms[i],alpha,NULL,&wa,NULL,&error));
     OK(exr_vector_texture_blend_inks(&compact,preview,NULL,transforms[i],alpha,NULL,
-      EXR_BLEND_NORMAL,NULL,NULL,1,&wb,NULL,&error));
+      EXR_BLEND_NORMAL,NULL,NULL,1,NULL,&wb,NULL,&error));
     CHECK(!memcmp(a,b,sizeof(a)) && wa.used==wb.used && wa.used);
   }
   OK(exr_pdf_image_load_preview(file,image(file,interpolate ? "I" : "B"),file,res,0,transforms[0],1,&hit,NULL,NULL,&error));
