@@ -25,6 +25,26 @@ ROOT = TOOLS.parent
 
 
 class Sandbox(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows Cargo artifacts")
+    def test_idle_trim_threshold(self):
+        root = self.base / "run"
+        deps = root / "target" / "debug" / "deps"
+        deps.mkdir(parents=True)
+        lock = deps.parent / ".cargo-lock"
+        lock.touch()
+        exe = deps / "test-a123456789abcdef.exe"
+        pdb = exe.with_suffix(".pdb")
+        for f in (exe, pdb, deps / "user.exe", deps / "keep.rlib"):
+            f.write_bytes(b"abc")
+            os.utime(f, (1_700_000_000, 1_700_000_000))
+        fresh = deps / "fresh-a123456789abcdef.exe"
+        fresh.touch()
+        self.assertEqual(guard.trim_tests(root, 10 * guard.GIB - 1), 0)
+        self.assertEqual(guard.trim_tests(root, 10 * guard.GIB), 6)
+        self.assertFalse(exe.exists() or pdb.exists())
+        self.assertTrue(fresh.exists() and (deps / "user.exe").exists() and (deps / "keep.rlib").exists())
+        self.assertEqual(lock.stat().st_size, 0)
+
     def setUp(self):
         self.inside_pool = bool(os.environ.get("EXR_RUN_DIR"))
         temp = tempfile.TemporaryDirectory(prefix="exr-guard-check-")

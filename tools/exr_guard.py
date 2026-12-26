@@ -22,6 +22,7 @@ from exr_process import Tree
 
 ROOT = HERE.parent
 GIB = 1 << 30
+TRIM_CACHE = 10 * GIB
 MAX_CACHE = 15 * GIB
 MIN_FREE = 50 * GIB
 KEEP_REPORTS = 12
@@ -514,6 +515,48 @@ def check_command(argv, directory):
             raise GuardError("Run CMake and CTest in a script using EXR_QA_DIR for the build tree")
 
 
+def trim_tests(path, cache):
+    """Only prune idle, reproducible Windows test executables and their symbols."""
+    if cache < TRIM_CACHE or os.name != "nt":
+        return 0
+    import msvcrt
+    debug = path / "target" / "debug"
+    deps = debug / "deps"
+    lock = debug / ".cargo-lock"
+    if not lock.exists() or not deps.is_dir():
+        return 0
+    for folder in (path, path / "target", debug, deps):
+        checked_root(folder)
+    checked(lock, directory=False)
+    removed = 0
+    cutoff = time.time() - 120
+    # Never truncate Cargo's lock file. Closing this handle releases the lock.
+    try:
+        with lock.open("r+b", buffering=0) as handle:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            for exe in deps.glob("*.exe"):
+                if not re.fullmatch(r"[\w-]+-[0-9a-f]{16}", exe.stem):
+                    continue
+                for item in (exe, exe.with_suffix(".pdb")):
+                    if not item.exists():
+                        continue
+                    info = item.lstat()
+                    # Cargo can hard-link ordinary binaries to target/debug.
+                    if info.st_nlink != 1 or info.st_mtime >= cutoff:
+                        break
+                    checked(item, directory=False)
+                    try:
+                        item.unlink()
+                    except PermissionError:
+                        break
+                    removed += info.st_size
+    except (FileNotFoundError, PermissionError):
+        pass
+    if removed:
+        print(f"[EXReader] trimmed {removed/GIB:.3f} GiB of test outputs", file=sys.stderr, flush=True)
+    return removed
+
+
 def run(store, agent, argv):
     data, lease = store.prepare(agent)
     key = data["id"]
@@ -532,11 +575,16 @@ def run(store, agent, argv):
               file=sys.stderr, flush=True)
         store.enforce(dict(free=store.free_space(), cache=peak))
         tree.release(path)
+        next_trim = 0
         while True:
             # Check once more even for a command shorter than a single poll.
             sample = store.snapshot(live=True)
             peak = max(peak, sample["cache"])
             store.enforce(sample)
+            if sample["cache"] >= TRIM_CACHE and time.monotonic() >= next_trim:
+                store.info(key)
+                trim_tests(path, sample["cache"])
+                next_trim = time.monotonic() + 15
             if tree.proc.poll() is not None:
                 sample = store.snapshot(live=True)
                 peak = max(peak, sample["cache"])
@@ -596,7 +644,7 @@ def main(args=None):
         store.check_dirs(False)
     sample = store.snapshot()
     jobs = sorted(p.name for p in store.runs.iterdir()) if store.runs.exists() else []
-    print(json.dumps(dict(home=str(store.home), max_cache=MAX_CACHE, min_free=MIN_FREE,
+    print(json.dumps(dict(home=str(store.home), trim_cache=TRIM_CACHE, max_cache=MAX_CACHE, min_free=MIN_FREE,
                           registered=jobs, **sample), indent=2))
     store.enforce(sample)
     return 0
