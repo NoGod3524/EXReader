@@ -698,6 +698,53 @@ static exr_status resource_copy(exr_document *d, const exr_resource *source, exr
     return exr_fail(e, EXR_LIMIT, "Resource metadata exceeds limit");
   return EXR_OK;
 }
+static const char *epub_bitmap_type(const char *path) {
+  const char *ext = strrchr(path, '.');
+  char lower[6];
+  size_t i;
+  if (!ext || strlen(ext) >= sizeof(lower)) return NULL;
+  for (i = 0; ext[i]; i++) lower[i] = (char)tolower((unsigned char)ext[i]);
+  lower[i] = 0;
+  if (!strcmp(lower, ".jpg") || !strcmp(lower, ".jpeg")) return "image/jpeg";
+  if (!strcmp(lower, ".png")) return "image/png";
+  if (!strcmp(lower, ".gif")) return "image/gif";
+  if (!strcmp(lower, ".bmp")) return "image/bmp";
+  if (!strcmp(lower, ".webp")) return "image/webp";
+  if (!strcmp(lower, ".avif")) return "image/avif";
+  if (!strcmp(lower, ".tif") || !strcmp(lower, ".tiff")) return "image/tiff";
+  return NULL;
+}
+/* Some older EPUBs list only the cover in the OPF. Append metadata for
+   referenced local bitmaps to the parsed document, never the package index.
+   Resolve against the XHTML member and leave extraction to the normal reader. */
+static exr_status epub_referenced_images(exr_document *d, archive *z, exr_error *e) {
+  size_t i, j, probes = 0;
+  for (i = 0; i < d->node_count && d->resource_count < 10000; i++) {
+    const exr_node *node = &d->nodes[i];
+    const char *uri, *type;
+    char path[2048];
+    int index;
+    mz_zip_archive_file_stat st;
+    exr_status status;
+    if (node->kind != EXR_NODE_IMAGE || node->chapter >= d->chapter_count) continue;
+    uri = exr_image_uri(node);
+    if (!uri || !exr_resolve_path(d->chapters[node->chapter].path, uri, path)) continue;
+    type = epub_bitmap_type(path);
+    if (!type) continue;
+    /* Bound directory and resource-table lookups, including missing names. */
+    if (++probes > 10000) break;
+    for (j = 0; j < d->resource_count; j++)
+      if (!strcmp(path, d->resources[j].path)) break;
+    if (j != d->resource_count || exr_lcp_has(z->protection, path)) continue;
+    index = mz_zip_reader_locate_file(&z->archive, path, NULL, MZ_ZIP_FLAG_CASE_SENSITIVE);
+    if (index < 0 || !mz_zip_reader_file_stat(&z->archive, (mz_uint)index, &st) ||
+        st.m_is_directory || st.m_is_encrypted || !st.m_is_supported ||
+        !st.m_uncomp_size || st.m_uncomp_size > 32u * 1024u * 1024u) continue;
+    status = resource_copy(d, &(exr_resource){"", path, type, ""}, e);
+    if (status != EXR_OK) return status;
+  }
+  return EXR_OK;
+}
 static exr_status epub_chapter(exr_document *d, size_t resource, int in_spine, int linear,
                                exr_error *e) {
   exr_chapter *chapter;
@@ -733,6 +780,11 @@ exr_status exr_xml_resource(const exr_document *index, size_t resource, const ch
   if (status != EXR_OK) { exr_document_free(doc); return status; }
   *out = doc;
   return EXR_OK;
+}
+/* Stylesheets and images are looked up by path and can never enter the spine,
+   so several manifest IDs for one such file are harmless while reading. */
+static int epub_alias_type(const char *type) {
+  return !strcmp(type, "text/css") || !strncmp(type, "image/", 6);
 }
 /* Build the reading order without extracting XHTML. Missing or damaged chapter
    members are reported only when that chapter is requested. */
@@ -810,7 +862,10 @@ static exr_status epub_metadata(exr_document *d, archive *z, int strict, const c
       goto done;
     }
     for (j = 0; j < i; j++)
-      if (!strcmp(d->resources[j].id, p.items[i].id) || !strcmp(d->resources[j].path, path)) {
+      if (!strcmp(d->resources[j].id, p.items[i].id) ||
+          (!strcmp(d->resources[j].path, path) &&
+           (strict || !epub_alias_type(p.items[i].media_type) ||
+            strcmp(d->resources[j].media_type, p.items[i].media_type)))) {
         result = exr_fail(e, EXR_FORMAT, "Duplicate EPUB manifest resource");
         goto done;
       }
@@ -1249,6 +1304,8 @@ exr_status exr_epub_load(const exr_document *index, size_t part, exr_document **
   }
   result = epub_parse_chapter(d, &z, index->chapters[part].resource, 1, 1, e);
   if (result == EXR_OK)
+    result = epub_referenced_images(d, &z, e);
+  if (result == EXR_OK)
     result = exr_media_scan(d, e);
   if (result == EXR_OK)
     result = exr_model_finish(d, e);
@@ -1386,6 +1443,7 @@ static exr_status zip_document(exr_document *d, const void *data, size_t n, exr_
     if (result != EXR_OK)
       goto done;
   }
+  result = epub_referenced_images(d, &z, e);
 done:
   free(chapters);
   mz_zip_reader_end(&z.archive);

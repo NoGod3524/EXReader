@@ -31,6 +31,18 @@ static exr_block_kind source_line(const char *text,size_t a,size_t b,int *indent
   }
   return EXR_BLOCK_BODY;
 }
+/* A destination label such as "Chapter 1" can look like a chapter start.
+   Keep links inline, even when emphasis or spans wrap their text. A named
+   anchor without an href can still mark a real chapter heading. */
+static int source_link(const exr_document *doc,const exr_node *node) {
+  size_t parent=node->parent;
+  while(parent!=SIZE_MAX) {
+    exr_node container=exr_doc_node(doc,parent);
+    if(container.kind==EXR_NODE_LINK && exr_node_attribute(&container,"href")) return 1;
+    parent=container.parent;
+  }
+  return 0;
+}
 static void source_next(const exr_document *doc,const exr_node *node,source_structure *s) {
   const char *raw=node->text; size_t length=raw ? strlen(raw) : 0;
   s->ready=0;
@@ -40,6 +52,7 @@ static void source_next(const exr_document *doc,const exr_node *node,source_stru
     while(b<length && raw[b]!='\n') b++;
     while(a<b && source_white((unsigned char)raw[a])) a++;
     kind=source_line(raw,a,b,&indented);
+    if(kind==EXR_BLOCK_TITLE && source_link(doc,node)) kind=EXR_BLOCK_BODY;
     emit=kind!=EXR_BLOCK_BODY || indented || s->previous_special;
     i=s->raw;
     while(i<b) {
@@ -1584,7 +1597,7 @@ static void fixed_viewport(const exr_document *doc,size_t chapter,const exr_layo
     const exr_node *n=&doc->nodes[i]; const char *src; size_t resource=SIZE_MAX,target_node,size=0;
     void *data=NULL; uint32_t iw=0,ih=0; exr_error ignored={0};
     if(n->chapter!=chapter || n->kind!=EXR_NODE_IMAGE) continue;
-    src=exr_node_attribute(n,"src"); if(!src) src=exr_node_attribute(n,"http://www.w3.org/1999/xlink|href");
+    src=exr_image_uri(n);
     if(!src || exr_document_resolve(doc,chapter,src,&resource,&target_node,&ignored)!=EXR_OK || resource==SIZE_MAX) continue;
     if(exr_document_resource(doc,resource,&data,&size,&ignored)==EXR_OK &&
        exr_image_dimensions(data,size,&iw,&ih,&ignored)==EXR_OK && iw && ih) {

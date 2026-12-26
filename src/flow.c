@@ -557,11 +557,9 @@ static exr_status image_asset(flow *f, size_t node, size_t *resource, const exr_
   exr_error ignored = {0};
   exr_status status;
   const exr_node *n = (const exr_node[]){exr_doc_node(f->doc,node)};
-  const char *src = exr_node_attribute(n, "src");
+  const char *src = exr_image_uri(n);
   *bitmap = NULL;
   *resource = SIZE_MAX;
-  if (!src)
-    src = exr_node_attribute(n, "http://www.w3.org/1999/xlink|href");
   if (!src ||
       exr_document_resolve(f->doc, n->chapter, src, resource, &target, &ignored) != EXR_OK ||
       *resource == SIZE_MAX)
