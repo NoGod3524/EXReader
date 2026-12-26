@@ -199,6 +199,60 @@ static void first_page_hint(void) {
     exr_fixed_free(a); exr_fixed_free(b);
   }
 }
+static void page_trees(void) {
+  /* Every root has as many Kids as pages, but only the first is flat. The
+     others balance an empty subtree against one with two leaves. */
+  static const struct { const char *kids; unsigned count,parent; double widths[3]; } cases[]={
+    {"4 0 R 5 0 R",2,1,{64,72}},
+    {"2 0 R 3 0 R",2,3,{64,72}},
+    {"3 0 R 2 0 R",2,3,{64,72}},
+    {"2 0 R 9 0 R 3 0 R",3,3,{56,64,72}}
+  };
+  for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++) {
+    size_t table;
+    length=0;
+    emit("%%PDF-1.7\n%% binary\n");
+    offsets[1]=length;
+    emit("1 0 obj << /Type /Pages /Count %u /Kids [%s] >> endobj\n",cases[i].count,cases[i].kids);
+    offsets[2]=length;
+    emit("2 0 obj << /Type /Pages /Parent 1 0 R /Count 0 /Kids [] >> endobj\n");
+    offsets[3]=length;
+    emit("3 0 obj << /Type /Pages /Parent 1 0 R /Count 2 /Kids [4 0 R 5 0 R] >> endobj\n");
+    for(unsigned n=4;n<=5;n++) {
+      offsets[n]=length;
+      emit("%u 0 obj << /Type /Page /Parent %u 0 R /MediaBox [0 0 %u 48] /Resources <<>> /Contents %u 0 R >> endobj\n",
+           n,cases[i].parent,n==4 ? 64u : 72u,n+2);
+    }
+    offsets[8]=length;
+    emit("8 0 obj << /Type /Catalog /Pages 1 0 R >> endobj\n");
+    page(9,10,56);
+    /* Page object 4 has its contents alone in one 512-byte chunk. */
+    pad(1536-length);
+    first_stream=length;
+    stream(6,"1 0 0 rg 2 3 18 19 re f");
+    pad(2048-length);
+    stream(7,"0 0 1 rg 4 5 22 13 re f");
+    stream(10,"0 1 0 rg 6 7 14 15 re f");
+    table=length;
+    xref(0,11);
+    emit("trailer\n<< /Size 11 /Root 8 0 R >>\nstartxref\n%zu\n%%%%EOF\n",table);
+    /* Select each page in a fresh reader, with no directory warmed up. */
+    for(size_t p=0;p<cases[i].count;p++) {
+      source_log log={.data=pdf,.size=length};
+      exr_byte_source src={read_bytes,&log,length,512,8192};
+      exr_fixed_document *a=NULL,*b=NULL;
+      const exr_fixed_page *entry;
+      OK(exr_fixed_open_memory(EXR_PDF,pdf,length,NULL,&a,&error));
+      OK(exr_fixed_open_source(EXR_PDF,&src,NULL,&b,&error));
+      CHECK(exr_fixed_page_count(a)==cases[i].count && exr_fixed_page_count(b)==cases[i].count);
+      OK(exr_fixed_page_at(b,p,NULL,&entry,&error));
+      CHECK(entry->geometry.bounds[2]==cases[i].widths[p]);
+      compare(a,b,p);
+      CHECK(log.first_reads==(cases[i].widths[p]==64 ? 1u : 0u));
+      exr_fixed_free(a); exr_fixed_free(b);
+    }
+  }
+}
 static void framed(void) {
   /* A transport preamble leaves the xref and indirect offsets relative
      to the PDF header. The tail is deliberately cut inside the EOF marker. */
@@ -370,7 +424,7 @@ int main(int argc,char **argv) {
   prefixes();
   demand(0,8192); demand(1,8192);
   demand(0,512); demand(1,512);
-  failures(); recency(); large_offsets(); framed(); first_page_hint();
+  failures(); recency(); large_offsets(); framed(); first_page_hint(); page_trees();
   if(argc==2) {
     real_file(argv[1],"pdf-reader-links.pdf",1,NULL);
     real_file(argv[1],"pdf-reader-links.pdf",13,NULL);

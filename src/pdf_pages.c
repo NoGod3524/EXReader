@@ -98,16 +98,10 @@ static int visit(page_reader *r,uint32_t id,uint32_t parent,inherited state,unsi
     value=property(r,id,"Kids"); v=exr_pdf_value_at(r->file,value);
     if(!v || v->kind!=EXR_PDF_ARRAY) return invalid(r,"PDF page tree Kids is not an array");
     at=v->first; before=r->count;
-    /* A flat Kids list can be indexed without resolving preceding siblings.
-       For intermediate trees use each child's Count to skip whole subtrees. */
-    if(r->skip) {
-      size_t n=0; uint32_t selected=EXR_PDF_NONE;
-      for(uint32_t item=at;item!=EXR_PDF_NONE;item=exr_pdf_value_at(r->file,item)->next) {
-        if(n==r->skip) selected=item;
-        if(++n>20000) return invalid(r,"PDF page tree Kids exceeds limit");
-      }
-      if(n==declared) { at=selected; r->skip=0; }
-    }
+    /* Kids cannot be indexed by page, even when its length equals Count: an
+       empty subtree can offset a larger one. While r->skip is set, visit()
+       passes over each child by its Type and Count. That loads only page tree
+       dictionaries, never the contents of a preceding page. */
     while(at!=EXR_PDF_NONE) {
       uint32_t next; v=exr_pdf_value_at(r->file,at); next=v->next;
       if(v->kind!=EXR_PDF_REF) return invalid(r,"PDF page tree Kids entry is not an indirect reference");
