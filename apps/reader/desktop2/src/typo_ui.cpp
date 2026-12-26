@@ -37,7 +37,11 @@ void App::toolbarFlow() {
     bool syncButton = W >= 1060;
     bool speechButton = W >= 1120;
     bool translateButton = W >= 1190;
-    float right = 54.f + 78.f + 39.f + 40.f; // search, bookmark, hand, fullscreen
+    // Narrow windows give the hand button's place to the reading view, More still has both.
+    bool handButton = W >= 800, viewLabel = W >= 1290;
+    float right = 54.f + 78.f + 39.f + 40.f; // view, search, bookmark, fullscreen
+    if (handButton) right += 39.f;
+    if (viewLabel) right += 48.f;
     if (notesButton) right += 39.f;
     if (statsButton) right += 39.f;
     if (syncButton) right += 39.f;
@@ -92,6 +96,8 @@ void App::toolbarFlow() {
     }
 
     x = W - right;
+    viewButton(viewLabel ? box(x, 12, 82, 32) : box(x, 10, 36, 36), viewLabel);
+    x += viewLabel ? 87.f : 39.f;
     button(x, Icon::Search, Action::Search, L"搜索全文  Ctrl + F", tab == Tab::Search);
     x += 39;
     bool marked = record.marks.contains(current);
@@ -119,9 +125,11 @@ void App::toolbarFlow() {
         button(x, Icon::Translate, Action::TranslateOpen, L"选区与整页翻译  Ctrl+Shift+T", popup == Popup::Translate || popup == Popup::TranslateConfirm);
         x += 39;
     }
-    button(x, panMode ? Icon::Select : Icon::Hand, Action::Hand,
-           panMode ? L"切换文字选择" : L"拖动阅读", panMode);
-    x += 39;
+    if (handButton) {
+        button(x, panMode ? Icon::Select : Icon::Hand, Action::Hand,
+               panMode ? L"切换文字选择" : L"拖动阅读", panMode);
+        x += 39;
+    }
     button(x, fullscreen ? Icon::ExitFull : Icon::Full, Action::Fullscreen, L"切换全屏  F11", fullscreen);
     x += 40;
     if (themeButton) {
@@ -393,6 +401,7 @@ void App::paintTypographyPopup() {
     // Footer: Reset + Status
     d.fill(box(panel.l + 12, panel.b - 45, panel.width() - 24, 1), c.border);
     wstring status = reflowing ? L"正在重新排版…" :
+        novelFlow() ? L"小说模式：版式仅本书生效" :
         (typoScopeBook ? L"当前：仅本书生效" : L"当前：全局默认");
     d.text(status, box(panel.l + 16, panel.b - 38, 180, 28), 11.5f, reflowing ? c.accent : c.muted);
     Rect rst = box(panel.r - 108, panel.b - 37, 92, 27);
@@ -451,13 +460,7 @@ bool App::handleFlowAction(Action act, int arg) {
     case Action::TypoScope:
         if (!doc) return true;
         typoScopeBook = (arg == 1);
-        if (typoScopeBook) {
-            activeFlow.perBook = true;
-            settings.setStyleFor(doc->path, activeFlow, true);
-        } else {
-            settings.setStyleFor(doc->path, activeFlow, false);
-            activeFlow.perBook = false;
-        }
+        storeFlowStyle(activeFlow);
         queueSave();
         notice(typoScopeBook ? L"后续调整仅对本书生效" : L"已设为全局默认排版", 1500);
         return true;
@@ -616,9 +619,11 @@ bool App::flowKey(UINT vk, bool ctrl, bool shift, bool alt, int edit) {
             jump(current + 1, false);
             return true;
         case VK_NEXT:
+        case VK_DOWN:
             jump(current + 1, false);
             return true;
         case VK_PRIOR:
+        case VK_UP:
             jump(current - 1, false);
             return true;
         case VK_SPACE:

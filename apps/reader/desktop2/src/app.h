@@ -22,7 +22,8 @@ enum class Popup { None, More, Zoom, Keys, About, Properties, Password, External
                    ComicMenu,
                    Stats, ResetStats, ExportStats,
                    Sync, SyncDisconnect, Opds,
-                   Speech, Enhance, Translate, TranslateConfirm };
+                   Speech, Enhance, Translate, TranslateConfirm,
+                   View };
 enum class Drag { None, Pan, Text, Rail, Horizontal, Sidebar, Recent, Artwork };
 enum class Edit { Page, Search, Password, LibSearch, MetaTitle, MetaAuthor, MetaSeries, MetaIndex, MetaTags,
                   CustomBg, CustomInk, NoteSearch, NoteText,
@@ -61,7 +62,8 @@ enum class Action {
     TranslateOpen,TranslateModeSet,TranslateCapture,TranslatePage,TranslateBlock,TranslateScroll,TranslateSourceSet,TranslateTargetSet,
     TranslateUrlInput,TranslateKeyInput,TranslateRevealKey,TranslateSave,TranslateOffline,
     TranslateOnline,TranslateConfirmSend,TranslateCancel,TranslateCopy,
-    OpdsOpen,OpdsLoad,OpdsStop,OpdsInput,OpdsPick,OpdsScroll,OpdsNext,OpdsBack,OpdsChange,OpdsSearch
+    OpdsOpen,OpdsLoad,OpdsStop,OpdsInput,OpdsPick,OpdsScroll,OpdsNext,OpdsBack,OpdsChange,OpdsSearch,
+    ViewOpen,ViewMode,ViewTurn // ViewTurn: 0 = horizontal page turns, 1 = vertical scrolling
 };
 struct Hit {
     Rect rect;
@@ -86,6 +88,23 @@ struct FlowBookState {
     bool hasStyle=false;
     FlowStyle style;
 };
+enum class ReadMode : int { Standard=0, Novel=1, Comic=2 };
+const wchar_t *readModeName(ReadMode m);
+// How one book is presented. Typography and page layout preferences are stored apart
+// from it, so leaving a reading mode brings back exactly what the reader had set.
+struct BookView {
+    ReadMode mode=ReadMode::Standard;
+    bool picked=false;          // the reader chose a direction for this book
+    int flow=-1,novelFlow=-1;   // FlowMode of this book and of its novel mode, -1 inherits
+    bool ownNovel=false;        // novel typography was adjusted, otherwise it fits the window
+    FlowStyle novel;
+    int page=-1;                // PageMode while a reading mode is on, -1 otherwise
+    PageMode across=PageMode::Single,down=PageMode::Continuous; // last layout of each direction
+    Zoom zoom=Zoom::Page;       // zoom to return to in standard mode
+    float ratio=1;
+    void normalize();
+    bool empty()const{return mode==ReadMode::Standard && !picked && flow<0 && page<0 && !ownNovel;}
+};
 class Settings {
     fs::path base;
     // The loaded file still uses width-folded keys from an earlier build.
@@ -96,6 +115,7 @@ public:
     FlowStyle globalFlow;
     std::map<wstring,FlowBookState> flowStates; // keyed by flowKey()
     std::map<wstring,FixedPrefs> fixedPrefs;    // keyed by flowKey()
+    std::map<wstring,BookView> bookViews;       // keyed by flowKey(), part of the reading history
     vector<Record> items;
     void load();
     bool save()const;
@@ -103,6 +123,10 @@ public:
     bool saveTypography()const;
     void loadFixedPrefs();
     bool saveFixedPrefs()const;
+    void loadBookViews();
+    bool saveBookViews()const;
+    BookView bookViewFor(const fs::path &path)const;
+    void setBookView(const fs::path &path,const BookView &view);
     // Moves legacy per-book state to its real path when exactly one known book can own it.
     void restorePathKeys(const vector<fs::path> &libraryPaths);
     FixedPrefs fixedPrefsFor(const fs::path &path,exr_format kind)const;
@@ -331,8 +355,38 @@ class App {
     bool handleComicAction(Action act,int arg);
     bool comicKey(UINT vk,bool ctrl,bool shift,bool alt,int edit);
     int pageAtPoint(Point p)const;
-    FlowParams currentFlowParams(const FlowStyle &s)const;
-    FlowParams currentFlowParams()const{return currentFlowParams(activeFlow);}
+    // Reading view: turning direction and the standard, novel and comic modes of this book.
+    BookView bookView;
+    bool focusSide=false,turnArmed=false,gliding=false;
+    float viewX=0,wheelRest=0;
+    double glideTo=0,glideAt=0;
+    bool focusView()const{return doc && bookView.mode!=ReadMode::Standard;}
+    bool novelFlow()const{return flowDoc() && bookView.mode==ReadMode::Novel;}
+    bool horizontalView()const{return flowDoc()?flowPaged():fixedPaged();}
+    bool sideWanted()const{return focusView()?focusSide:settings.sidebar;}
+    bool modeAvailable(ReadMode m)const;
+    bool stripComic()const;
+    PageMode presetPages(ReadMode m,bool across)const;
+    FlowStyle viewFlow(FlowStyle base,const BookView &view,bool side)const;
+    FlowStyle activeStyle()const{return viewFlow(settings.styleFor(doc->path),bookView,focusSide);}
+    void storeFlowStyle(const FlowStyle &prev);
+    void storeFixedPrefs();
+    void setReadMode(ReadMode m);
+    void setAcross(bool across);
+    void spreadExtent(double &top,float &height)const;
+    bool spreadOverflows()const;
+    void scrollSpread(double dy);
+    void scrollBy(double dy);
+    void glideStep();
+    int wheelTurn(float steps);
+    int turnZone(Point p)const;
+    void viewButton(Rect r,bool label);
+    void toolbarFocus();
+    void paintViewPopup();
+    bool handleViewAction(Action act,int arg);
+    bool viewKey(UINT vk,bool ctrl,bool shift,bool alt,int edit);
+    FlowParams currentFlowParams(const FlowStyle &s,ReadMode mode,bool side)const;
+    FlowParams currentFlowParams()const{return currentFlowParams(activeFlow,bookView.mode,sideWanted());}
     TextPos pinnedTextPos;
     TextPos currentTextPos()const;
     void scheduleRelayout(bool colorOnly=false,bool immediate=false);

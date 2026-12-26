@@ -684,6 +684,187 @@ void App::checkFlow(const fs::path &out, const fs::path &fixtures, std::ostream 
         settle(10000);
     }
 
+    // Reading view: direction and novel mode belong to one book, never to the typography.
+    {
+        const auto viewState = out / L"view-state";
+        std::error_code viewEc;
+        fs::remove_all(viewState, viewEc);
+        App app(viewState, true);
+        app.init(nullptr);
+        app.settings.remember = true;
+        app.settings.sidebar = true;
+        app.resize(1336, 838, 1.f);
+        auto click = [&](Action act, int arg) {
+            app.paint();
+            auto it = std::find_if(app.hits.begin(), app.hits.end(), [&](const Hit &h) {
+                return h.act == act && h.arg == arg && h.enabled;
+            });
+            if (it == app.hits.end()) return false;
+            const Point at{it->rect.cx(), it->rect.cy()};
+            app.press(at, 1);
+            app.release(at, 1);
+            return true;
+        };
+        auto tap = [&](Point at) { app.press(at, 1); app.release(at, 1); };
+
+        app.open(epubPath);
+        if (!check(app.settle(40000) && app.flowDoc() && app.bookView.empty() && !app.flowPaged(),
+                   "reading view starts in standard vertical mode")) return;
+        const FlowStyle global = app.settings.globalFlow;
+        app.jump(app.doc->total() / 2, false);
+        app.settle(15000);
+        app.key('B', true, false, false);
+        const TextPos anchor = app.currentTextPos();
+        const int page = app.current;
+
+        const bool panel = click(Action::ViewOpen, 0) && app.popup == Popup::View;
+        app.shot(out / L"view-01-panel.png");
+        check(panel && std::any_of(app.hits.begin(), app.hits.end(), [](const Hit &h) {
+                  return h.act == Action::ViewMode && h.arg == int(ReadMode::Comic) && !h.enabled && !h.tip.empty();
+              }), "toolbar opens the reading view panel and explains the unavailable comic mode");
+        check(click(Action::ViewTurn, 0) && app.popup == Popup::View && app.flowPaged() && app.current == page &&
+              app.currentTextPos() == anchor && !app.activeFlow.verticalRL && app.settings.globalFlow == global,
+              "horizontal direction keeps position, writing direction and global typography");
+        app.key(VK_ESCAPE, false, false, false);
+
+        app.key(VK_RIGHT, false, false, false);
+        bool turns = app.current == page + 1;
+        app.key(VK_UP, false, false, false);
+        turns = turns && app.current == page;
+        app.mouse = app.center();
+        app.wheel(-1, false);
+        turns = turns && app.current == page + 1;
+        app.wheel(.5f, false);
+        turns = turns && app.current == page + 1;
+        app.wheel(.5f, false);
+        turns = turns && app.current == page;
+        check(turns, "horizontal keyboard, wheel and partial touchpad steps turn exactly one page");
+        tap({app.viewport.r - 20, app.viewport.cy()});
+        bool zones = app.current == page + 1;
+        tap({app.viewport.l + 20, app.viewport.cy()});
+        zones = zones && app.current == page;
+        app.settle(15000);
+        tap(app.center());
+        check(zones && app.current == page, "left and right click zones turn pages, the center does not");
+
+        // Novel mode adapts typography and hides the chrome without storing either as preference.
+        app.key('V', true, true, false);
+        check(app.popup == Popup::View && click(Action::ViewMode, int(ReadMode::Novel)) && app.settle(30000) &&
+              app.focusView() && app.flowPaged() && !app.visibleSidebar && app.settings.sidebar &&
+              app.activeFlow.fontSize > global.fontSize && app.activeFlow.lineHeight > global.lineHeight &&
+              app.activeFlow.indent == 2 && app.settings.globalFlow == global &&
+              app.doc->coveredTextBytes == app.doc->sourceTextBytes,
+              "novel mode reflows this book for comfort and leaves global settings alone");
+        check(posInsidePage(app.doc->pages[app.current], anchor) && app.flowMarks.size() == 1 &&
+              app.flowMarks[0].page == app.current, "novel mode keeps the reading position and bookmark");
+        app.key(VK_ESCAPE, false, false, false);
+        app.shot(out / L"view-02-novel.png");
+
+        bool fits = true;
+        for (int width : {779, 800, 1000, 1336}) {
+            app.resize(width, 640, 1.f);
+            app.paint();
+            bool entry = false, leave = false;
+            for (size_t i = 0; i < app.hits.size(); ++i) {
+                const auto &h = app.hits[i];
+                if (h.rect.t >= 56) continue;
+                entry = entry || h.act == Action::ViewOpen;
+                leave = leave || (h.act == Action::ViewMode && h.arg == int(ReadMode::Standard));
+                if (h.rect.l < 0 || h.rect.r > app.W) fits = false;
+                for (size_t j = i + 1; j < app.hits.size(); ++j)
+                    if (app.hits[j].rect.t < 56 && h.rect.intersects(app.hits[j].rect)) fits = false;
+            }
+            fits = fits && entry && leave;
+        }
+        check(fits, "distraction-free toolbar offers the view panel and return without overlap");
+
+        app.resize(810, 520, 1.f);
+        app.settle(30000);
+        app.doAction(Action::ViewOpen);
+        app.shot(out / L"view-03-narrow-panel.png");
+        check(app.popupRect.l >= 0 && app.popupRect.t >= 0 && app.popupRect.r <= app.W && app.popupRect.b <= app.H,
+              "reading view panel fits a narrow window");
+        app.key(VK_ESCAPE, false, false, false);
+        const int narrowPage = app.current;
+        const auto narrowText = app.texts.find(narrowPage);
+        if (check(narrowText != app.texts.end() && narrowText->second.text && narrowPage > 0,
+                  "narrow novel page text is ready")) {
+            Point word{-1, -1};
+            for (const auto &g : narrowText->second.text->glyphs) {
+                auto p = app.screenPoint(narrowPage, {g.area.cx(), g.area.cy()});
+                if (p.x < app.viewport.l + 150 && app.hitText(p, true).valid()) { word = p; break; }
+            }
+            tap(word);
+            const bool kept = word.x > 0 && app.current == narrowPage;
+            tap({app.viewport.l + 6, app.viewport.cy()});
+            check(kept && app.current == narrowPage - 1, "clicking text inside a turn zone never turns the page");
+        }
+
+        // Vertical scrolling joins novel pages. Writing direction is a separate choice.
+        app.resize(1336, 838, 1.f);
+        app.settle(30000);
+        app.key('H', true, true, false);
+        app.settle(15000);
+        const double from = app.offsetY;
+        app.key(VK_NEXT, false, false, false);
+        check(!app.flowPaged() && app.focusView() && app.offsetY > from &&
+              std::fabs(app.pages[1].top - app.pages[0].top - app.pages[0].h) < .01,
+              "Ctrl+Shift+H switches novel mode to seamless vertical scrolling");
+        app.settle(15000);
+        app.shot(out / L"view-04-novel-scroll.png");
+        app.doAction(Action::TypoScope, 1);
+        app.doAction(Action::TypoVertical);
+        bool independent = app.settle(30000) && app.doc->rtl && app.activeFlow.verticalRL && !app.flowPaged();
+        app.key('H', true, true, false);
+        independent = independent && app.settle(15000) && app.flowPaged() && app.activeFlow.verticalRL && app.doc->rtl;
+        app.jump(0, false);
+        app.settle(15000);
+        app.key(VK_LEFT, false, false, false);
+        app.settle(15000);
+        check(independent && app.current == 1 && !app.settings.globalFlow.verticalRL,
+              "page direction and CJK vertical writing change independently");
+        app.shot(out / L"view-05-novel-vertical-writing.png");
+        app.doAction(Action::TypoVertical);
+        check(app.settle(30000) && !app.doc->rtl && app.flowPaged() && app.focusView(),
+              "horizontal writing returns without leaving novel mode");
+
+        app.doAction(Action::TypoFontSize, 1);
+        app.settle(30000);
+        const float ownSize = app.activeFlow.fontSize;
+        check(app.bookView.ownNovel && app.settings.styleFor(epubPath).fontSize == global.fontSize &&
+              app.settings.globalFlow == global, "novel adjustments stay out of the saved typography");
+        const TextPos last = app.currentTextPos();
+        app.closeBook();
+        app.settle(10000);
+        app.open(verticalTxt);
+        check(app.settle(30000) && app.flowDoc() && app.bookView.empty() && !app.flowPaged() && app.visibleSidebar &&
+              app.activeFlow == global, "another book keeps standard mode and global typography");
+        app.closeBook();
+        app.settle(10000);
+
+        App again(viewState, true);
+        again.init(nullptr);
+        again.resize(1336, 838, 1.f);
+        again.open(epubPath);
+        check(again.settle(40000) && again.novelFlow() && again.flowPaged() && again.activeFlow.fontSize == ownSize &&
+              posInsidePage(again.doc->pages[again.current], last) && again.flowMarks.size() == 1,
+              "mode, direction, novel size, position and bookmark return after a restart");
+        again.key(VK_ESCAPE, false, false, false);
+        check(again.settle(30000) && !again.focusView() && again.flowPaged() && again.visibleSidebar &&
+              again.activeFlow.fontSize == global.fontSize && again.activeFlow.indent == global.indent &&
+              posInsidePage(again.doc->pages[again.current], last),
+              "Escape returns to standard mode with the manual typography and position");
+        again.settings.clearAllFlowHistory();
+        again.settings.remember = false;
+        again.save();
+        Settings off(viewState);
+        off.load();
+        check(!off.remember && off.bookViews.empty() && off.bookViewFor(epubPath).empty(),
+              "reading views are not kept while history is disabled");
+        again.closeBook();
+        again.settle(10000);
+    }
+
     settings.remember = prevRemember;
     settings.dark = prevDark;
     settings.sidebar = prevSidebar;

@@ -830,6 +830,105 @@ void App::checkComic(const fs::path &out, const fs::path &fixtures, std::ostream
         }
     }
 
+    // 5. Reading view on fixed pages: comic mode borrows the layout and gives it back.
+    {
+        const auto viewState = out / L"comic-view-state";
+        fs::remove_all(viewState, ec);
+        auto tap = [](App &app, Point at) { app.press(at, 1); app.release(at, 1); };
+        {
+            App app(viewState, true);
+            app.init(nullptr);
+            app.settings.remember = true;
+            app.settings.sidebar = true;
+            app.resize(1336, 838, 1);
+            app.open(cbzPath);
+            app.settle(30000);
+            app.zoom(Zoom::Width, 1, app.center());
+            app.jump(2, false);
+            app.key('B', true, false, false);
+            app.settle(20000);
+            app.doAction(Action::ViewMode, int(ReadMode::Comic));
+            app.settle(20000);
+            check(app.focusView() && app.comic.mode == PageMode::Dual && app.record.zoom == Zoom::Page &&
+                  app.current == 2 && !app.visibleSidebar && app.settings.sidebar &&
+                  app.settings.fixedPrefsFor(cbzPath, EXR_CBZ).mode == PageMode::Single,
+                  "comic mode fits facing pages on a wide window and keeps the manual layout stored");
+
+            app.key('V', true, true, false);
+            app.paint();
+            auto order = std::find_if(app.hits.begin(), app.hits.end(), [](const Hit &h) {
+                return h.act == Action::ComicDirSet && h.arg == int(ReadDir::RTL);
+            });
+            if (order != app.hits.end()) tap(app, {order->rect.cx(), order->rect.cy()});
+            check(app.popup == Popup::View && app.comic.dir == ReadDir::RTL && app.comic.mode == PageMode::Dual,
+                  "reading order changes in the view panel independently of mode and direction");
+            app.shot(out / "view-06-comic-panel.png");
+            app.key(VK_ESCAPE, false, false, false);
+            app.settle(20000);
+            app.shot(out / "view-07-comic.png");
+            tap(app, {app.viewport.l + 20, app.viewport.cy()});
+            const bool forward = app.current == 3;
+            tap(app, {app.viewport.r - 20, app.viewport.cy()});
+            check(forward && app.activeSpread() == 1, "right-to-left click zones turn whole spreads");
+
+            app.doAction(Action::ViewTurn, 1);
+            app.settle(20000);
+            check(app.focusView() && app.comic.mode == PageMode::Webtoon && app.comic.dir == ReadDir::RTL &&
+                  std::fabs(app.paperRect(1).t - app.paperRect(0).b) < 1.5f &&
+                  app.paperRect(app.current).width() < app.viewport.width() * .75f,
+                  "vertical comic mode joins pages at a comfortable width");
+            app.shot(out / "view-08-comic-strip.png");
+            app.closeBook();
+        }
+        App app(viewState, true);
+        app.init(nullptr);
+        app.resize(1336, 838, 1);
+        app.open(cbzPath);
+        app.settle(30000);
+        const bool restored = app.bookView.mode == ReadMode::Comic && app.comic.mode == PageMode::Webtoon;
+        app.key(VK_ESCAPE, false, false, false);
+        app.settle(20000);
+        check(restored && !app.focusView() && app.comic.mode == PageMode::Single && app.comic.dir == ReadDir::RTL &&
+              app.record.zoom == Zoom::Width && app.visibleSidebar && app.record.marks.contains(2),
+              "comic view returns after restart and Escape restores manual layout, zoom and sidebar");
+
+        // An enlarged page scrolls to its edge first, then turns, and never leaves the window.
+        app.zoom(Zoom::Free, 2, app.center());
+        app.jump(1, false);
+        app.mouse = app.center();
+        int steps = 0;
+        bool visible = true;
+        while (app.current == 1 && steps < 40) {
+            app.wheel(-1, false);
+            visible = visible && app.paperRect(app.current).intersects(app.viewport);
+            ++steps;
+        }
+        check(app.current == 2 && steps > 2 && steps < 40 && visible,
+              "enlarged single page scrolls to its edge before turning");
+
+        app.open(webtoonPath);
+        app.settle(30000);
+        const bool separate = !app.focusView() && app.comic.mode == PageMode::Single && app.comic.dir == ReadDir::LTR;
+        app.doAction(Action::ViewMode, int(ReadMode::Comic));
+        app.settle(20000);
+        check(separate && app.comic.mode == PageMode::Webtoon,
+              "other comics stay in standard mode and long strips choose vertical reading");
+
+        app.open(scanPdfPath);
+        app.settle(30000);
+        app.key('D', false, false, false);
+        app.key('H', true, true, false);
+        const bool down = app.comic.mode == PageMode::Continuous && !app.focusView();
+        app.key('H', true, true, false);
+        check(down && app.comic.mode == PageMode::Dual, "PDF direction switch remembers the facing-page layout");
+        app.doAction(Action::ViewMode, int(ReadMode::Novel));
+        app.settle(20000);
+        check(app.focusView() && app.comic.mode == PageMode::Single && app.record.zoom == Zoom::Page,
+              "novel mode reads PDF pages one at a time without typography changes");
+        app.closeBook();
+        app.settle(10000);
+    }
+
     std::error_code rmEc;
     fs::remove_all(comicDir, rmEc);
 }

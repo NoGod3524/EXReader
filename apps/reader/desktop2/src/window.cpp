@@ -17,7 +17,7 @@ bool menu(Popup p){
            p==Popup::Import || p==Popup::Sort || p==Popup::SeriesMenu ||
            p==Popup::TagMenu || p==Popup::BookMenu ||
            p==Popup::Typography || p==Popup::FontMenu ||
-           p==Popup::ComicMenu;
+           p==Popup::ComicMenu || p==Popup::View;
 }
 bool validItem(int i,size_t count){return i>=0 && size_t(i)<count;}
 }
@@ -116,6 +116,7 @@ void App::resize(int width,int height,float scale){
     if(doc){
         reflow(center(),a);
         if(flowDoc()){
+            if(novelFlow())activeFlow=activeStyle();
             auto next=currentFlowParams();
             if(!next.sameLayout(doc->flowParams))scheduleRelayout(false,false);
         }
@@ -487,7 +488,8 @@ void App::doAction(Action a,int arg){
     if(menu(popup) && a!=Action::TypoFontMenu &&
        !(popup==Popup::Typography && int(a)>=int(Action::TypoOpen) && int(a)<=int(Action::TypoScrollRail)) &&
        !(popup==Popup::FontMenu && a==Action::TypoFontPick) &&
-       !(popup==Popup::ComicMenu && int(a)>=int(Action::ComicModeSet) && int(a)<=int(Action::ComicReset)))
+       !(popup==Popup::ComicMenu && int(a)>=int(Action::ComicModeSet) && int(a)<=int(Action::ComicReset)) &&
+       !(popup==Popup::View && (a==Action::ViewMode || a==Action::ViewTurn || a==Action::ComicDirSet)))
         setPopup(Popup::None);
     tipReady=false;
     if(handleLibraryAction(a,arg,prev)){redraw();return;}
@@ -498,6 +500,7 @@ void App::doAction(Action a,int arg){
     if(handleOpds(a,arg)){redraw();return;}
     if(handleSyncAction(a,arg)){redraw();return;}
     if(handleMediaAction(a,arg)){redraw();return;}
+    if(handleViewAction(a,arg)){redraw();return;}
     switch(a){
     case Action::None:break;
     case Action::Home:case Action::Close:closeBook();break;
@@ -608,6 +611,7 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
         if(tab==Tab::Search){endSearch();return true;}
         if(selection.active){clearSelection();return true;}
         if(fullscreen){enterFull();return true;}
+        if(focusView()){setReadMode(ReadMode::Standard);return true;}
         return false;
     }
     if(busy)return true;
@@ -663,6 +667,7 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
     if(fixedDoc() && comicKey(vk,ctrl,shift,alt,edit))return true;
             return true;
         }
+        if(popup==Popup::View && viewKey(vk,ctrl,shift,alt,edit))return true;
         if(vk==VK_RETURN){
             if(popup==Popup::Password)commitEdit(2);
             else if(popup==Popup::Keys || popup==Popup::About || popup==Popup::Properties)doAction(Action::Cancel);
@@ -693,6 +698,7 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
     if(tracker.hasDocument()){tracker.onActivity(ReadingTracker::systemNow());syncStatsTimer();}
     if(alt && vk==VK_LEFT){restoreJump();return true;}
     if(noteKey(vk,ctrl,shift,alt,edit))return true;
+    if(viewKey(vk,ctrl,shift,alt,edit))return true;
     if(flowDoc() && flowKey(vk,ctrl,shift,alt,edit))return true;
     if(fixedDoc() && comicKey(vk,ctrl,shift,alt,edit))return true;
     if(ctrl){
@@ -730,9 +736,9 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
         break;
     case VK_HOME:jump(0);break;
     case VK_END:jump(doc->total()-1);break;
-    case VK_DOWN:case VK_UP:setOffsets(offsetY+(vk==VK_DOWN?55:-55),offsetX);break;
+    case VK_DOWN:case VK_UP:scrollBy(vk==VK_DOWN?55:-55);break;
     case VK_SPACE:case VK_NEXT:case VK_PRIOR:
-        setOffsets(offsetY+(vk==VK_PRIOR || (vk==VK_SPACE && shift)?-1:1)*(viewport.height()-45),offsetX);break;
+        scrollBy((vk==VK_PRIOR || (vk==VK_SPACE && shift)?-1:1)*(viewport.height()-45));break;
     case VK_BACK:restoreJump();break;
     case VK_RETURN:if(tab==Tab::Search)goMatch(activeMatch+(shift?-1:1));break;
     default:return false;
@@ -769,20 +775,24 @@ void App::wheel(float n,bool horizontal){
         }
         if(visibleSidebar && mouse.x<sidebarW){adjustSide(-n*83);return;}
         if(flowPaged() && !horizontal){
-            jump(current+(n<0?1:-1),false);return;
+            if(int turn=wheelTurn(n))jump(current-turn,false);
+            return;
         }
         if(fixedPaged() && !horizontal){
-            bool canScrollV=false;
-            int si=activeSpread();
-            if(si>=0 && si<int(spreads.size())){
-                float spreadH=pages[spreads[si].pages[0]].h;
-                if(spreads[si].pages.size()==2)spreadH=max(spreadH,pages[spreads[si].pages[1]].h);
-                canScrollV=(spreadH+46.f>viewport.height());
+            if(!spreadOverflows()){
+                if(int turn=wheelTurn(n))stepSpread(-turn);
+                return;
             }
-            if(!canScrollV){stepSpread(n<0?1:-1);return;}
+            if(!held(VK_SHIFT)){scrollSpread(-n*104);return;}
+        }
+        if(horizontal && horizontalView() && (bookView.picked || focusView()) &&
+           (flowDoc() || (record.zoom!=Zoom::Free && !spreadOverflows()))){
+            // A sideways swipe or tilt turns pages like the arrow keys.
+            if(int turn=wheelTurn(n))doAction(turn>0?Action::Next:Action::Prev);
+            return;
         }
         if(horizontal || held(VK_SHIFT)){setOffsets(offsetY,offsetX+n*(horizontal?75:-75));return;}
-        setOffsets(offsetY-n*104,offsetX);
+        scrollBy(-n*104);
     }else if(homeView==HomeView::Stats){
         statsScrollY=clamp(statsScrollY-n*68.,0.,max(0.,statsContentH-double(statsBody.height())));redraw();
     }else{
@@ -831,7 +841,7 @@ void App::pointer(Point p){
        popup!=Popup::None || down.act!=Action::None)redraw();
 }
 void App::press(Point p,int button,bool twice){
-    tipReady=false;mouse=p;pressedAt=p;lastPoint=p;
+    tipReady=false;mouse=p;pressedAt=p;lastPoint=p;turnArmed=false;
     if(busy)return;
     if(popup!=Popup::None && !popupRect.has(p)){
         if(menu(popup))setPopup(Popup::None);
@@ -883,6 +893,8 @@ void App::press(Point p,int button,bool twice){
         if(panMode || button==3)drag=Drag::Pan;
         else if(twice && chooseWord(p))drag=Drag::None;
         else{
+            // A click that only dismisses a selection must not turn the page as well.
+            turnArmed=button==1 && !selection.active;
             selection={};
             auto c=hitText(p,true);
             if(c.valid()){selection.start=selection.end=c;drag=Drag::Text;}
@@ -906,8 +918,11 @@ void App::release(Point p,int button){
         if(auto link=hitLink(p)){
             if(link->page>=0)jump(link->page);
             else{uri=link->uri;setPopup(Popup::External);}
+        }else if(turnArmed){
+            if(int side=turnZone(p))doAction(side<0?Action::Prev:Action::Next);
         }
     }
+    turnArmed=false;
     redraw();
 }
 LRESULT CALLBACK App::windowProcedure(HWND w,UINT msg,WPARAM wp,LPARAM lp){
@@ -1011,6 +1026,7 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
                 if(drag==Drag::Pan)cursor=IDC_SIZEALL;
                 else if(panMode || hitLink(mouse))cursor=IDC_HAND;
                 else if(hitText(mouse,true).valid())cursor=IDC_IBEAM;
+                else if(turnZone(mouse))cursor=IDC_HAND;
             }
             SetCursor(LoadCursorW(nullptr,cursor));return TRUE;
         }
@@ -1048,6 +1064,9 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
             break;
         case 12:
             saveStats();
+            break;
+        case 13:
+            glideStep();
             break;
         case 5:
             if(drag==Drag::Text && doc){

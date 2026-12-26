@@ -87,9 +87,94 @@ static void failures(memory_source *memory) {
     CHECK(exr_publication_open_source(&input,&pub,&error)==EXR_FORMAT && !pub && !bad.released);
   }
 }
+#define CSS "p{color:red}"
+#define PNG "synthetic image bytes"
+static void *manifest_book(const char *items,size_t *size) {
+  static const char *members[][2]={
+    {"mimetype","application/epub+zip"},
+    {"META-INF/container.xml","<container><rootfiles><rootfile full-path=\"OPS/book.opf\"/></rootfiles></container>"},
+    {"OPS/main.xhtml","<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><link rel=\"stylesheet\" href=\"style.css\"/></head><body><p>Alias</p></body></html>"},
+    {"OPS/extra.xhtml","<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>Extra</p></body></html>"},
+    {"OPS/style.css",CSS},{"OPS/image.png",PNG}};
+  mz_zip_archive z={0}; void *book=NULL; char opf[2048]; size_t i; int n;
+  n=snprintf(opf,sizeof(opf),"<package><manifest><item id=\"main\" href=\"main.xhtml\" media-type=\"application/xhtml+xml\"/>"
+    "%s</manifest><spine><itemref idref=\"main\"/></spine></package>",items);
+  CHECK(n>0 && (size_t)n<sizeof(opf)); CHECK(mz_zip_writer_init_heap(&z,0,0));
+  for(i=0;i<sizeof(members)/sizeof(*members);i++)
+    CHECK(mz_zip_writer_add_mem(&z,members[i][0],members[i][1],strlen(members[i][1]),0));
+  CHECK(mz_zip_writer_add_mem(&z,"OPS/book.opf",opf,(size_t)n,0));
+  CHECK(mz_zip_writer_finalize_heap_archive(&z,&book,size)); CHECK(mz_zip_writer_end(&z)); return book;
+}
+static void manifest_aliases(void) {
+  const char *plain="<item id=\"css-a\" href=\"style.css\" media-type=\"text/css\"/>"
+    "<item id=\"image-a\" href=\"image.png\" media-type=\"image/png\"/>";
+  /* Different spellings of one path are still the same file. */
+  const char *aliased="<item id=\"css-a\" href=\"style.css\" media-type=\"text/css\"/>"
+    "<item id=\"css-b\" href=\"style.css\" media-type=\"text/css\"/>"
+    "<item id=\"image-a\" href=\"./image.png\" media-type=\"image/png\"/>"
+    "<item id=\"image-b\" href=\"%69mage.png\" media-type=\"image/png\" properties=\"cover-image\"/>";
+  const struct { const char *id,*path,*data; } expected[]={{"main","OPS/main.xhtml",NULL},
+    {"css-a","OPS/style.css",CSS},{"css-b","OPS/style.css",CSS},
+    {"image-a","OPS/image.png",PNG},{"image-b","OPS/image.png",PNG}};
+  memory_source memory={0}; exr_source input; exr_publication *pub=NULL; exr_document *doc=NULL,*copy=NULL;
+  const exr_resource *resources; void *book,*bytes=NULL; size_t count,i,n,css=0,image=0,resource,node;
+  book=manifest_book(plain,&n); OK(exr_epub_validate_memory(book,n,&error)); mz_free(book);
+  book=manifest_book(aliased,&memory.size); memory.bytes=book; input=source(&memory);
+  CHECK(exr_epub_validate_memory(book,memory.size,&error)==EXR_FORMAT);
+  CHECK(strstr(error.message,"Duplicate EPUB manifest resource"));
+  OK(exr_publication_open_source(&input,&pub,&error));
+  exr_publication_parts(pub,&count); CHECK(count==1);
+  OK(exr_publication_load(pub,0,&doc,&error)); CHECK(!strcmp(exr_document_text(doc,NULL),"Alias"));
+  resources=exr_document_resources(doc,&count); CHECK(count==sizeof(expected)/sizeof(*expected));
+  for(i=0;i<count;i++) {
+    CHECK(!strcmp(resources[i].id,expected[i].id) && !strcmp(resources[i].path,expected[i].path));
+    if(!expected[i].data) continue;
+    OK(exr_document_resource(doc,i,&bytes,&n,&error));
+    CHECK(n==strlen(expected[i].data) && !memcmp(bytes,expected[i].data,n)); exr_free(bytes); bytes=NULL;
+  }
+  OK(exr_document_resolve(doc,0,"style.css",&resource,&node,&error)); CHECK(resource==1);
+  /* Structured export writes each aliased file and manifest path once. */
+  OK(exr_document_export_epub(doc,NULL,&bytes,&n,&error));
+  OK(exr_document_open_memory(EXR_EPUB,bytes,n,&copy,&error)); exr_free(bytes);
+  resources=exr_document_resources(copy,&count);
+  for(i=0;i<count;i++) {
+    if(!strcmp(resources[i].path,"OPS/style.css")) css++;
+    if(!strcmp(resources[i].path,"OPS/image.png")) { image++; CHECK(!strcmp(resources[i].properties,"cover-image")); }
+  }
+  CHECK(css==1 && image==1);
+  exr_document_free(copy); exr_document_free(doc); exr_publication_free(pub);
+  CHECK(memory.released==1); mz_free(book);
+}
+static void manifest_conflicts(void) {
+  static const char duplicate[]="Duplicate EPUB manifest resource";
+  static const struct { const char *items,*message; } cases[]={
+    /* Duplicate IDs, for different files, one file, and after a valid alias. */
+    {"<item id=\"a\" href=\"style.css\" media-type=\"text/css\"/><item id=\"a\" href=\"image.png\" media-type=\"image/png\"/>",duplicate},
+    {"<item id=\"a\" href=\"style.css\" media-type=\"text/css\"/><item id=\"a\" href=\"style.css\" media-type=\"text/css\"/>",duplicate},
+    {"<item id=\"a\" href=\"style.css\" media-type=\"text/css\"/><item id=\"b\" href=\"style.css\" media-type=\"text/css\"/>"
+     "<item id=\"b\" href=\"image.png\" media-type=\"image/png\"/>",duplicate},
+    /* Conflicting or missing media types. */
+    {"<item id=\"a\" href=\"style.css\" media-type=\"text/plain\"/><item id=\"b\" href=\"style.css\" media-type=\"text/css\"/>",duplicate},
+    {"<item id=\"a\" href=\"image.png\" media-type=\"image/png\"/><item id=\"b\" href=\"image.png\" media-type=\"image/jpeg\"/>",duplicate},
+    {"<item id=\"a\" href=\"style.css\" media-type=\"text/css\"/><item id=\"b\" href=\"style.css\"/>",duplicate},
+    /* Spine and auxiliary XHTML must stay unambiguous. */
+    {"<item id=\"a\" href=\"main.xhtml\" media-type=\"application/xhtml+xml\"/>",duplicate},
+    {"<item id=\"a\" href=\"main.xhtml\" media-type=\"image/png\"/>",duplicate},
+    {"<item id=\"a\" href=\"extra.xhtml\" media-type=\"application/xhtml+xml\"/><item id=\"b\" href=\"extra.xhtml\" media-type=\"application/xhtml+xml\"/>",duplicate},
+    {"<item id=\"a\" href=\"style.css\" media-type=\"text/css\"/><item id=\"b\" href=\"../../style.css\" media-type=\"text/css\"/>",
+     "Invalid EPUB manifest resource"}};
+  size_t i;
+  for(i=0;i<sizeof(cases)/sizeof(*cases);i++) {
+    memory_source memory={0}; exr_source input; exr_publication *pub=NULL;
+    void *book=manifest_book(cases[i].items,&memory.size); memory.bytes=book; input=source(&memory);
+    CHECK(exr_publication_open_source(&input,&pub,&error)==EXR_FORMAT && !pub && !memory.released);
+    CHECK(!strcmp(error.message,cases[i].message)); mz_free(book);
+  }
+}
 int main(int argc,char **argv) {
   memory_source memory={0}; void *bytes; CHECK(argc==2);
   bytes=padded_book(argv[1],&memory.size); CHECK(memory.size>8*1024*1024); memory.bytes=bytes;
   lifetime(&memory,argv[1]); failures(&memory); mz_free(bytes);
+  manifest_aliases(); manifest_conflicts();
   printf("Seekable sources: %u checks passed\n",checks); return 0;
 }
