@@ -21,6 +21,8 @@ use exreader_core::source::{
 };
 use sevenz_rust2::{Archive, BlockDecoder, Password};
 
+mod implicit;
+
 /// Maximum number of entries accepted by [`SevenZArchive`] (`SEVENZ_ITEMS`).
 pub const MAX_SEVENZ_ENTRIES: usize = 10_000;
 /// Maximum number of coders in one 7z folder (`SEVENZ_CODERS`).
@@ -340,8 +342,25 @@ impl SevenZArchive {
             failure: None,
         };
         let archive =
-            Archive::read_with_memory_limit(&mut cursor, &Password::empty(), header_mem_kb)
-                .map_err(|e| cursor.failure.take().unwrap_or_else(|| map_error(e)))?;
+            match Archive::read_with_memory_limit(&mut cursor, &Password::empty(), header_mem_kb) {
+                Ok(archive) => archive,
+                Err(sevenz_rust2::Error::Other(message))
+                    if cursor.failure.is_none()
+                        && header.first() == Some(&1)
+                        && message
+                            == "Archive contains file with streams but no subStreamsInfo" =>
+                {
+                    implicit::read(
+                        source.as_ref(),
+                        control,
+                        &data,
+                        offset,
+                        size as usize,
+                        header_mem_kb,
+                    )?
+                }
+                Err(err) => return Err(cursor.failure.take().unwrap_or_else(|| map_error(err))),
+            };
         check_cancelled(control)?;
         if archive.files.len() > MAX_SEVENZ_ENTRIES {
             return Err(Error::limit("7Z exceeds 10000 entries"));

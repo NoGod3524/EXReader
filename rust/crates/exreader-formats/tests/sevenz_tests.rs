@@ -28,6 +28,58 @@ fn open_memory(name: &str, options: SevenZOptions) -> exreader_core::error::Resu
 
 const TEXT: &[u8] = b"The quick brown fox jumps over the lazy reader.\n";
 
+// A pair of independent folders, with no SubStreamsInfo. The first uses
+// Copy and the second contains one uncompressed LZMA2 chunk. No end markers
+// may be inferred by scanning the member names or packed data.
+fn independent_pages(first_name: &str) -> Vec<u8> {
+    let body = b"abc\x01\x00\x03defg\x00";
+    let mut header = vec![
+        1, 4, 6, 0, 2, 9, 3, 8, 0, // Header, MainStreamsInfo and PackInfo
+        7, 11, 2, 0, 1, 1, 0, 1, 0x21, 0x21, 1, 0, // UnpackInfo
+        12, 3, 4, 0, 0, 5, 2, 17, // Two sizes, then FilesInfo and names
+    ];
+    let names: Vec<_> = format!("{first_name}\0卷/2.jpg\0")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    header.extend([u8::try_from(names.len() + 1).unwrap(), 0]);
+    header.extend(names);
+    header.extend([0, 0]);
+
+    let mut start = (body.len() as u64).to_le_bytes().to_vec();
+    start.extend((header.len() as u64).to_le_bytes());
+    start.extend(crc32fast::hash(&header).to_le_bytes());
+    let mut bytes = b"7z\xbc\xaf\x27\x1c\0\x04".to_vec();
+    bytes.extend(crc32fast::hash(&start).to_le_bytes());
+    bytes.extend(start);
+    bytes.extend(body);
+    bytes.extend(header);
+    bytes
+}
+
+#[test]
+fn omitted_substreams_use_per_folder_sizes_and_original_data() {
+    let mut bytes = independent_pages("卷/1.png");
+    let seven = SevenZArchive::open_memory(&bytes).unwrap();
+    assert_eq!(seven.len(), 2);
+    assert_eq!(seven.entries()[0].path, "卷/1.png");
+    assert_eq!(seven.extract(1, None).unwrap(), b"defg");
+    assert_eq!(seven.extract(0, None).unwrap(), b"abc");
+    let opts = SevenZOptions {
+        max_unpack_size: 3,
+        ..SevenZOptions::default()
+    };
+    let limited = SevenZArchive::open_memory_with_options(&bytes, opts).unwrap();
+    assert_eq!(limited.extract(1, None).unwrap_err().status, Status::Limit);
+    assert!(SevenZArchive::open_memory(&independent_pages("../1.png")).is_err());
+    let n = bytes.len();
+    bytes[n - 7] ^= 1;
+    assert_eq!(
+        SevenZArchive::open_memory(&bytes).unwrap_err().status,
+        Status::Format
+    );
+}
+
 fn expected_data() -> Vec<u8> {
     let prefix = TEXT.len() * 257;
     let mut out = Vec::with_capacity(prefix + 256 * 8);

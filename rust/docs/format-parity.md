@@ -34,6 +34,13 @@ This note documents the format ingestion, strict EPUB validation, seekable sourc
   - Decodes UTF-8 and UTF-16 XMP RDF/XML packets, normalizes `dc:` keys to Dublin Core Terms URIs, handles simple literals, `rdf:Seq`, `rdf:Bag`, and `rdf:Alt` (`x-default` preferred, duplicate `x-default` rejected), and withdraws any property containing structured or `rdf:resource`/`rdf:parseType` children.
   - Enforces 1 MiB packet limit, 64 KiB literal limit, 4,096 entry count, 8 MiB total byte budget, and 64-level nesting depth (`EXR_LIMIT`), rejects DTD/entities, named `rdf:about` subjects, and mixed container text (`EXR_FORMAT`), and polls cooperative cancellation/progress (`EXR_CANCELLED`).
 
+- **7Z and CB7 archives** with an unencoded header may omit `SubStreamsInfo`
+  when each folder contains one stream. The reader uses the unpacked size of
+  each folder and verifies the original header CRC. Listing and extraction
+  keep the same header, member, path and cancellation checks as archives with
+  explicit substreams. Run `cargo test --locked -p exreader-formats --test sevenz_tests`
+  for Copy, LZMA2, directory, integrity and byte-limit cases.
+
 ## Verification
 
 Run Rust tests and lints from `rust/`:
