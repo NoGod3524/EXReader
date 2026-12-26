@@ -200,6 +200,23 @@ static void absolute(void) {
   x=box(doc,l,"c"); CHECK(near(x->x,100) && near(x->y,250) && near(x->width,200));
   x=box(doc,l,"e"); CHECK(near(x->x,500) && near(x->y,500) && near(x->height,300));
   x=box(doc,l,"f"); CHECK(near(x->x,520) && near(x->y,530)); /* containing block is the positioned ancestor */
+  /* Budget rejection rewinds the cursor. Retrying the same publication must
+     still honor both page-relative and nested absolute coordinates. */
+  {
+    exr_layout_config c=config(1000,1000);
+    exr_pager *pager=NULL;
+    const exr_layout *cached=NULL;
+    OK(exr_pager_create(doc,font,&c,&pager,&error));
+    OK(exr_pager_set_cache(pager,1,1,&error));
+    CHECK(exr_pager_get(pager,0,&cached,&error)==EXR_LIMIT && !cached);
+    CHECK(!exr_pager_cached_count(pager) && !exr_pager_cached_bytes(pager));
+    OK(exr_pager_set_cache(pager,1,0,&error));
+    OK(exr_pager_get(pager,0,&cached,&error));
+    CHECK(cached && near(exr_layout_fixed_viewport(cached).scale,1));
+    x=box(doc,cached,"a"); CHECK(near(x->x,100) && near(x->y,50) && near(x->width,200));
+    x=box(doc,cached,"f"); CHECK(near(x->x,520) && near(x->y,530));
+    exr_pager_free(pager);
+  }
   /* Auto insets keep the static position; out-of-flow boxes do not displace static text. */
   k=first_page(p,1,1000,1000,&count,&plain);
   { size_t n,nk,i,j; const exr_glyph *g=exr_layout_glyphs(l,&n),*h=exr_layout_glyphs(k,&nk); const exr_node *nodes=exr_document_nodes(doc,NULL);

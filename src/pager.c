@@ -418,7 +418,12 @@ static exr_status failure(exr_pager *p, exr_status status, const char *message) 
 static exr_status finish_run(exr_pager *p) {
   exr_status status = exr_inline_finish(&p->f, &p->line);
   if(status==EXR_OK && (p->f.auto_probe || p->f.plan_probe)) return EXR_BIDI_RESOLVED;
-  if (status == EXR_OK) { exr_inline_clear(&p->bidi);p->auto_stable_end=0; }
+  if (status == EXR_OK) {
+    /* The first line can still be buffered after its text node ends. Keep its
+       source indent through inline siblings and retries on the next page. */
+    p->f.source_indented=0;
+    exr_inline_clear(&p->bidi);p->auto_stable_end=0;
+  }
   return status;
 }
 static exr_status probe_current_page(exr_pager *trial,const exr_pager *parent) {
@@ -1139,7 +1144,7 @@ static exr_status advance(exr_pager *p) {
         f->chapter_pending=1;
         if(f->layout->line_count || f->layout->box_count) f->force_break=1;
       }
-      f->source_kind=EXR_BLOCK_BODY;f->source_indented=0;
+      f->source_kind=EXR_BLOCK_BODY;
       if(s->clear_side && !(p->local && v->node==p->local_root && s->float_side)) {
         status=wait_floats(p,(unsigned)s->clear_side); if(status!=EXR_OK) return status;
         exr_flow_clear(f,(unsigned)s->clear_side);
@@ -1334,7 +1339,7 @@ static exr_status advance(exr_pager *p) {
         /* Finish synthetic title/decorative lines before returning to the
            containing HTML paragraph; a page pause retries this same phase. */
         if(f->source_kind) { status=finish_run(p);if(status!=EXR_OK) return status; }
-        f->source_kind=EXR_BLOCK_BODY;f->source_indented=0;
+        f->source_kind=EXR_BLOCK_BODY;
         p->depth--;
       } else {
         status = scalar(p, v);
@@ -1847,6 +1852,7 @@ static void reset_cursor(exr_pager *p) {
   memset(&p->f, 0, sizeof(p->f));
   memset(&p->floats,0,sizeof(p->floats)); p->f.floats=&p->floats;
   p->f.writing_mode = p->writing_mode;
+  p->f.fixed_layout = p->fixed.fixed;
   p->f.origin_x = p->writing_mode == EXR_WRITING_VERTICAL_RL ? p->physical_page.width : 0;
   p->f.doc = doc;
   p->f.font = font;

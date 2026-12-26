@@ -383,6 +383,107 @@ static void released_images(void) {
   exr_pager_free(pager);
   exr_document_free(doc);
 }
+/* Small 1-bit BMPs with large, distinct RGBA surfaces. The encoded files
+   fit in a few MiB, so the limit below must come from decoded images. */
+static void bitmap_u32(unsigned char *p, uint32_t x) {
+  p[0] = (unsigned char)x; p[1] = (unsigned char)(x >> 8);
+  p[2] = (unsigned char)(x >> 16); p[3] = (unsigned char)(x >> 24);
+}
+static exr_document *adjacent_images(unsigned side, size_t count, int repeat) {
+  exr_node_input nodes[5] = {{EXR_NODE_DOCUMENT, SIZE_MAX, NULL, NULL, NULL, 0},
+                             {EXR_NODE_CHAPTER, 0, NULL, NULL, NULL, 0}};
+  const char *paths[] = {"red.bmp", "green.bmp", "blue.bmp"};
+  exr_attribute attrs[3][2];
+  exr_resource_input resources[3];
+  exr_chapter_input chapter = {"images", "images.unit", 1, 1};
+  exr_document_input input = {"Adjacent images", nodes, 2 + count, &chapter, 1, resources, count};
+  exr_document *doc = NULL;
+  unsigned char *data[3];
+  uint32_t bytes = ((side + 31) / 32 * 4) * side;
+  size_t i;
+  CHECK(count <= 3 && side <= 3000);
+  for (i = 0; i < count; ++i) {
+    unsigned char *p = data[i] = calloc(62 + bytes, 1);
+    CHECK(p);
+    p[0] = 'B'; p[1] = 'M'; bitmap_u32(p + 2, 62 + bytes);
+    bitmap_u32(p + 10, 62); bitmap_u32(p + 14, 40);
+    bitmap_u32(p + 18, side); bitmap_u32(p + 22, side);
+    p[26] = p[28] = 1;
+    bitmap_u32(p + 34, bytes); bitmap_u32(p + 46, 2);
+    bitmap_u32(p + 54, (uint32_t)(0x00664420u + i));
+    bitmap_u32(p + 58, 0x00ffffffu);
+    resources[i] = (exr_resource_input){{paths[i], paths[i], "image/bmp", ""}, p, 62 + bytes};
+    attrs[i][0] = (exr_attribute){"src", paths[repeat ? 0 : i]};
+    attrs[i][1] = (exr_attribute){"style", "display:block;margin:0"};
+    nodes[2 + i] = (exr_node_input){EXR_NODE_IMAGE, 1, NULL, NULL, attrs[i], 2};
+  }
+  OK(exr_document_create(&input, &doc, &error));
+  for (i = 0; i < count; ++i) free(data[i]);
+  return doc;
+}
+static void check_adjacent_page(const exr_layout *page, size_t resource, unsigned side) {
+  const exr_bitmap *bmp;
+  size_t count, i, images = 0;
+  const exr_box *boxes;
+  CHECK(page);
+  bmp = exr_layout_image(page, resource);
+  CHECK(bmp && bmp->width == side && bmp->height == side);
+  CHECK(bmp->pixels[2] == 32 + resource);
+  boxes = exr_layout_boxes(page, &count);
+  for (i = 0; i < count; ++i) {
+    if (boxes[i].kind != EXR_BOX_IMAGE) continue;
+    CHECK(boxes[i].resource == resource && !boxes[i].flags);
+    CHECK(boxes[i].width == 1024 && boxes[i].height == 1024);
+    ++images;
+  }
+  CHECK(images == 1);
+}
+static void image_lookahead(void) {
+  exr_document *doc = adjacent_images(3000, 2, 0);
+  exr_layout_config config = exr_layout_config_defaults();
+  exr_layout *page = NULL;
+  exr_pager *pager = NULL;
+  const exr_layout *cached = NULL;
+  size_t i, j;
+  /* Leave space for either less or more than a damaged image's placeholder. */
+  for (i = 0; i < 2; ++i) {
+    config.page = (exr_layout_options){1024, i ? 1400.f : 1060.f, 0, 16, 1.25f, 0};
+    OK(exr_pager_create(doc, font, &config, &pager, &error));
+    for (j = 0; j < 2; ++j) {
+      OK(exr_pager_next(pager, &page, &error));
+      check_adjacent_page(page, j, 3000);
+      exr_layout_free(page); page = NULL;
+    }
+    OK(exr_pager_next(pager, &page, &error)); CHECK(!page);
+    exr_pager_free(pager); pager = NULL;
+  }
+  CHECK(exr_layout_create_ex(doc, font, &config, &page, &error) == EXR_LIMIT && !page);
+  /* Two different images genuinely on the same page are still over budget. */
+  config.page.height = 2200;
+  OK(exr_pager_create(doc, font, &config, &pager, &error));
+  CHECK(exr_pager_next(pager, &page, &error) == EXR_LIMIT && !page);
+  exr_pager_free(pager); pager = NULL;
+  exr_document_free(doc);
+  doc = adjacent_images(3000, 2, 1);
+  OK(exr_pager_create(doc, font, &config, &pager, &error));
+  OK(exr_pager_next(pager, &page, &error));
+  CHECK(page && exr_layout_image(page, 0) && !exr_layout_image(page, 1));
+  exr_layout_free(page); page = NULL;
+  OK(exr_pager_next(pager, &page, &error)); CHECK(!page);
+  exr_pager_free(pager); pager = NULL;
+  exr_document_free(doc);
+  /* A cached and a visible bitmap fit. Speculation must not retain a third. */
+  doc = adjacent_images(2500, 3, 0);
+  config.page.height = 1060;
+  OK(exr_pager_create(doc, font, &config, &pager, &error));
+  OK(exr_pager_set_cache(pager, 1, 0, &error));
+  for (i = 0; i < 3; ++i) {
+    OK(exr_pager_get(pager, i, &cached, &error));
+    check_adjacent_page(cached, i, 2500);
+  }
+  exr_pager_free(pager);
+  exr_document_free(doc);
+}
 static void bounded_images(void) {
   exr_document *doc = image_book(1, 9);
   exr_layout_config config = exr_layout_config_defaults();
@@ -451,6 +552,7 @@ int main(int argc, char **argv) {
   leading_image();
   released_images();
   bounded_images();
+  image_lookahead();
   exr_font_free(font);
   printf("%u page cache checks passed\n", checks);
   return 0;
