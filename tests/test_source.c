@@ -191,7 +191,12 @@ static void check_illustrations(exr_document *doc,exr_font *font) {
     if(images<3) {
       CHECK(boxes[i].resource==(images==2 ? 1u : 2u) && !(boxes[i].flags&1));
       CHECK(boxes[i].width==3 && boxes[i].height==2 && boxes[i].page==0);
-    } else CHECK(boxes[i].resource==SIZE_MAX && (boxes[i].flags&1));
+    } else {
+      CHECK(boxes[i].resource==SIZE_MAX && (boxes[i].flags&1));
+      if(images==3 || images==4) CHECK(boxes[i].width==160 && boxes[i].height==80);
+      if(images==5) CHECK(boxes[i].width==60 && boxes[i].height==30);
+      if(images==6) CHECK(boxes[i].width==200 && boxes[i].height==100);
+    }
     images++;
   }
   CHECK(images==8);
@@ -210,8 +215,8 @@ static void illustrated_contents(const char *directory) {
       "<item id='cover' href='cover.bmp' media-type='image/bmp'/></manifest><spine><itemref idref='main'/></spine></package>"},
     {"OPS/main.xhtml","<html xmlns:xlink='http://www.w3.org/1999/xlink'><body>"
       "<div><img src='../images/plate%201.BmP'/></div><div><image xlink:href='../images/./plate%201.BmP'/></div>"
-      "<image href='cover.bmp'/><img src='missing.jpg'/><img src='https://example.org/remote.png'/>"
-      "<img src='../../unsafe.bmp'/><img src='wrongcase.bmp'/><img src='style.css'/>"
+      "<image href='cover.bmp'/><img src='missing.jpg' width='1600'/><img src='https://example.org/remote.png' height='800'/>"
+      "<img src='../../unsafe.bmp' width='60'/><img src='wrongcase.bmp' width='200' height='100'/><img src='style.css'/>"
       "<p><a href='#a'>&#x7b2c;1&#x7ae0; one</a></p><p><a href='#b'><b>&#x7b2c;2&#x7ae0; two</b></a></p>"
       "<p><a href='#c'>&#x7b2c;3&#x7ae0; three</a></p><p><a id='a'>&#x7b2c;1&#x7ae0; real chapter</a></p>"
       "</body></html>"},
