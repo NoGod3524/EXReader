@@ -138,8 +138,7 @@ impl<'a> FlowBuilder<'a> {
         native_cfg.user_css = None;
         let mut builder = self.sub_builder(native_cfg, WritingMode::HorizontalTb);
         builder.honor_absolute = true;
-        builder.run(control)?;
-        let mut lay = builder.finish();
+        let mut lay = builder.run(control)?;
         // Scale and center single page uniformly.
         lay.width = config.page.width;
         lay.height = config.page.height;

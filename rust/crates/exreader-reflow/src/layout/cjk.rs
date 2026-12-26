@@ -260,6 +260,26 @@ impl Fit {
     }
 }
 
+/// Width of a finished line whose marks may be compressed to `limit`.
+pub(super) fn line_width(
+    items: &[PlacedGlyphItem],
+    font: Option<&FontSet>,
+    limit: f32,
+    east_asian: bool,
+) -> f32 {
+    if items
+        .first()
+        .is_some_and(|it| it.glyph.flags & GLYPH_VERTICAL != 0)
+    {
+        return items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| it.glyph.advance + it.kern - vertical_trim(items, i, font).0)
+            .sum();
+    }
+    arrange(items, font, east_asian.then_some(limit), None)
+}
+
 pub(super) fn finish(
     items: &[PlacedGlyphItem],
     font: Option<&FontSet>,

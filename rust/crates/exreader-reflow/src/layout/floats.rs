@@ -1,20 +1,61 @@
 // SPDX-License-Identifier: MIT
 
 //! Float margin boxes and available inline space in a formatting context.
+use super::fragment::Unit;
 use super::table::sizing::{measure_inline_atoms_intrinsic, measure_node_intrinsic};
 use super::*;
 
+const RETRIES: usize = 256;
+
+/// Block start, inline end, block end and inline start in physical order.
+pub(super) fn logical_sides(mode: WritingMode) -> [usize; 4] {
+    match mode {
+        WritingMode::HorizontalTb => [0, 1, 2, 3],
+        WritingMode::VerticalRl => [1, 2, 3, 0],
+        WritingMode::VerticalLr => [3, 2, 1, 0],
+    }
+}
+
+fn clears(clear: ClearSide, side: FloatSide) -> bool {
+    matches!(
+        (clear, side),
+        (ClearSide::Both, _)
+            | (ClearSide::Left, FloatSide::Left)
+            | (ClearSide::Right, FloatSide::Right)
+    )
+}
+
+/// Logical margins and inline sizes of a box placed next to floats.
+struct PlacedBox {
+    margin: [f32; 4],
+    auto_start: bool,
+    auto_end: bool,
+    /// Declared and maximum border box.
+    declared: Option<f32>,
+    limit: Option<f32>,
+}
+
 impl FlowBuilder<'_> {
-    fn space_at(&self, y: f32, height: f32, x: f32, width: f32) -> (f32, f32, Option<f32>) {
+    pub(super) fn space_at(
+        &self,
+        y: f32,
+        height: f32,
+        x: f32,
+        width: f32,
+    ) -> (f32, f32, Option<f32>) {
         let (mut left, mut right) = (x, x + width);
         let mut next: Option<f32> = None;
         for f in &self.floats {
-            if f.end_pos <= y + 0.01 || f.start_pos >= y + height - 0.01 {
+            if f.end_pos <= y + 0.001
+                || f.start_pos >= y + height - 0.001
+                || f.x + f.width <= x
+                || f.x >= x + width
+            {
                 continue;
             }
             match f.side {
-                FloatSide::Left => left = left.max(f.edge),
-                FloatSide::Right => right = right.min(f.edge),
+                FloatSide::Left => left = left.max(f.x + f.width),
+                FloatSide::Right => right = right.min(f.x),
                 FloatSide::None => continue,
             }
             next = Some(next.map_or(f.end_pos, |prev| prev.min(f.end_pos)));
@@ -26,7 +67,7 @@ impl FlowBuilder<'_> {
         loop {
             self.prune_floats();
             let (left, space, next) = self.space_at(self.cursor_block, height, x, width);
-            if space >= minimum.min(width) || next.is_none() {
+            if space + 0.001 >= minimum.min(width) || next.is_none() {
                 return (left, space.max(1.0));
             }
             self.cursor_block = next.unwrap_or(self.cursor_block);
@@ -56,288 +97,316 @@ impl FlowBuilder<'_> {
         Ok(text + reserved <= width + 0.01)
     }
 
-    pub(super) fn vertical_float_image(
-        &mut self,
-        node: usize,
-        origin: f32,
-        available: f32,
-        st: &ComputedStyle,
-        control: Option<&Control<'_>>,
-    ) -> Result<()> {
-        let cap = self.block_capacity();
-        let inline = available.min(self.content_h);
-        let size = self.image_size(node, st, true, inline, cap, cap);
-        let (w, h) = size.physical(true);
-        let (res, placeholder) = (size.resource, size.placeholder);
-        let rl = self.writing_mode == WritingMode::VerticalRl;
-        let [mt, mr, mb, ml] = st.margin.map(|v| v.max(0.0));
-        let extent = w + ml + mr;
-        let mut pos = self.cursor_block;
-        let start = loop {
-            if pos + extent > cap + 0.01 && self.has_page_content() && self.allow_breaks {
-                self.advance_floats(control)?;
-                pos = 0.0;
-            }
-            let (left, room, next) = self.space_at(pos, extent, origin, inline);
-            if let Some(end) = next
-                && room + 0.01 < h + mt + mb
-            {
-                pos = end;
-                continue;
-            }
-            break if st.float_side == FloatSide::Left {
-                left + mt
-            } else {
-                left + room - mb - h
-            };
+    fn placed_box(&self, st: &ComputedStyle, basis: f32) -> PlacedBox {
+        let sides = logical_sides(self.writing_mode);
+        let used = |value: CssLength| match value {
+            CssLength::Px(px) => Some(px.max(0.)),
+            CssLength::Percent(p) => Some((basis * p / 100.).max(0.)),
+            CssLength::Auto => None,
         };
-        if self.live_float_count() >= self.float_budget {
-            return Err(Error::limit("Layout exceeds 128 floating cursors"));
+        let collapsed = st.display == CssDisplay::Table
+            && st.border_collapse == crate::css::BorderCollapse::Collapse;
+        let frame = if collapsed {
+            0.
+        } else {
+            [sides[1], sides[3]]
+                .into_iter()
+                .map(|i| {
+                    let padding = st.padding_pct[i].map_or(st.padding[i], |p| basis * p / 100.);
+                    padding.max(0.) + border_width(st.borders[i])
+                })
+                .sum()
+        };
+        let (inline, limit) = if self.writing_mode.is_vertical() {
+            (st.height, CssLength::Auto)
+        } else {
+            (st.width, st.max_width)
+        };
+        PlacedBox {
+            margin: sides.map(|i| {
+                if st.margin_auto[i] {
+                    0.
+                } else if st.margin_pct[i] != 0. {
+                    (st.margin_pct[i] * basis / 100.).max(0.)
+                } else {
+                    st.margin[i].max(0.)
+                }
+            }),
+            auto_start: st.margin_auto[sides[3]],
+            auto_end: st.margin_auto[sides[1]],
+            declared: used(inline).map(|v| v + frame),
+            limit: used(limit).map(|v| v + frame),
         }
-        self.open_page_at(node);
-        self.push_box(LayoutBox {
-            kind: BoxKind::Image,
-            node,
-            page: self.page,
-            resource: res.unwrap_or(0),
-            start: self.source.start(node).unwrap_or(self.last_offset),
-            end: self.source.end(node).unwrap_or(self.last_offset),
-            x: self.margin + if rl { cap - pos - mr - w } else { pos + ml },
-            y: self.margin + start,
-            width: w,
-            height: h,
-            border_width: 0.0,
-            background: 0,
-            border_color: 0,
-            flags: u32::from(placeholder) * BOX_IMAGE_PLACEHOLDER,
-        });
-        self.floats.push(FloatRect {
-            side: st.float_side,
-            edge: if st.float_side == FloatSide::Left {
-                start + h + mb
-            } else {
-                start - mt
-            },
-            start_pos: pos,
-            end_pos: pos + extent,
-        });
-        self.float_peak = self.float_peak.max(self.floats.len());
-        self.take_source_error()
     }
 
+    /// Narrowest and preferred border box of a block, with its percentage
+    /// padding resolved against `basis`.
+    fn preferred_box(
+        &self,
+        node: usize,
+        basis: f32,
+        control: Option<&Control<'_>>,
+    ) -> Result<(f32, f32)> {
+        let vertical = self.writing_mode.is_vertical();
+        let (min, max) = measure_node_intrinsic(self, node, vertical, control)?;
+        let st = self.source.style(node);
+        let boxed = matches!(
+            st.display,
+            CssDisplay::Block | CssDisplay::ListItem | CssDisplay::InlineBlock
+        );
+        let sides = logical_sides(self.writing_mode);
+        let mut shift = 0.;
+        for i in [sides[1], sides[3]] {
+            if boxed {
+                shift -= st.margin[i].max(0.);
+            }
+            if let Some(p) = st.padding_pct[i] {
+                shift += (basis * p / 100.).max(0.) - st.padding[i].max(0.);
+            }
+            // A floating inline element generates a block of its own.
+            if st.display == CssDisplay::Inline {
+                shift += st.padding[i].max(0.) + border_width(st.borders[i]);
+            }
+        }
+        Ok(((min + shift).max(1.), (max + shift).max(1.)))
+    }
+
+    /// Find a place for a floating margin box. `None` asks for a new page.
+    fn float_slot(
+        &mut self,
+        outer: f32,
+        height: f32,
+        clear: ClearSide,
+        x: f32,
+        width: f32,
+    ) -> Result<Option<(f32, f32)>> {
+        self.prune_floats();
+        let mut y = self.cursor_block;
+        for f in &self.floats {
+            // A later float cannot rise above an earlier float.
+            y = y.max(f.start_pos);
+            if clears(clear, f.side) {
+                y = y.max(f.end_pos);
+            }
+        }
+        loop {
+            let (left, room, next) = self.space_at(y, height, x, width);
+            match next {
+                Some(end) if room + 0.001 < outer => y = end,
+                _ => return Ok(self.page_fits(y, height)?.then_some((left, y))),
+            }
+        }
+    }
+
+    fn add_float(&mut self, side: FloatSide, x: f32, y: f32, width: f32, height: f32) {
+        self.floats.push(FloatRect {
+            side,
+            start_pos: y,
+            end_pos: y + height,
+            x,
+            width,
+        });
+        self.float_peak = self.float_peak.max(self.floats.len());
+    }
+
+    /// Place a floating image. Returns `false` if the page must advance first.
+    fn float_image(
+        &mut self,
+        node: usize,
+        x: f32,
+        width: f32,
+        pending: f32,
+        st: &ComputedStyle,
+        control: Option<&Control<'_>>,
+    ) -> Result<bool> {
+        let vertical = self.writing_mode.is_vertical();
+        let sides = logical_sides(self.writing_mode);
+        let place = self.placed_box(st, width);
+        let [mt, mr, mb, ml] = place.margin;
+        let inset = sides.map(|i| {
+            let padding = st.padding_pct[i].map_or(st.padding[i], |p| width * p / 100.);
+            padding.max(0.) + border_width(st.borders[i])
+        });
+        let around = ml + mr + inset[1] + inset[3];
+        let content = (width - around)
+            .min(place.limit.map_or(width, |v| v - inset[1] - inset[3]))
+            .max(1.);
+        let mut image = st.clone();
+        image.max_width = CssLength::Auto;
+        if let Some(declared) = place.declared.filter(|_| !vertical) {
+            image.width = CssLength::Px((declared - inset[1] - inset[3]).min(content));
+        }
+        let room = (self.flow_room() - mt - mb - inset[0] - inset[2]).max(1.);
+        let size = self.image_size(node, &image, vertical, content, room, room);
+        let outer = size.inline + around;
+        let height = (size.block + inset[0] + inset[2] + mt + mb).max(1.);
+        let Some((_, y)) = self.float_slot(outer, height, st.clear_side, x, width)? else {
+            self.advance_floats(control)?;
+            return Ok(false);
+        };
+        let (mut left, space, _) = self.space_at(y, height, x, width);
+        if pending > 0. && y <= self.cursor_block && pending > space - outer + 0.001 {
+            self.flush_batch(self.frames.len() - 2, true, control)?;
+            return Ok(false);
+        }
+        if st.float_side == FloatSide::Right {
+            left += (space - outer).max(0.);
+        }
+        self.open_page_at(node);
+        let saved = self.cursor_block;
+        if st.background != 0 || st.borders.iter().any(|b| border_width(*b) > 0.) {
+            self.cursor_block = y + height - mb;
+            self.finalize_open_block(
+                &OpenBlockBox {
+                    node,
+                    inline_start: left + ml,
+                    inline_size: outer - ml - mr,
+                    start_pos: y + mt,
+                    box_insert_at: self.boxes.len(),
+                    st: st.clone(),
+                },
+                true,
+            );
+        }
+        self.cursor_block = y + mt + inset[0];
+        self.push_image(node, left + ml + inset[3], size);
+        self.cursor_block = saved;
+        self.note_inline(left + outer);
+        self.add_float(st.float_side, left, y, outer, height);
+        self.take_source_error()?;
+        Ok(true)
+    }
+
+    /// Place a floating block. Returns `false` if the page must advance first.
     pub(super) fn layout_float(
         &mut self,
         node: usize,
-        avail_x: f32,
-        avail_w: f32,
-        style: &ComputedStyle,
+        x: f32,
+        width: f32,
+        st: &ComputedStyle,
         control: Option<&Control<'_>>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if self.float_depth >= 8 {
             return Err(Error::limit("Float nesting exceeds 8 levels"));
         }
         self.prune_floats();
-        let live = self.live_float_count();
-        if live >= self.float_budget {
+        if self.live_float_count() >= self.float_budget {
             return Err(Error::limit("Layout exceeds 128 floating cursors"));
         }
-        let mut st = style.clone();
-        let length = |v| match v {
-            CssLength::Px(px) => Some(px.max(0.0)),
-            CssLength::Percent(p) => Some((avail_w * p / 100.0).max(0.0)),
-            CssLength::Auto => None,
-        };
-        for (padding, value) in st.padding.iter_mut().zip(st.padding_pct) {
-            if let Some(p) = value {
-                *padding = avail_w * p / 100.0;
-            }
+        let pending = self.settle_batch();
+        if self.source.kind(node) == NodeKind::Image {
+            return self.float_image(node, x, width, pending, st, control);
         }
-        let [mt, mr, mb, ml] = st.margin.map(|v| v.max(0.0));
-        let pads = std::array::from_fn::<_, 4, _>(|i| {
-            st.padding[i].max(0.0) + border_width(st.borders[i])
-        });
-        let [pt, pr, pb, pl] = pads;
-        let extras = ml + pl + pr + mr;
-        let max_w = (avail_w - extras)
-            .max(1.0)
-            .min(length(st.max_width).unwrap_or(avail_w));
-        let image = self.source.kind(node) == NodeKind::Image;
-        let mut width = length(st.width).map(|w| w.min(max_w));
-        let mut height = match st.height {
-            CssLength::Px(v) => v,
-            CssLength::Percent(p) => self.block_capacity() * p / 100.0,
-            CssLength::Auto => 0.0,
-        };
-        let mut image_data = None;
-        if image {
-            if let Some(w) = width {
-                st.width = CssLength::Px(w);
-            }
-            st.max_width = CssLength::Auto;
-            let room = (self.block_capacity() - mt - pt - pb - mb).max(1.0);
-            let size = self.image_size(node, &st, false, max_w, room, room);
-            width = Some(size.inline);
-            height = size.block;
-            image_data = Some((size.resource, size.placeholder));
+        let place = self.placed_box(st, width);
+        let [mt, mr, mb, ml] = place.margin;
+        let available = width - ml - mr;
+        if available < 1. {
+            return Err(Error::limit("Float margins leave no inline extent"));
         }
-        let (min_width, max_width) = if let Some(w) = width {
-            (w, w)
+        let mut extent = if let Some(declared) = place.declared {
+            declared
         } else {
-            let (min, max) = measure_node_intrinsic(self, node, false, control)?;
-            let inset = if matches!(
-                st.display,
-                CssDisplay::Block | CssDisplay::ListItem | CssDisplay::InlineBlock
-            ) {
-                ml + mr
-                    + style.padding[1]
-                    + style.padding[3]
-                    + border_width(st.borders[1])
-                    + border_width(st.borders[3])
-            } else {
-                0.0
-            };
-            (
-                (min - inset).max(1.0).min(max_w),
-                (max - inset).max(1.0).min(max_w),
-            )
-        };
-        let required_height = (height + mt + pt + pb + mb).max(1.0);
-        let mut y = self
-            .floats
-            .iter()
-            .fold(self.cursor_block, |pos, f| pos.max(f.start_pos));
-        let (x, w) = loop {
-            if y + required_height.min(self.block_capacity()) > self.block_capacity() + 0.01
-                && y > 0.0
-                && self.allow_breaks
-                && self.has_page_content()
-            {
+            let (minimum, preferred) = self.preferred_box(node, width, control)?;
+            let minimum = minimum.min(place.limit.unwrap_or(minimum));
+            let need = available.min(minimum) + ml + mr;
+            let Some((_, y)) = self.float_slot(need, 1., st.clear_side, x, width)? else {
                 self.advance_floats(control)?;
-                y = 0.0;
-            }
-            let (left, space, next) = self.space_at(y, required_height, avail_x, avail_w);
-            if let Some(end) = next
-                && space + 0.01 < min_width + extras
-            {
-                if !image
-                    && self.allow_breaks
-                    && end >= self.block_capacity() - 0.01
-                    && !self.pending_floats.is_empty()
-                {
-                    y = self.block_capacity();
-                    break (avail_x, max_width);
-                }
-                y = end;
-                continue;
-            }
-            let w = (space - extras).max(min_width).min(max_width);
-            break (
-                if style.float_side == FloatSide::Right {
-                    left + space - w - extras
-                } else {
-                    left
-                },
-                w,
-            );
-        };
-        let saved_cursor = self.cursor_block;
-        let saved_page = self.page;
-        let box_x = x + ml;
-        let box_y = y + mt;
-        let outer_w = w + pl + pr;
-        if let Some((res, placeholder)) = image_data {
-            self.open_page_at(node);
-            let ob = OpenBlockBox {
-                node,
-                inline_start: box_x,
-                inline_size: outer_w,
-                start_pos: box_y,
-                box_insert_at: self.boxes.len(),
-                st: st.clone(),
+                return Ok(false);
             };
-            if st.background != 0 || st.borders.iter().any(|b| border_width(*b) > 0.0) {
-                self.cursor_block = box_y + pt + height + pb;
-                self.finalize_open_block(&ob, true);
+            let (_, space, _) = self.space_at(y, 1., x, width);
+            preferred.min(available).min(space - ml - mr).max(minimum)
+        };
+        extent = extent.min(place.limit.unwrap_or(extent));
+        let room = self.flow_room();
+        let fixed = if self.allow_breaks && self.has_orthogonal_flow(node) {
+            let fixed = room - mt - mb;
+            if fixed < 1. {
+                return Err(Error::limit(
+                    "Floating margins leave no orthogonal viewport",
+                ));
             }
-            self.push_box(LayoutBox {
-                kind: BoxKind::Image,
-                node,
-                page: self.page,
-                resource: res.unwrap_or(0),
-                start: self.source.start(node).unwrap_or(self.last_offset),
-                end: self.source.end(node).unwrap_or(self.last_offset),
-                x: self.margin + box_x + pl,
-                y: self.margin + box_y + pt,
-                width: w,
-                height,
-                border_width: 0.0,
-                background: if placeholder { 0xeeee_eeff } else { 0 },
-                border_color: if placeholder { 0x9999_99ff } else { 0 },
-                flags: u32::from(placeholder) * BOX_IMAGE_PLACEHOLDER,
-            });
+            Some(fixed)
         } else {
-            if self.allow_breaks {
-                let edge = if style.float_side == FloatSide::Left {
-                    x + w + extras
-                } else {
-                    x
+            None
+        };
+        let unit = Unit {
+            node,
+            inline: extent.min(available).max(1.),
+            basis: width,
+            fixed,
+        };
+        let Some(mut slice) = self.flow_fragment(unit, None, room, 0., false, control)? else {
+            return Err(Error::limit(
+                "Floating content contains an item larger than a page",
+            ));
+        };
+        let Some(first) = &slice.fragment else {
+            return Err(Error::format("Floating unit has no fragment"));
+        };
+        let long = self.allow_breaks && (!slice.finished || first.block + mt + mb > room + 0.01);
+        let outer = unit.inline.max(first.inline) + ml + mr;
+        let mut height = first.block + mt + mb;
+        if outer > width + 0.01 || !height.is_finite() {
+            return Err(Error::limit(
+                "Floating content exceeds its containing inline extent",
+            ));
+        }
+        let probe = if long { 1. } else { height };
+        let Some((_, y)) = self.float_slot(outer, probe, st.clear_side, x, width)? else {
+            self.advance_floats(control)?;
+            return Ok(false);
+        };
+        if long {
+            let budget = room - y - mt;
+            // Reuse the initial probe when it already has this exact extent.
+            if (budget - room).abs() > 0.001 || slice.finished {
+                let Some(next) = self.flow_fragment(unit, None, budget, mb, false, control)? else {
+                    if y > 0.001 {
+                        self.advance_floats(control)?;
+                        return Ok(false);
+                    }
+                    return Err(Error::limit(
+                        "Floating margins or unbreakable content exceed page height",
+                    ));
                 };
-                let flow = PendingFloat {
-                    node,
-                    side: style.float_side,
-                    edge,
-                    x: box_x,
-                    width: outer_w,
-                    containing_x: avail_x,
-                    containing_width: avail_w,
-                    remaining: height + pt + pb,
-                    checkpoint: None,
-                    finished: false,
-                };
-                if y >= self.block_capacity() - 0.01 && !self.pending_floats.is_empty() {
-                    self.pending_floats.push(flow);
-                    return Ok(());
-                }
-                return self.float_fragment(flow, y, control);
+                slice = next;
             }
-            // The parent already resolved max-width against the containing
-            // block, not the smaller width assigned to the float.
-            st.width = CssLength::Px(w);
-            st.max_width = CssLength::Auto;
-            st.float_side = FloatSide::None;
-            st.clear_side = ClearSide::None;
-            st.margin = [0.0; 4];
-            let outer = std::mem::take(&mut self.floats);
-            let budget = self.float_budget;
-            self.float_budget = budget.saturating_sub(outer.len() + 1);
-            self.float_depth += 1;
-            self.cursor_block = box_y;
-            let result = self.layout_in_flow(node, box_x, outer_w, &st, control);
-            let end = self
-                .floats
-                .iter()
-                .fold(self.cursor_block, |pos, f| pos.max(f.end_pos));
-            height = (end - box_y - pt - pb).max(height).max(0.0);
-            self.float_depth -= 1;
-            self.float_budget = budget;
-            self.floats = outer;
-            result?;
+            let block = slice.fragment.as_ref().map_or(0., |f| f.block);
+            height = mt + block + if slice.finished { mb } else { 0. };
         }
-        if self.page == saved_page {
-            self.cursor_block = saved_cursor;
-            self.floats.push(FloatRect {
-                side: style.float_side,
-                start_pos: y,
-                end_pos: y + (mt + pt + height + pb + mb).max(1.0),
-                edge: if style.float_side == FloatSide::Left {
-                    x + w + extras
-                } else {
-                    x
-                },
+        let Some(fragment) = slice.fragment.take() else {
+            return Err(Error::format("Floating fragment made no progress"));
+        };
+        let (mut left, space, _) = self.space_at(y, height, x, width);
+        if pending > 0. && y <= self.cursor_block && pending > space - outer + 0.001 {
+            self.flush_batch(self.frames.len() - 2, true, control)?;
+            return Ok(false);
+        }
+        if st.float_side == FloatSide::Right {
+            left += (space - outer).max(0.);
+        }
+        self.open_page_at(node);
+        self.paste(fragment, node, left + ml, y + mt);
+        if height > 0. {
+            self.add_float(st.float_side, left, y, outer, height);
+        }
+        // The surrounding flow continues behind the whole float.
+        let end = self.source.end(node).unwrap_or_default();
+        self.last_offset = self.last_offset.max(end);
+        if !slice.finished {
+            self.pending_floats.push(PendingFloat {
+                side: st.float_side,
+                unit,
+                outer,
+                margins: [ml, mb],
+                x,
+                width,
+                inset: self.open_bottom_inset(),
+                cursor: slice.cursor,
             });
-            self.float_peak = self.float_peak.max(self.floats.len());
         }
-        self.take_source_error()
+        self.take_source_error()?;
+        Ok(true)
     }
 }
 
@@ -345,34 +414,53 @@ impl FlowBuilder<'_> {
 // flow lets a pager seek or roll back without retaining the previous pages.
 #[derive(Clone)]
 pub(super) struct PendingFloat {
-    node: usize,
     side: FloatSide,
-    edge: f32,
+    unit: Unit,
+    outer: f32,
+    /// Inline start and block end margins. The block start is consumed.
+    margins: [f32; 2],
     x: f32,
     width: f32,
-    containing_x: f32,
-    containing_width: f32,
-    remaining: f32,
-    pub(super) checkpoint: Option<Arc<FlowCheckpoint>>,
-    finished: bool,
+    /// Padding below the blocks which contained the float.
+    inset: f32,
+    pub(super) cursor: Arc<FlowCheckpoint>,
 }
 
 impl PendingFloat {
     fn nested_count(&self) -> usize {
-        self.checkpoint.as_ref().map_or(0, |cp| {
-            cp.pending_floats.iter().map(|f| 1 + f.nested_count()).sum()
-        })
+        self.cursor
+            .pending_floats
+            .iter()
+            .map(|f| 1 + f.nested_count())
+            .sum()
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.checkpoint
+        FlowBuilder::checkpoint_memory(&self.cursor)
+    }
+}
+
+/// A table next to a float, which keeps its columns on every page.
+#[derive(Clone)]
+pub(super) struct BesideTable {
+    unit: Unit,
+    x: f32,
+    width: f32,
+    /// Narrowest and preferred border box.
+    bounds: [f32; 2],
+    pub(super) cursor: Option<Arc<FlowCheckpoint>>,
+}
+
+impl BesideTable {
+    pub(super) fn bytes(&self) -> usize {
+        self.cursor
             .as_deref()
             .map_or(0, FlowBuilder::checkpoint_memory)
     }
 }
 
 impl FlowBuilder<'_> {
-    fn live_float_count(&self) -> usize {
+    pub(super) fn live_float_count(&self) -> usize {
         self.floats.len().max(self.pending_floats.len())
             + self
                 .pending_floats
@@ -391,65 +479,80 @@ impl FlowBuilder<'_> {
                 self.source.text_len() as u64,
             )?;
         }
-        let pending = std::mem::take(&mut self.pending_floats);
         self.new_page();
-        for mut f in pending {
-            let st = self.source.style(f.node);
-            let (ml, mr) = (st.margin[3].max(0.0), st.margin[1].max(0.0));
-            let (left, space, next) = self.space_at(
-                0.0,
-                self.block_capacity(),
-                f.containing_x,
-                f.containing_width,
-            );
-            if next.is_some() && space + 0.01 < f.width + ml + mr {
-                self.pending_floats.push(f);
-                continue;
-            }
-            if f.side == FloatSide::Left {
-                f.x = left + ml;
-                f.edge = f.x + f.width + mr;
-            } else {
-                f.x = left + space - f.width - mr;
-                f.edge = f.x - ml;
-            }
-            self.float_fragment(f, 0.0, control)?;
+        // The extent of a local context can still change before its next
+        // page is requested. The caller suspends its own content as well.
+        self.floats_due = true;
+        if self.streaming {
+            Ok(())
+        } else {
+            self.resume_due(control)
+        }
+    }
+
+    /// Continue the floats of the previous page before any other content.
+    pub(super) fn resume_due(&mut self, control: Option<&Control<'_>>) -> Result<()> {
+        if std::mem::take(&mut self.floats_due) {
+            self.resume_floats(control)?;
         }
         Ok(())
     }
 
-    pub(super) fn wait_for_float(
-        &self,
-        clear: ClearSide,
-        st: &ComputedStyle,
-        x: f32,
-        width: f32,
-    ) -> bool {
-        if self.pending_floats.is_empty() {
-            return false;
+    /// Continue unfinished floats at the top of a new page.
+    fn resume_floats(&mut self, control: Option<&Control<'_>>) -> Result<()> {
+        let mut index = 0;
+        while index < self.pending_floats.len() {
+            check_cancelled(control)?;
+            let flow = self.pending_floats[index].clone();
+            let bottom = self.block_capacity() - flow.inset;
+            let slot = self.float_slot(flow.outer, 1., ClearSide::None, flow.x, flow.width)?;
+            let Some((_, y)) = slot else {
+                break;
+            };
+            let [ml, mb] = flow.margins;
+            let cursor = Some(&flow.cursor);
+            let slice = self.flow_fragment(flow.unit, cursor, bottom - y, mb, false, control)?;
+            let Some(slice) = slice else {
+                if y > 0.001 {
+                    break;
+                }
+                return Err(Error::limit(
+                    "Float continuation cannot fit its first unbreakable item",
+                ));
+            };
+            if let Some(fragment) = slice.fragment {
+                let height = fragment.block + if slice.finished { mb } else { 0. };
+                let (mut left, space, _) = self.space_at(y, height, flow.x, flow.width);
+                if flow.side == FloatSide::Right {
+                    left += (space - flow.outer).max(0.);
+                }
+                // A line which did not fit was already read. Otherwise the
+                // page starts where the previous one stopped reading.
+                let read = flow.cursor.last_offset;
+                let start = fragment.layout.pages.first().map_or(read, |p| p.start);
+                self.open_page(if flow.cursor.resume.is_some() {
+                    read.max(start)
+                } else {
+                    read
+                });
+                self.paste(fragment, flow.unit.node, left + ml, y);
+                if height > 0. {
+                    self.add_float(flow.side, left, y, flow.outer, height);
+                }
+            }
+            if slice.finished {
+                self.pending_floats.remove(index);
+            } else {
+                self.pending_floats[index].cursor = slice.cursor;
+                index += 1;
+            }
         }
-        if self.pending_floats.iter().any(|f| {
-            matches!(
-                (clear, f.side),
-                (ClearSide::Both, _)
-                    | (ClearSide::Left, FloatSide::Left)
-                    | (ClearSide::Right, FloatSide::Right)
-            )
-        }) {
-            return true;
-        }
-        if st.display != CssDisplay::Table {
-            return false;
-        }
-        let need = match st.width {
-            CssLength::Px(v) => v,
-            CssLength::Percent(p) => width * p / 100.0,
-            CssLength::Auto => return false,
-        };
-        let (_, space, next) =
-            self.space_at(self.cursor_block, st.font_size * st.line_height, x, width);
-        space + 0.01 < need.min(width)
-            && next.is_some_and(|pos| pos >= self.block_capacity() - 0.01)
+        Ok(())
+    }
+
+    /// Whether an unfinished float on the cleared side needs another page.
+    pub(super) fn wait_for_float(&self, clear: ClearSide) -> bool {
+        self.pending_floats.iter().any(|f| clears(clear, f.side))
     }
 
     pub(super) fn clear_pending(
@@ -457,212 +560,167 @@ impl FlowBuilder<'_> {
         clear: ClearSide,
         control: Option<&Control<'_>>,
     ) -> Result<()> {
-        while self.pending_floats.iter().any(|f| {
-            matches!(
-                (clear, f.side),
-                (ClearSide::Both, _)
-                    | (ClearSide::Left, FloatSide::Left)
-                    | (ClearSide::Right, FloatSide::Right)
-            )
-        }) {
+        while self.wait_for_float(clear) {
             self.advance_floats(control)?;
         }
         self.clear_floats(clear);
         Ok(())
     }
 
-    fn float_fragment(
-        &mut self,
-        mut flow: PendingFloat,
-        mut top: f32,
+    /// Open a table as an independent context next to the current floats.
+    pub(super) fn beside_table(
+        &self,
+        node: usize,
+        x: f32,
+        width: f32,
+        st: &ComputedStyle,
         control: Option<&Control<'_>>,
-    ) -> Result<()> {
-        check_cancelled(control)?;
-        let cap = self.block_capacity();
-        let style = self.source.style(flow.node).clone();
-        let first = flow.checkpoint.is_none() && !flow.finished;
-        let mut y = if first {
-            top + style.margin[0].max(0.0)
+    ) -> Result<BesideTable> {
+        let place = self.placed_box(st, width);
+        let [mt, mr, mb, ml] = place.margin;
+        let available = width - ml - mr;
+        if available < 1. {
+            return Err(Error::limit("Table margins leave no inline extent"));
+        }
+        let (mut minimum, mut preferred) = if let Some(declared) = place.declared {
+            (declared, declared)
         } else {
-            top
+            self.preferred_box(node, width, control)?
         };
-        let mut used = flow.remaining.min((cap - y).max(0.0));
-        let mut fragment = None;
-        let mut translation = 0.;
-        if !flow.finished {
-            // Probe only one page. A short float is a single placement,
-            // even if its first line would fit in the current page. Reuse
-            // the probe directly unless a tall float needs a smaller slice.
-            let mut probe =
-                first && top > 0. && self.has_page_content() && self.live_float_count() == 0;
-            loop {
-                let origin = if probe { 0. } else { y };
-                let mut config = self.config.clone();
-                config.page.margin = 0.0;
-                config.page.width = flow.width.max(1.0);
-                config.page.height = cap;
-                let mut sub = self.sub_builder(config, WritingMode::HorizontalTb);
-                sub.float_depth = self.float_depth + 1;
-                sub.float_budget = self
-                    .float_budget
-                    .saturating_sub(self.live_float_count() + 1);
-                sub.streaming = true;
-                sub.stream_started = true;
-                sub.allow_breaks = true;
-                if let Some(cp) = flow.checkpoint.take() {
-                    let assets = sub.page_images.take();
-                    sub.restore_checkpoint(Arc::unwrap_or_clone(cp));
-                    sub.page_images = assets;
-                } else {
-                    let mut st = style.clone();
-                    st.height = CssLength::Auto;
-                    st.float_side = FloatSide::None;
-                    st.clear_side = ClearSide::None;
-                    st.width = CssLength::Auto;
-                    st.max_width = CssLength::Auto;
-                    st.margin = [0.0; 4];
-                    st.background = 0;
-                    st.page_break_before = false;
-                    st.page_break_after = false;
-                    for (pad, pct) in st.padding.iter_mut().zip(st.padding_pct) {
-                        if let Some(p) = pct {
-                            *pad = self.content_w * p / 100.0;
-                        }
-                    }
-                    // The parent has already consumed the float margins and
-                    // resolved padding. A break at its local top is a no-op.
-                    st.margin_pct = [0.; 4];
-                    st.padding_pct = [None; 4];
-                    sub.fragment_top = origin;
-                    sub.cursor_block = origin;
-                    sub.frames.push(FlowFrame {
-                        node: flow.node,
-                        avail_x: 0.0,
-                        avail_w: flow.width,
-                        inner_x: 0.0,
-                        inner_w: 0.0,
-                        st,
-                        phase: FramePhase::Enter,
-                        start_page: 0,
-                        start_pos: 0.0,
-                        min_block_size: 0.0,
-                        pad_b: 0.0,
-                        mb: 0.0,
-                        ml: 0.0,
-                        mr: 0.0,
-                        has_open_box: false,
-                        title_seen: true,
-                        inline_batch: Vec::new(),
-                    });
-                }
-                let page = sub.advance_page(control)?;
-                let extent = sub
-                    .floats
-                    .iter()
-                    .fold(sub.cursor_block, |end, f| end.max(f.end_pos))
-                    - origin;
-                if probe {
-                    let height = flow.remaining.max(extent);
-                    let mt = style.margin[0].max(0.);
-                    let mb = style.margin[2].max(0.);
-                    if !sub.final_emitted || mt + height + mb > cap + 0.01 {
-                        probe = false;
-                        continue;
-                    }
-                    drop(sub);
-                    if y + height + mb > cap {
-                        self.advance_floats(control)?;
-                        top = 0.;
-                        y = mt;
-                    }
-                    translation = y;
-                    flow.finished = true;
-                    used = height;
-                } else {
-                    flow.finished = sub.final_emitted;
-                    if flow.finished {
-                        used = used.max(extent);
-                    } else {
-                        used = cap - y;
-                        flow.checkpoint = Some(Arc::new(sub.checkpoint()));
-                    }
-                }
-                fragment = page;
-                break;
+        if let Some(limit) = place.limit {
+            minimum = minimum.min(limit);
+            preferred = preferred.min(limit);
+        }
+        let minimum = minimum.min(available).max(1.);
+        let preferred = preferred.min(available).max(minimum);
+        let fixed = if self.allow_breaks && self.has_orthogonal_flow(node) {
+            let fixed = self.flow_room() - mt - mb;
+            if fixed < 1. {
+                return Err(Error::limit("Table margins leave no orthogonal viewport"));
             }
-        }
-        flow.remaining = (flow.remaining - used).max(0.0);
-        if flow.remaining > 0.01 {
-            let bottom = style.padding[2].max(0.0) + border_width(style.borders[2]);
-            if bottom >= cap - 0.01 {
-                return Err(Error::limit("Float insets leave no usable page height"));
-            }
-            flow.remaining += bottom;
-        }
-        let more = !flow.finished || flow.remaining > 0.01;
-        let end = (y + used).min(cap);
-        // A nested table can start before its first glyph. A continuation
-        // consisting only of a declared height still owns the float's range.
-        // The local pager shares the document, so clip its final end to the
-        // float before merging it with the main flow.
-        if let (Some(start), Some(limit)) =
-            (self.source.start(flow.node), self.source.end(flow.node))
-        {
-            let fragment_page = fragment.as_ref().and_then(|layout| layout.pages.first());
-            let lo = fragment_page.map_or(start, |p| p.start.max(start));
-            let hi = fragment_page.map_or(limit, |p| p.end.min(limit));
-            let pi = self.current_page_index();
-            self.open_page(lo);
-            let page = &mut self.pages[pi];
-            page.start = page.start.min(lo);
-            page.end = page.end.max(hi);
-        }
-        if (style.background != 0 || style.borders.iter().any(|b| border_width(*b) > 0.0))
-            && end > y
-        {
-            let saved = self.cursor_block;
-            self.cursor_block = end;
-            self.finalize_open_block(
-                &OpenBlockBox {
-                    node: flow.node,
-                    inline_start: flow.x,
-                    inline_size: flow.width,
-                    start_pos: y,
-                    box_insert_at: self.boxes.len(),
-                    st: style.clone(),
-                },
-                !more || can_use_compact_border(style.borders).is_some(),
-            );
-            self.cursor_block = saved;
-        }
-        if let Some(mut layout) = fragment {
-            layout
-                .boxes
-                .retain(|b| b.node != flow.node || b.kind != BoxKind::Block);
-            self.append_fragment(layout, flow.x, translation);
-        }
-        self.floats.push(FloatRect {
-            side: flow.side,
-            edge: flow.edge,
-            start_pos: top,
-            end_pos: if more {
-                cap
-            } else {
-                (end + style.margin[2].max(0.0)).max(top + 1.0)
+            Some(fixed)
+        } else {
+            None
+        };
+        Ok(BesideTable {
+            unit: Unit {
+                node,
+                inline: minimum,
+                basis: width,
+                fixed,
             },
-        });
-        self.float_peak = self.float_peak.max(self.floats.len());
-        if more {
-            if flow.remaining > 1_000_000.0 {
-                return Err(Error::limit("Floating block exceeds layout extent"));
-            }
-            self.pending_floats.push(flow);
-        }
-        Ok(())
+            x,
+            width,
+            bounds: [minimum, preferred],
+            cursor: None,
+        })
     }
 
-    pub(super) fn append_fragment(&mut self, layout: Layout, x: f32, y: f32) {
-        let (dx, dy) = (self.margin + x, self.margin + y);
+    /// Place the next fragment of a table in one rectangle clear of floats.
+    /// Returns `false` if the table continues on another page.
+    pub(super) fn step_beside(
+        &mut self,
+        mut table: BesideTable,
+        control: Option<&Control<'_>>,
+    ) -> Result<bool> {
+        let node = table.unit.node;
+        let st = self.source.style(node).clone();
+        let place = self.placed_box(&st, table.width);
+        let [mut mt, mr, mb, ml] = place.margin;
+        let (x, width) = (table.x, table.width);
+        let [minimum, widest] = table.bounds;
+        let first = table.cursor.is_none();
+        if !first {
+            mt = 0.;
+        }
+        let narrowest = if first { minimum } else { table.unit.inline } + ml + mr;
+        let mut preferred = widest;
+        self.corridor(x, width, 1., narrowest);
+        let mut y = self.cursor_block;
+        for _ in 0..RETRIES {
+            check_cancelled(control)?;
+            let (_, room, next) = self.space_at(y, 1., x, width);
+            let inline = if first {
+                preferred.min(room - ml - mr).max(minimum)
+            } else {
+                table.unit.inline
+            };
+            let outer = inline + ml + mr;
+            if room + 0.001 < outer
+                && let Some(end) = next
+            {
+                y = end;
+                preferred = widest;
+                continue;
+            }
+            let budget = self.flow_room() - y - mt;
+            let automatic = first && place.declared.is_none();
+            let shrunk = automatic && !self.floats.is_empty() && inline + 0.001 < widest;
+            let unit = Unit {
+                inline,
+                ..table.unit
+            };
+            let slice = if self.allow_breaks && budget < 1. {
+                None
+            } else {
+                let cursor = table.cursor.as_ref();
+                let slice = self.flow_fragment(unit, cursor, budget, mb, shrunk, control)?;
+                if slice.is_none() && y <= 0.001 && !shrunk {
+                    self.unfit = true;
+                    return Err(Error::limit(
+                        "Table fragment contains an item larger than a page",
+                    ));
+                }
+                slice
+            };
+            let Some(mut slice) = slice else {
+                self.beside = Some(table);
+                self.advance_floats(control)?;
+                return Ok(false);
+            };
+            let Some(fragment) = slice.fragment.take() else {
+                return Ok(true);
+            };
+            let height = mt + fragment.block + if slice.finished { mb } else { 0. };
+            let (mut left, room, next) = self.space_at(y, height, x, width);
+            if room + 0.001 < outer {
+                let Some(end) = next else {
+                    return Err(Error::limit(
+                        "Table fragment exceeds its containing inline extent",
+                    ));
+                };
+                // Retry a narrower automatic table before committing columns.
+                if automatic && room >= narrowest - 0.001 {
+                    preferred = preferred.min(room - ml - mr).max(minimum);
+                } else {
+                    y = end;
+                    preferred = widest;
+                }
+                continue;
+            }
+            if place.auto_start {
+                left += (room - outer).max(0.) / if place.auto_end { 2. } else { 1. };
+            }
+            self.open_page_at(node);
+            self.paste(fragment, node, left + ml, y + mt);
+            self.cursor_block = y + height;
+            if slice.finished {
+                let end = self.source.end(node).unwrap_or_default();
+                self.last_offset = self.last_offset.max(end);
+                self.pending_break_after |= st.page_break_after && self.allow_breaks;
+                return Ok(true);
+            }
+            table.unit = unit;
+            table.cursor = Some(slice.cursor);
+            self.beside = Some(table);
+            self.advance_floats(control)?;
+            return Ok(false);
+        }
+        Err(Error::limit("Table BFC fitting retry limit exceeded"))
+    }
+
+    /// Copy a finished layout to physical page coordinates.
+    pub(super) fn append_fragment(&mut self, layout: Layout, dx: f32, dy: f32) {
         let glyph_start = self.glyphs.len();
         let line_start = self.lines.len();
         if let Some(page) = layout.pages.first() {

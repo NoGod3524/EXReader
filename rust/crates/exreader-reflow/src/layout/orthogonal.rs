@@ -42,7 +42,7 @@ impl FlowBuilder<'_> {
         origin: f32,
         available: f32,
         control: Option<&Control<'_>>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if self.context_depth >= 8 {
             return Err(Error::limit("Writing-mode context nesting limit exceeded"));
         }
@@ -84,6 +84,7 @@ impl FlowBuilder<'_> {
         };
         if self.cursor_block + block > self.block_capacity() + 0.01 && self.has_page_content() {
             self.advance_floats(control)?;
+            return Ok(false);
         }
         let mut config = self.config.clone();
         config.page.width = width;
@@ -108,25 +109,9 @@ impl FlowBuilder<'_> {
                 wrapper.padding = [0.; 4];
                 wrapper.borders = [BorderSide::default(); 4];
                 wrapper.background = 0;
-                sub.frames.push(FlowFrame {
-                    node,
-                    avail_x: 0.,
-                    avail_w: if inner.is_vertical() { height } else { width },
-                    inner_x: 0.,
-                    inner_w: 0.,
-                    st: wrapper,
-                    phase: FramePhase::Enter,
-                    start_page: 0,
-                    start_pos: 0.,
-                    min_block_size: 0.,
-                    pad_b: 0.,
-                    mb: 0.,
-                    ml: 0.,
-                    mr: 0.,
-                    has_open_box: false,
-                    title_seen: true,
-                    inline_batch: Vec::new(),
-                });
+                let mut frame = FlowFrame::new(node, 0., sub.inline_capacity(), wrapper);
+                frame.title_seen = true;
+                sub.frames.push(frame);
             }
             check_cancelled(control)?;
             let Some(fragment) = sub.advance_page(control)? else {
@@ -184,7 +169,7 @@ impl FlowBuilder<'_> {
                     );
                 }
             }
-            self.append_fragment(fragment, x + pl, y + pt);
+            self.append_fragment(fragment, self.margin + x + pl, self.margin + y + pt);
             // Restrict a split wrapper to the source visible in this
             // fragment, just as sealing a streamed page does.
             let page = self.pages[self.current_page_index()];
@@ -209,14 +194,12 @@ impl FlowBuilder<'_> {
                     checkpoint,
                 });
                 self.advance_floats(control)?;
-                return Ok(());
+                return Ok(false);
             }
             cp = Some(checkpoint);
             self.advance_floats(control)?;
         }
-        if st.page_break_after && self.has_page_content() {
-            self.advance_floats(control)?;
-        }
-        Ok(())
+        self.pending_break_after |= st.page_break_after && self.allow_breaks;
+        Ok(true)
     }
 }

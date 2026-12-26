@@ -382,22 +382,29 @@ fn table_dimension_limits() {
 }
 
 #[test]
-fn float_budget_covers_the_row_and_its_surroundings() {
+fn float_budget_counts_live_floats_of_a_formatting_context() {
     let cfg = config(520.0, 100.0, 10.0, RESET);
-    let float = "<div style=\"float:left;width:1px\"></div>";
+    let float = |text: &str| format!("<div style=\"float:left;width:1px\">{text}</div>");
     let row = |counts: &[usize]| {
         let cells = counts.iter().fold(String::new(), |mut cells, &n| {
-            write!(cells, "<td>{}</td>", float.repeat(n)).expect("write cell");
+            write!(cells, "<td>{}</td>", float("").repeat(n)).expect("write cell");
             cells
         });
         format!("<tr>{cells}</tr>")
     };
     let error = |body: &str| try_layout(&format!("{body}<p>After</p>"), &cfg).err();
 
-    assert!(error(&format!("<table>{}</table>", row(&[64, 64]))).is_none());
-    // Rows are independent, and so are floats that have ended.
-    assert!(error(&format!("<table>{}{}</table>", row(&[128]), row(&[128]))).is_none());
-    let sequential = "<div style=\"float:left;width:1px\"></div><p style=\"clear:both\">x</p>";
+    // An empty float occupies nothing, so it never becomes a live one.
+    for body in [
+        float("").repeat(129),
+        format!("<table>{}{}</table>", row(&[128]), row(&[128])),
+        format!("<table>{}</table>", row(&[64, 64, 1])),
+        format!("{}<table>{}</table>", float(""), row(&[64, 64])),
+    ] {
+        assert!(error(&body).is_none());
+    }
+    // Neither does a float which has ended count any longer.
+    let sequential = format!("{}<p style=\"clear:both\">x</p>", float("i"));
     assert!(
         error(&format!(
             "<table><tr><td>{}</td></tr></table>",
@@ -406,22 +413,10 @@ fn float_budget_covers_the_row_and_its_surroundings() {
         .is_none()
     );
 
-    for body in [
-        format!("<table>{}</table>", row(&[64, 64, 1])),
-        format!(
-            "<div style=\"float:right;width:1px\"></div><table>{}</table>",
-            row(&[64, 64])
-        ),
-        format!(
-            "<table><tr><td>{}<table>{}</table></td></tr></table>",
-            float.repeat(64),
-            row(&[64, 1])
-        ),
-    ] {
-        let err = error(&body).expect("float limit");
-        assert_eq!(err.status, Status::Limit);
-        assert!(err.message.contains("128 floating cursors"), "{err:?}");
-    }
+    assert!(error(&float("i").repeat(128)).is_none());
+    let err = error(&float("i").repeat(129)).expect("float limit");
+    assert_eq!(err.status, Status::Limit);
+    assert!(err.message.contains("128 floating cursors"), "{err:?}");
 }
 
 #[test]

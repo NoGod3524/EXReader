@@ -455,19 +455,14 @@ fn measure_paragraph_intrinsic(
         if it.is_space {
             min_w = min_w.max(cur_word);
             cur_word = 0.0;
-            if line_started {
-                pending_space += adv;
-            }
+            pending_space += adv;
             continue;
         }
         if idx > 0 && it.break_ok && !it.no_start && !items[idx - 1].no_end {
             min_w = min_w.max(cur_word);
             cur_word = 0.0;
         }
-        if line_started {
-            cur_line += pending_space;
-            pending_space = 0.0;
-        }
+        cur_line += std::mem::take(&mut pending_space);
         if !line_started {
             cur_line += indent;
             cur_word += indent;

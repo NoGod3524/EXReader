@@ -706,34 +706,6 @@ pub(super) fn step_table_streaming(
     Ok(())
 }
 
-/// Measure only the row bands which can intersect a float on this page.
-pub(super) fn occupied_height(
-    parent: &FlowBuilder<'_>,
-    node: usize,
-    width: f32,
-    style: &ComputedStyle,
-    control: Option<&Control<'_>>,
-) -> Result<(f32, f32)> {
-    let mut probe = parent.sub_builder(parent.config.clone(), parent.writing_mode);
-    let Some(cont) = prepare_table(&mut probe, node, 0.0, width, style, control)? else {
-        return Ok((0.0, 0.0));
-    };
-    let cap = parent.block_capacity();
-    let mut height = probe.cursor_block + cont.opening_lead() + cont.closing_trail();
-    let mut row = 0;
-    let mut first = 0.0;
-    while row < cont.grid.rows.len() && height < cap {
-        let end = find_band_end(&cont.grid, row);
-        let band = build_row_band(&probe, &cont, row, end, control)?;
-        height += band.total_h + cont.row_spacing;
-        if row == 0 {
-            first = height;
-        }
-        row = end;
-    }
-    Ok((height.min(cap), first))
-}
-
 fn prepare_table(
     builder: &mut FlowBuilder<'_>,
     table_node: usize,
@@ -1237,6 +1209,7 @@ fn open_table(
     if builder.allow_breaks && builder.cursor_block + lead >= cap {
         if builder.has_page_content() {
             builder.advance_floats(control)?;
+            builder.resume_due(control)?;
         }
         builder.cursor_block = builder.cursor_block.min(cap * 0.5);
         let page = TablePage::begin(builder);

@@ -122,9 +122,10 @@ impl FlowCheckpoint {
             Arc::make_mut(&mut local.checkpoint).compact();
         }
         for pending in &mut self.pending_floats {
-            if let Some(cp) = &mut pending.checkpoint {
-                Arc::make_mut(cp).compact();
-            }
+            Arc::make_mut(&mut pending.cursor).compact();
+        }
+        if let Some(cursor) = self.beside.as_mut().and_then(|t| t.cursor.as_mut()) {
+            Arc::make_mut(cursor).compact();
         }
         if let Some(line) = &mut self.resume
             && line.items.len() >= 256

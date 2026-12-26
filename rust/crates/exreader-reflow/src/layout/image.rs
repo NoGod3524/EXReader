@@ -9,7 +9,7 @@ use super::{
     BOX_IMAGE_PLACEHOLDER, BlockKind, BoxKind, FlowBuilder, LayoutBlock, LayoutBox, OpenBlockBox,
     border_width,
 };
-use crate::css::{ComputedStyle, CssLength, FloatSide, TextAlign};
+use crate::css::{ComputedStyle, CssLength, TextAlign};
 use crate::text::WritingMode;
 
 /// Extent of a missing or undecodable picture.
@@ -95,34 +95,85 @@ impl FlowBuilder<'_> {
         }
     }
 
+    /// Open the box of a picture in normal flow. A picture taller than the
+    /// rest of the page leaves the start of this box behind.
+    pub(super) fn enter_block_image(
+        &mut self,
+        idx: usize,
+        st: &ComputedStyle,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        let frame = &self.frames[idx];
+        let (node, avail_x, avail_w) = (frame.node, frame.avail_x, frame.avail_w);
+        let sides = super::floats::logical_sides(self.writing_mode);
+        self.cursor_block += st.margin[sides[0]].max(0.);
+        let inset = self.image_insets(st);
+        if self.block_needs_break(0., inset[0] + inset[2]) {
+            return self.break_above_frame(idx, control);
+        }
+        let (x, width, boxed) = self.open_image_box(node, avail_x, avail_w, st);
+        let frame = &mut self.frames[idx];
+        (frame.inner_x, frame.inner_w) = (x, width);
+        frame.pad_b = inset[2];
+        frame.mb = st.margin[sides[2]].max(0.);
+        frame.has_open_box = boxed;
+        frame.phase = super::FramePhase::Image;
+        self.stream_frame_image(idx, control)
+    }
+
+    pub(super) fn stream_frame_image(
+        &mut self,
+        idx: usize,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        let frame = &self.frames[idx];
+        let (node, x, width, st) = (frame.node, frame.inner_x, frame.inner_w, frame.st.clone());
+        self.open_page_at(node);
+        if self.place_block_image(node, x, width, &st) {
+            self.frames[idx].phase = super::FramePhase::Exit;
+            return Ok(());
+        }
+        self.advance_floats(control)
+    }
+
+    /// Lay out a picture and its box in one unbroken context.
     pub(super) fn layout_block_image(
         &mut self,
         node: usize,
         avail_x: f32,
         avail_w: f32,
         st: &ComputedStyle,
-        control: Option<&Control<'_>>,
-    ) -> Result<()> {
-        let vertical = self.writing_mode.is_vertical();
-        if vertical && st.float_side != FloatSide::None {
-            return self.vertical_float_image(node, avail_x, avail_w, st, control);
+    ) {
+        let sides = super::floats::logical_sides(self.writing_mode);
+        self.cursor_block += st.margin[sides[0]].max(0.);
+        let inset = self.image_insets(st);
+        let (x, width, boxed) = self.open_image_box(node, avail_x, avail_w, st);
+        self.place_block_image(node, x, width, st);
+        self.cursor_block += inset[2];
+        if boxed && let Some(ob) = self.open_blocks.pop() {
+            self.finalize_open_block(&ob, true);
         }
-        // Block start, inline end, block end and inline start.
-        let sides = match self.writing_mode {
-            WritingMode::HorizontalTb => [0, 1, 2, 3],
-            WritingMode::VerticalRl => [1, 2, 3, 0],
-            WritingMode::VerticalLr => [3, 2, 1, 0],
-        };
-        let margin = sides.map(|i| st.margin[i].max(0.));
-        let inset = sides.map(|i| st.padding[i].max(0.) + border_width(st.borders[i]));
+        self.cursor_block += st.margin[sides[2]].max(0.);
+    }
+
+    fn image_insets(&self, st: &ComputedStyle) -> [f32; 4] {
+        super::floats::logical_sides(self.writing_mode)
+            .map(|i| st.padding[i].max(0.) + border_width(st.borders[i]))
+    }
+
+    fn open_image_box(
+        &mut self,
+        node: usize,
+        avail_x: f32,
+        avail_w: f32,
+        st: &ComputedStyle,
+    ) -> (f32, f32, bool) {
+        let vertical = self.writing_mode.is_vertical();
+        let margin = super::floats::logical_sides(self.writing_mode).map(|i| st.margin[i].max(0.));
+        let inset = self.image_insets(st);
         let around = margin[1] + margin[3] + inset[1] + inset[3];
         let mut x = avail_x + margin[3] + inset[3];
         let mut width = (avail_w - around).max(1.);
-
-        self.cursor_block += margin[0];
-        if self.block_needs_break(0., inset[0] + inset[2]) {
-            self.advance_floats(control)?;
-        }
         self.open_page_at(node);
         if !self.floats.is_empty() {
             let cap = self.block_capacity();
@@ -150,7 +201,19 @@ impl FlowBuilder<'_> {
             });
         }
         self.cursor_block += inset[0];
-        let room = (self.block_capacity() - self.open_bottom_inset()).max(1.);
+        (x, width, boxed)
+    }
+
+    /// Place the picture itself, or return `false` to continue on a new page.
+    fn place_block_image(
+        &mut self,
+        node: usize,
+        mut x: f32,
+        width: f32,
+        st: &ComputedStyle,
+    ) -> bool {
+        let sides = super::floats::logical_sides(self.writing_mode);
+        let room = self.flow_room().max(1.);
         let left = room - self.cursor_block;
         // A leading margin must not push an otherwise empty cover to a new
         // page. A picture following other content keeps its size and moves.
@@ -159,34 +222,27 @@ impl FlowBuilder<'_> {
         } else {
             room
         };
+        let vertical = self.writing_mode.is_vertical();
         let size = self.image_size(node, st, vertical, width, room, fit);
-        if size.block > 0. {
-            if size.block > left + 0.01 && self.can_break_page() {
-                self.advance_floats(control)?;
-                self.open_page_at(node);
+        if size.block <= 0. {
+            return true;
+        }
+        if size.block > left + 0.01 && self.can_break_page() {
+            return false;
+        }
+        let free = (width - size.inline).max(0.);
+        x += if st.margin_auto[sides[3]] {
+            free / if st.margin_auto[sides[1]] { 2. } else { 1. }
+        } else {
+            match st.text_align {
+                TextAlign::Center => free / 2.,
+                TextAlign::Right => free,
+                _ => 0.,
             }
-            let free = (width - size.inline).max(0.);
-            x += if st.margin_auto[sides[3]] {
-                free / if st.margin_auto[sides[1]] { 2. } else { 1. }
-            } else {
-                match st.text_align {
-                    TextAlign::Center => free / 2.,
-                    TextAlign::Right => free,
-                    _ => 0.,
-                }
-            };
-            self.push_image(node, x, size);
-            self.cursor_block += size.block;
-        }
-        self.cursor_block += inset[2];
-        if boxed && let Some(ob) = self.open_blocks.pop() {
-            self.finalize_open_block(&ob, true);
-        }
-        self.cursor_block += margin[2];
-        if st.page_break_after && self.allow_breaks {
-            self.request_block_break(node, control)?;
-        }
-        Ok(())
+        };
+        self.push_image(node, x, size);
+        self.cursor_block += size.block;
+        true
     }
 
     // Neither text nor another picture precedes this one on the page.
@@ -200,7 +256,7 @@ impl FlowBuilder<'_> {
                 .any(|b| b.kind == BoxKind::Image)
     }
 
-    fn push_image(&mut self, node: usize, inline: f32, size: ImageSize) {
+    pub(super) fn push_image(&mut self, node: usize, inline: f32, size: ImageSize) {
         let vertical = self.writing_mode.is_vertical();
         let (x, y) = match self.writing_mode {
             WritingMode::HorizontalTb => (inline, self.cursor_block),
