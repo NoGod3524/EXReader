@@ -89,7 +89,7 @@ jobs:
           echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
           echo "$sdk/platform-tools" >> "$GITHUB_PATH"
           echo "$sdk/emulator" >> "$GITHUB_PATH"
-          printf 'y\n%.0s' {1..100} | "$sdk/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          printf 'y\n%.0s' {1..100} | "$sdk/cmdline-tools/latest/bin/sdkmanager" --licenses
           "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools" \
             "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" \
             "ndk;${EXR_ANDROID_NDK}" "emulator" "system-images;android-34;default;x86_64"
@@ -219,23 +219,28 @@ jobs:
             build_module "$abi" preferences apps/reader/preferences
 
             sdk="$base/sdk-stage"
-            engine="$(ls "$sdk"/lib/libexreader.so.3.*.* 2>/dev/null | sort | tail -n 1 || true)"
-            if [ -z "$engine" ] || [ ! -f "$engine" ]; then
-              engine="$(ls "$sdk"/lib/libexreader.so.*.* 2>/dev/null | sort | tail -n 1 || true)"
+            engine=
+            for candidate in "$sdk"/lib/libexreader.so.3.*.* "$sdk"/lib/libexreader.so.*.* "$sdk"/lib/libexreader.so; do
+              if [ -f "$candidate" ]; then
+                engine="$candidate"
+                break
+              fi
+            done
+            if [ -z "$engine" ]; then
+              echo "expected=SDK shared library actual=none candidate=$sdk/lib/libexreader.so*" >&2
+              exit 1
             fi
-            if [ -z "$engine" ] || [ ! -f "$engine" ]; then
-              engine="$sdk/lib/libexreader.so"
-            fi
-            test -f "$engine"
             test -f "$sdk/lib/libexreader_jni.so"
-            soname="$(patchelf --print-soname "$engine" 2>/dev/null || true)"
+            soname="$(patchelf --print-soname "$engine")"
             if [ -n "$soname" ] && [ "$soname" != "libexreader.so" ]; then
               patchelf --set-soname libexreader.so "$engine"
             fi
-            for old in $(patchelf --print-needed "$sdk/lib/libexreader_jni.so" \
-                | grep -E '^libexreader\.so\.[0-9]' || true); do
-              patchelf --replace-needed "$old" libexreader.so "$sdk/lib/libexreader_jni.so"
-            done
+            needed="$(patchelf --print-needed "$sdk/lib/libexreader_jni.so")"
+            while IFS= read -r old; do
+              if [[ "$old" == libexreader.so.[0-9]* ]]; then
+                patchelf --replace-needed "$old" libexreader.so "$sdk/lib/libexreader_jni.so"
+              fi
+            done <<< "$needed"
             if [ "$engine" != "$sdk/lib/libexreader.so" ] \
                 && [ ! "$engine" -ef "$sdk/lib/libexreader.so" ]; then
               cp --remove-destination "$engine" "$sdk/lib/libexreader.so"
@@ -289,7 +294,7 @@ jobs:
           set -euo pipefail
           ws="$PWD/build/exreader-2"
           base="$ws/arm64-v8a"
-          rm -f examples/android/app/src/main/jniLibs/x86_64/*.so || true
+          rm -f examples/android/app/src/main/jniLibs/x86_64/*.so
           mkdir -p examples/android/app/src/main/jniLibs/arm64-v8a
           cp "$base/jni-libs/libexreader.so" "$base/jni-libs/libexreader_jni.so" \
             examples/android/app/src/main/jniLibs/arm64-v8a/

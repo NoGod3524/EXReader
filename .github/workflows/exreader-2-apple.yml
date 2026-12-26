@@ -154,7 +154,7 @@ jobs:
           grep -q arm64 build/apple2/logs/macos-arch.txt
           grep -q x86_64 build/apple2/logs/macos-arch.txt
           codesign --verify --deep --strict "$app"
-          codesign -dv --verbose=2 "$app" > build/apple2/logs/macos-codesign.txt 2>&1 || true
+          codesign -dv --verbose=2 "$app" 2>&1 | tee build/apple2/logs/macos-codesign.txt
           codesign -d --entitlements :- "$app" > build/apple2/logs/macos-entitlements.plist 2>/dev/null
           grep -q 'com.apple.security.app-sandbox' build/apple2/logs/macos-entitlements.plist
           grep -q 'com.apple.security.files.user-selected.read-write' build/apple2/logs/macos-entitlements.plist
@@ -293,8 +293,12 @@ jobs:
           if [ -f build/apple2/sdk-sim/include/exreader.h ]; then
             sdk_prefix="$PWD/build/apple2/sdk-sim"
           else
-            header="$(find build/apple2/sdk-sim -path '*/include/exreader.h' -print -quit)"
-            test -n "$header"
+            root="build/apple2/sdk-sim"
+            header="$(find "$root" -type f -path '*/include/exreader.h' -print -quit)"
+            if [ -z "$header" ]; then
+              echo "expected=SDK header actual=none candidate=$PWD/$root/**/include/exreader.h" >&2
+              exit 1
+            fi
             sdk_prefix="$(cd "$(dirname "$header")/.." && pwd)"
           fi
           echo "SDK_SIM=$sdk_prefix" >> "$GITHUB_ENV"
@@ -423,8 +427,12 @@ jobs:
           if [ -f build/apple2/sdk-device/include/exreader.h ]; then
             sdk_prefix="$PWD/build/apple2/sdk-device"
           else
-            header="$(find build/apple2/sdk-device -path '*/include/exreader.h' -print -quit)"
-            test -n "$header"
+            root="build/apple2/sdk-device"
+            header="$(find "$root" -type f -path '*/include/exreader.h' -print -quit)"
+            if [ -z "$header" ]; then
+              echo "expected=SDK header actual=none candidate=$PWD/$root/**/include/exreader.h" >&2
+              exit 1
+            fi
             sdk_prefix="$(cd "$(dirname "$header")/.." && pwd)"
           fi
           echo "SDK_DEVICE=$sdk_prefix" >> "$GITHUB_ENV"
