@@ -372,6 +372,7 @@ typedef struct {
   unsigned alpha_is_shape;
   unsigned intent; /* 8.6.5.8 rendering intent: 0 perceptual, 1 relative, 2 saturation, 3 absolute. */
   const int *image_cover; /* Borrowed device pixel rectangle, for native image callbacks only. */
+  double page[2]; /* Translation of matrix on the whole page. Tracked only for callbacks.page. */
 } exr_pdf_paint_state;
 exr_status exr_pdf_soft_mask_kind(exr_pdf_file *file,uint32_t mask,int *kind,exr_error *error);
 exr_status exr_pdf_soft_mask_build(exr_pdf_file *file,uint32_t mask,const double set_matrix[6],
@@ -411,6 +412,7 @@ typedef struct {
   exr_raster_work *work; /* Shared with the canvas and recursive soft-mask painters. */
   exr_pdf_source_fn source; /* Optional clip-wide procedural shading. */
   unsigned image_coverage; /* Internal fixed bitmap renderer can skip fully overwritten pixels. */
+  const double *page; /* Initial translation before a tile origin was subtracted, or NULL. */
 } exr_pdf_draw_callbacks;
 int exr_pdf_peek_image_cover(const exr_pdf_file *operands,double clip[4],double fill[4]);
 const unsigned char *exr_pdf_content_tail(const exr_pdf_file *arena,size_t *length);

@@ -457,11 +457,13 @@ exr_status exr_canvas_save(exr_canvas *c,exr_error *e) {
   exr_status status=ready(c,e); if(status!=EXR_OK) return status;
   if(c->depth==160) return finish(c,exr_fail(e,EXR_LIMIT,"Canvas clip stack exceeds 160"),e);
   c->saved_blend[c->depth]=c->blend;c->saved_alpha_flags[c->depth]=c->alpha_flags;
+  if(c->partial_tile) memcpy(c->saved_page_clip[c->depth],c->page_clip,sizeof(c->page_clip));
   c->saved[c->depth++]=c->clip; if(c->clip) c->clip->refs++; return exr_fail(e,EXR_OK,"");
 }
 exr_status exr_canvas_restore(exr_canvas *c,exr_error *e) {
   exr_status status=ready(c,e); if(status!=EXR_OK) return status;
   if(!c->depth || (c->layer_depth && c->depth<=c->layers[c->layer_depth-1].depth)) return finish(c,exr_fail(e,EXR_ARGUMENT,"Canvas clip stack underflow"),e);
+  if(c->partial_tile) memcpy(c->page_clip,c->saved_page_clip[c->depth-1],sizeof(c->page_clip));
   unref(c,c->clip); c->blend=c->saved_blend[c->depth-1];c->alpha_flags=c->saved_alpha_flags[c->depth-1];c->clip=c->saved[--c->depth]; c->saved[c->depth]=NULL; return exr_fail(e,EXR_OK,"");
 }
 #define EXR_PATH_CACHE_BUDGET (512u*1024u)
@@ -1483,6 +1485,21 @@ static exr_status dense_clip(exr_canvas *c,const exr_vector_polyline *flat,exr_f
   }
   return status;
 }
+/* Intersect the page clip of a partial tile with the bounds of a clip path.
+   Coverage below half a byte is zero, so a thinner edge column is outside. */
+static void narrow_page_clip(exr_canvas *c,const exr_vector_polyline *path) {
+  double low[2]={INFINITY,INFINITY},high[2]={-INFINITY,-INFINITY};
+  const double origin[2]={(double)c->tile_x+c->offset_x,(double)c->tile_y+c->offset_y};
+  for(size_t i=0;i<path->point_count;i++) {
+    const double p[2]={path->points[i].x,path->points[i].y};
+    for(unsigned k=0;k<2;k++) { low[k]=fmin(low[k],p[k]);high[k]=fmax(high[k],p[k]); }
+  }
+  for(unsigned k=0;k<2;k++) {
+    int *first=c->page_clip+k,*last=first+2;
+    *first=(int)fmin(*last,fmax(*first,floor(low[k]+1./510)+origin[k]));
+    *last=(int)fmax(*first,fmin(*last,ceil(high[k]-1./510)+origin[k]));
+  }
+}
 static exr_status clip_path(exr_canvas *c,const exr_path_segment *segments,size_t count,const double matrix[6],exr_fill_rule rule,int group,exr_error *e) {
   exr_vector_polyline flat={0}; exr_clip_mask *mask=NULL; exr_status status=ready(c,e);
   if(status!=EXR_OK) return status;
@@ -1492,6 +1509,7 @@ static exr_status clip_path(exr_canvas *c,const exr_path_segment *segments,size_
     status=exr_vector_flatten_spare(segments,count,use,.125,&flat,&c->work,&c->control,e,&c->spare_fill); }
   double box[4]; int rectangular=0,full_span=0,identity=0;
   if(status==EXR_OK && !group) {
+    if(c->partial_tile) narrow_page_clip(c,&flat);
     double w=c->bitmap.width,h=c->bitmap.height;
     rectangular=exr_vector_rectangle_bounds(&flat,box);
     if(rectangular && flat.point_count==4) {
@@ -1555,9 +1573,19 @@ static void mark_image(exr_canvas *c,const double m[6]) {
   }
   mark_area(c,left,top,right,bottom);
 }
+/* Sample a cropped tile at the same coordinates as the whole page. Without
+   the painter's page matrix, undo the integer translation. */
+static const exr_image_grid *image_grid(const exr_canvas *c,const double m[6],exr_image_grid *grid) {
+  if(!c->partial_tile || !m) return NULL;
+  double x=c->tile_x,y=c->tile_y;
+  grid->x=(c->page_matrix ? c->page_matrix[4] : m[4]+x)-c->page_grid[0];
+  grid->y=(c->page_matrix ? c->page_matrix[5] : m[5]+y)-c->page_grid[1];
+  grid->left=x+c->offset_x-c->page_grid[0];grid->top=y+c->offset_y-c->page_grid[1];
+  return grid;
+}
 exr_status exr_canvas_image_excluding(exr_canvas *c,const exr_image_layer *image,const double matrix[6],
                                      double alpha,const int cover[4],int packed,exr_error *e) {
-  const double *use;double local[6];
+  const double *use;double local[6];exr_image_grid grid;
   exr_status status=ready(c,e);if(status!=EXR_OK) return status;
   use=shifted(c,matrix,local);
   /* The following Q restores the inherited clip. Any uncertain backdrop or
@@ -1567,7 +1595,7 @@ exr_status exr_canvas_image_excluding(exr_canvas *c,const exr_image_layer *image
      c->group || c->group_depth || c->offset_x || c->offset_y || c->bitmap.channels!=4))
     cover=NULL;
   status=exr_vector_texture_blend_inks(&c->bitmap,image,NULL,use,alpha,c->clip,
-    c->blend,masked_state(c),cover,packed,&c->work,&c->control,e);
+    c->blend,masked_state(c),cover,packed,image_grid(c,matrix,&grid),&c->work,&c->control,e);
   if(status==EXR_OK) mark_image(c,use);
   return finish(c,status,e);
 }
@@ -1575,11 +1603,11 @@ exr_status exr_canvas_image(exr_canvas *c,const exr_image_layer *image,const dou
   return exr_canvas_image_excluding(c,image,matrix,alpha,NULL,0,e);
 }
 exr_status exr_canvas_image_cmyk(exr_canvas *c,const exr_image_layer *image,const exr_bitmap *inks,const double matrix[6],double alpha,exr_error *e) {
-  const double *use;double local[6];exr_status status=ready(c,e);if(status!=EXR_OK) return status;
+  const double *use;double local[6];exr_image_grid grid;exr_status status=ready(c,e);if(status!=EXR_OK) return status;
   if(!inks) return finish(c,exr_fail(e,EXR_ARGUMENT,"Missing native CMYK image samples"),e);
   use=shifted(c,matrix,local);
   status=exr_vector_texture_blend_inks(&c->bitmap,image,inks,use,alpha,c->clip,
-    c->blend,masked_state(c),NULL,0,&c->work,&c->control,e);
+    c->blend,masked_state(c),NULL,0,image_grid(c,matrix,&grid),&c->work,&c->control,e);
   if(status==EXR_OK) mark_image(c,use);
   return finish(c,status,e);
 }
@@ -2380,6 +2408,15 @@ exr_status exr_canvas_set_layer_budget(exr_canvas *c,size_t bytes,exr_error *e) 
 exr_status exr_canvas_begin_layer(exr_canvas *c,double opacity,exr_blend_mode mode,exr_error *e) {
   return exr_canvas_begin_group(c,opacity,mode,EXR_GROUP_ISOLATED|EXR_GROUP_RGB,e);
 }
+/* Follow the whole page's choice of a group buffer. exr_canvas_begin_group
+   crops to the clip when it covers at most half of the parent's pixels. */
+static void begin_page_group(exr_canvas *c,unsigned flags) {
+  int *clip=c->page_clip,*grid=c->page_grid;
+  double area=(double)(clip[2]-clip[0])*(clip[3]-clip[1]);
+  double parent=(double)(grid[2]-grid[0])*(grid[3]-grid[1]);
+  if(!(flags&EXR_GROUP_WHOLE_BUFFER) && area && area<=floor(parent/2)) memcpy(grid,clip,sizeof(c->page_grid));
+  else memcpy(clip,grid,sizeof(c->page_clip));
+}
 exr_status exr_canvas_begin_group(exr_canvas *c,double opacity,exr_blend_mode mode,unsigned flags,exr_error *e) {
   exr_status status=ready(c,e);exr_canvas_layer layer={0};exr_bitmap next;exr_composite_state *state=NULL;unsigned char *pixels;size_t bytes,count;
   size_t region_width,region_height;int region_x=0,region_y=0;
@@ -2481,6 +2518,10 @@ exr_status exr_canvas_begin_group(exr_canvas *c,double opacity,exr_blend_mode mo
   if(!needs_state && count>=4096) layer.damage.band_height=(uint32_t)((region_height+31)/32);
   layer.bitmap=c->bitmap;layer.composite=c->composite;layer.clip=c->clip;layer.pending=c->group;layer.group_depth=c->group_depth;layer.depth=c->depth;
   layer.origin_x=region_x;layer.origin_y=region_y;layer.parent_offset_x=c->offset_x;layer.parent_offset_y=c->offset_y;
+  if(c->partial_tile) {
+    memcpy(layer.page_grid,c->page_grid,sizeof(layer.page_grid));memcpy(layer.page_clip,c->page_clip,sizeof(layer.page_clip));
+    begin_page_group(c,flags);
+  }
   layer.parent_gray_groups=c->gray_groups;
   layer.parent_cmyk_groups=c->cmyk_groups;layer.parent_alpha_flags=c->alpha_flags;
   layer.soft_mask=c->soft_mask;layer.soft_mask_owned=c->soft_mask_owned;
@@ -2506,6 +2547,9 @@ exr_status exr_canvas_end_layer(exr_canvas *c,unsigned commit,exr_error *e) {
   clear_soft_mask(c);
   c->bitmap=layer.bitmap;c->composite=layer.composite;c->clip=layer.clip;c->group=layer.pending;c->group_depth=layer.group_depth;c->blend=layer.parent_blend;
   c->offset_x=layer.parent_offset_x;c->offset_y=layer.parent_offset_y;
+  if(c->partial_tile) {
+    memcpy(c->page_grid,layer.page_grid,sizeof(c->page_grid));memcpy(c->page_clip,layer.page_clip,sizeof(c->page_clip));
+  }
   c->gray_groups=layer.parent_gray_groups;
   c->cmyk_groups=layer.parent_cmyk_groups;c->alpha_flags=layer.parent_alpha_flags;
   c->soft_mask=layer.soft_mask;c->soft_mask_owned=layer.soft_mask_owned;

@@ -71,19 +71,24 @@ static inline void bilinear_sample(const unsigned char *row0,const unsigned char
 #endif
 }
 
-/* Translating a page by an integer tile origin perturbs the last bits of an
-   image coordinate. A sample that lies exactly on a texel or image boundary
-   would then fall on either side of it, so tiles and the whole page disagree.
-   Assign a coordinate within this distance below a boundary to the boundary
-   itself, keeping the half-open [first,last) rule. In unit-square coordinates
-   the tolerance is at most 2e-6 texel; no other sample changes its texel. */
-#define IMAGE_TIE 1e-10
+/* Rounding decides on which side a sample exactly on a texel or image boundary
+   falls. A cropped tile therefore evaluates the whole page's inverse at the
+   whole page's pixel centers instead of translating the image matrix. In every
+   sampler below inv[0..5] is that inverse, and inv[6],inv[7] are the integer
+   coordinates of target pixel (0,0) on its grid. Both are zero for a whole
+   page. Adding them to a pixel index and a quarter offset is exact. */
 static inline int image_outside(double coordinate) {
-  return !(coordinate>=-IMAGE_TIE && coordinate<1-IMAGE_TIE);
+  return !(coordinate>=0 && coordinate<1);
 }
 static inline uint32_t image_texel(double coordinate,unsigned extent) {
-  uint32_t index=(uint32_t)((coordinate+IMAGE_TIE)*extent);
+  uint32_t index=(uint32_t)(coordinate*extent);
   return index<extent ? index : extent-1;
+}
+/* The outermost samples of an axis-aligned rectangle bound all the others. */
+static int finite_axis(const double inv[8],int x0,int y0,int x1,int y1) {
+  double left=x0+inv[6]+.25,right=x1+inv[6]-.25,top=y0+inv[7]+.25,bottom=y1+inv[7]-.25;
+  return isfinite(inv[0]*left+inv[2]*top+inv[4]) && isfinite(inv[0]*right+inv[2]*top+inv[4]) &&
+    isfinite(inv[1]*left+inv[3]*top+inv[5]) && isfinite(inv[1]*left+inv[3]*bottom+inv[5]);
 }
 /* Private previews may retain opaque DeviceGray or DeviceRGB samples.
    Expand just the requested texel, before applying the independent mask. */
@@ -206,23 +211,23 @@ static int nearest_index(double coordinate,unsigned extent) {
 /* Matching, axis-aligned soft masks share the same texel grid. Read the
    mask before the source. Zero mask samples need no source colours.
    At full opacity the matte reversal rounds back to the input byte. */
-static exr_status mask_axis(exr_bitmap *target,const exr_vector_texture *source,const double inv[6],
+static exr_status mask_axis(exr_bitmap *target,const exr_vector_texture *source,const double inv[8],
                             const exr_clip_mask *clip,int x0,int y0,int x1,int y1,
                             int *columns,exr_composite_state *state,size_t cost,
                             exr_raster_work *work,const exr_control *control,exr_error *e) {
   const exr_bitmap *src=&source->bitmap,*mask=&source->mask->bitmap;
   unsigned n=src->channels,mc=mask->channels;
-  double px0=x0+.25,py0=y0+.25;
+  double px0=x0+inv[6]+.25,py0=y0+inv[7]+.25;
   for(int x=x0;x<x1;x++) {
-    columns[2*(x-x0)]=nearest_index(inv[0]*(x+.25)+inv[2]*py0+inv[4],src->width);
-    columns[2*(x-x0)+1]=nearest_index(inv[0]*(x+.75)+inv[2]*py0+inv[4],src->width);
+    columns[2*(x-x0)]=nearest_index(inv[0]*(x+inv[6]+.25)+inv[2]*py0+inv[4],src->width);
+    columns[2*(x-x0)+1]=nearest_index(inv[0]*(x+inv[6]+.75)+inv[2]*py0+inv[4],src->width);
   }
   for(int y=y0;y<y1;y++) {
     if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
     if(!exr_vector_work(work,(size_t)(x1-x0)*cost)) return exr_fail(e,EXR_LIMIT,"Affine image work budget exceeded");
     const unsigned char *cr=exr_clip_row(clip,(size_t)y);
-    int a=nearest_index(inv[1]*px0+inv[3]*(y+.25)+inv[5],src->height);
-    int b=nearest_index(inv[1]*px0+inv[3]*(y+.75)+inv[5],src->height);
+    int a=nearest_index(inv[1]*px0+inv[3]*(y+inv[7]+.25)+inv[5],src->height);
+    int b=nearest_index(inv[1]*px0+inv[3]*(y+inv[7]+.75)+inv[5],src->height);
     int row[2]={a,b};
     unsigned char *dst=target->pixels+(size_t)y*target->stride;
     for(int x=x0;x<x1;x++) {
@@ -282,10 +287,10 @@ __attribute__((noinline))
 #elif defined(_MSC_VER)
 __declspec(noinline)
 #endif
-static exr_status solid_mask_blend(exr_bitmap *target,const exr_bitmap *mask,const double inv[6],
+static exr_status solid_mask_blend(exr_bitmap *target,const exr_bitmap *mask,const double inv[8],
                                   const exr_clip_mask *clip,int x0,int y0,int x1,int y1,int *columns,uint32_t rgb,
                                   const int cover[4],size_t cost,exr_raster_work *work,const exr_control *control,exr_error *e) {
-  double px0=x0+.25,py0=y0+.25;
+  double px0=x0+inv[6]+.25,py0=y0+inv[7]+.25;
   int omit_from=x1,omit_to=x1;
   if(cover) {
     omit_from=cover[0]>x0 ? cover[0] : x0;
@@ -298,12 +303,12 @@ static exr_status solid_mask_blend(exr_bitmap *target,const exr_bitmap *mask,con
   /* The cross terms are zero. Retain the general sampler's expression so
      multiply-add contraction cannot move a tap across a texel boundary. */
   for(int x=x0;x<x1;x++) {
-    columns[2*(x-x0)]=nearest_index(inv[0]*(x+.25)+inv[2]*py0+inv[4],mask->width);
-    columns[2*(x-x0)+1]=nearest_index(inv[0]*(x+.75)+inv[2]*py0+inv[4],mask->width);
+    columns[2*(x-x0)]=nearest_index(inv[0]*(x+inv[6]+.25)+inv[2]*py0+inv[4],mask->width);
+    columns[2*(x-x0)+1]=nearest_index(inv[0]*(x+inv[6]+.75)+inv[2]*py0+inv[4],mask->width);
   }
   for(int y=y0;y<y1;y++) {
-    int y_first=nearest_index(inv[1]*px0+inv[3]*(y+.25)+inv[5],mask->height);
-    int y_second=nearest_index(inv[1]*px0+inv[3]*(y+.75)+inv[5],mask->height);
+    int y_first=nearest_index(inv[1]*px0+inv[3]*(y+inv[7]+.25)+inv[5],mask->height);
+    int y_second=nearest_index(inv[1]*px0+inv[3]*(y+inv[7]+.75)+inv[5],mask->height);
     const unsigned char *first=y_first<0 ? NULL : mask->pixels+(size_t)y_first*mask->stride;
     const unsigned char *second=y_second<0 ? NULL : mask->pixels+(size_t)y_second*mask->stride;
     const unsigned char *coverage=exr_clip_row(clip,(size_t)y);
@@ -383,7 +388,7 @@ static inline uint32_t average_four_rgba(uint32_t a,uint32_t b,uint32_t c,uint32
    loop's expressions. Nearest sums are exact integers in the generic double
    path, so integer accumulation followed by the same divisions is identical.
    Returns 0 when the case does not apply; the generic loop then runs. */
-static int nearest_axis(exr_bitmap *target,const exr_vector_texture *source,const double inv[6],double alpha,
+static int nearest_axis(exr_bitmap *target,const exr_vector_texture *source,const double inv[8],double alpha,
                         const exr_clip_mask *clip,exr_blend_mode mode,int x0,int y0,int x1,int y1,size_t cost,
                         exr_raster_work *work,const exr_control *control,exr_error *e,exr_status *result) {
   const exr_bitmap *b=&source->bitmap; size_t width=(size_t)(x1-x0),height=(size_t)(y1-y0),k; int32_t *columns,*rows; int x,y;
@@ -391,12 +396,12 @@ static int nearest_axis(exr_bitmap *target,const exr_vector_texture *source,cons
   columns=malloc((2*width+2*height)*sizeof(*columns)); if(!columns) return 0;
   rows=columns+2*width;
   for(k=0;k<2*width;k++) {
-    double px=(x0+(int)(k>>1))+.25+.5*(double)(k&1),py=y0+.25,u=inv[0]*px+inv[2]*py+inv[4];
+    double px=(x0+(int)(k>>1))+inv[6]+.25+.5*(double)(k&1),py=y0+inv[7]+.25,u=inv[0]*px+inv[2]*py+inv[4];
     if(!isfinite(u)) { free(columns); return 0; }
     columns[k]=image_outside(u) ? -1 : (int32_t)image_texel(u,b->width)*4;
   }
   for(k=0;k<2*height;k++) {
-    double px=x0+.25,py=(y0+(int)(k>>1))+.25+.5*(double)(k&1),v=inv[1]*px+inv[3]*py+inv[5];
+    double px=x0+inv[6]+.25,py=(y0+(int)(k>>1))+inv[7]+.25+.5*(double)(k&1),v=inv[1]*px+inv[3]*py+inv[5];
     if(!isfinite(v)) { free(columns); return 0; }
     rows[k]=image_outside(v) ? -1 : (int32_t)image_texel(v,b->height);
   }
@@ -473,7 +478,7 @@ static int nearest_axis(exr_bitmap *target,const exr_vector_texture *source,cons
    separable terms of the generic loop's exact IEEE-754 expressions. Four
    valid opaque taps reduce to the same integer byte average as nearest_axis;
    partial, transparent and clipped pixels use the generic double sums. */
-static int nearest_general(exr_bitmap *target,const exr_vector_texture *source,const double inv[6],double alpha,
+static int nearest_general(exr_bitmap *target,const exr_vector_texture *source,const double inv[8],double alpha,
                            const exr_clip_mask *clip,exr_blend_mode mode,int x0,int y0,int x1,int y1,size_t cost,
                            exr_raster_work *work,const exr_control *control,exr_error *e,exr_status *result) {
   const exr_bitmap *b=&source->bitmap; size_t width=(size_t)(x1-x0);
@@ -484,7 +489,7 @@ static int nearest_general(exr_bitmap *target,const exr_vector_texture *source,c
   double *cols=malloc(4*width*sizeof(*cols));
   if(!cols) return 0;
   for(size_t k=0;k<width;k++) {
-    double px=(double)(x0+(int)k)+.25;
+    double px=(double)(x0+(int)k)+inv[6]+.25;
     cols[4*k+0]=inv[0]*px;
     cols[4*k+1]=inv[0]*(px+.5);
     cols[4*k+2]=inv[1]*px;
@@ -498,7 +503,7 @@ static int nearest_general(exr_bitmap *target,const exr_vector_texture *source,c
     }
     const unsigned char *clip_row=exr_clip_row(clip,(size_t)y);
     unsigned char *dst=target->pixels+(size_t)y*target->stride;
-    double py=(double)y+.25;
+    double py=(double)y+inv[7]+.25;
     double uy[2]={inv[2]*py,inv[2]*(py+.5)};
     double vy[2]={inv[3]*py,inv[3]*(py+.5)};
     for(size_t k=0;k<width;k++) {
@@ -602,11 +607,11 @@ static inline void converted_sample(const converted_row *r0,const converted_row 
    layer stores the generic sampler's clamped texel in first. */
 typedef struct { const exr_bitmap *bitmap; image_tap *columns; double *storage; converted_row slots[4]; unsigned lo,hi; int interpolate; } axis_layer;
 static void axis_layer_free(axis_layer *l) { free(l->columns);free(l->storage); }
-static int axis_layer_init(axis_layer *l,const exr_bitmap *b,int interpolate,const double inv[6],int x0,int y0,size_t width) {
+static int axis_layer_init(axis_layer *l,const exr_bitmap *b,int interpolate,const double inv[8],int x0,int y0,size_t width) {
   memset(l,0,sizeof(*l)); l->bitmap=b; l->interpolate=interpolate; l->lo=b->width;
   l->columns=malloc(2*width*sizeof(*l->columns)); if(!l->columns) return 0;
   for(size_t i=0;i<2*width;i++) {
-    double px=(x0+(int)(i>>1))+.25+.5*(i&1),u=inv[0]*px+inv[2]*(y0+.25)+inv[4];
+    double px=(x0+(int)(i>>1))+inv[6]+.25+.5*(i&1),u=inv[0]*px+inv[2]*(y0+inv[7]+.25)+inv[4];
     if(image_outside(u)) { l->columns[i]=(image_tap){0,-1,-1}; continue; }
     if(!interpolate) { int t=(int)image_texel(u,b->width); l->columns[i]=(image_tap){0,t,t}; continue; }
     l->columns[i]=bilinear_tap(u,b->width);
@@ -949,13 +954,12 @@ static int opaque_axis_row(const axis_row *r,axis_layer *layer,const image_tap y
    matte, no nested mask), without composite state. Masked samples follow
    the generic loop's sy/sx order, sampling each layer on its own grid.
    Returns 0 when the converted-row form does not apply. */
-static int axis_paint(exr_bitmap *target,const exr_bitmap *source,const exr_vector_texture *mt,unsigned mask_mode,const double inv[6],double alpha,
+static int axis_paint(exr_bitmap *target,const exr_bitmap *source,const exr_vector_texture *mt,unsigned mask_mode,const double inv[8],double alpha,
                       const exr_clip_mask *clip,int x0,int y0,int x1,int y1,size_t cost,
                       exr_raster_work *work,const exr_control *control,exr_error *e,exr_status *result) {
   axis_layer color,mask; size_t width;
   if(target->channels!=4 || inv[1] || inv[2] || x1<=x0 || y1<=y0) return 0;
-  if(!isfinite(inv[0]*(x0+.25)+inv[2]*(y0+.25)+inv[4]) || !isfinite(inv[0]*(x1-.25)+inv[2]*(y0+.25)+inv[4]) ||
-     !isfinite(inv[1]*(x0+.25)+inv[3]*(y0+.25)+inv[5]) || !isfinite(inv[1]*(x0+.25)+inv[3]*(y1-.25)+inv[5])) return 0;
+  if(!finite_axis(inv,x0,y0,x1,y1)) return 0;
   width=(size_t)(x1-x0); memset(&mask,0,sizeof(mask));
   if(!axis_layer_init(&color,source,1,inv,x0,y0,width) ||
      (mt && !axis_layer_init(&mask,&mt->bitmap,(int)mt->interpolate,inv,x0,y0,width))) {
@@ -988,7 +992,7 @@ static int axis_paint(exr_bitmap *target,const exr_bitmap *source,const exr_vect
     r.alpha=alpha;r.y=y;r.x0=x0;r.x1=x1;r.luminosity=mask_mode==1;
     axis_clip_full_span(r.coverage,x0,x1,&r.full_x0,&r.full_x1);
     for(unsigned sy=0;sy<2;sy++) {
-      double py=y+.25+.5*sy,v=inv[1]*(x0+.25)+inv[3]*py+inv[5];
+      double py=y+inv[7]+.25+.5*sy,v=inv[1]*(x0+inv[6]+.25)+inv[3]*py+inv[5];
       if(image_outside(v)) continue;
       r.valid[sy]=1; ctap[sy]=bilinear_tap(v,source->height);
       cneed[ccount++]=ctap[sy].first;cneed[ccount++]=ctap[sy].second;
@@ -1027,22 +1031,22 @@ static int axis_paint(exr_bitmap *target,const exr_bitmap *source,const exr_vect
 /* Quarter turns map a destination column to two vertical taps and a
    row to two horizontal taps. Keep the source in its original order
    for partial coverage, non-opaque texels and ambiguous rounding. */
-static int turned_image(exr_bitmap *target,const exr_bitmap *src,const double inv[6],
+static int turned_image(exr_bitmap *target,const exr_bitmap *src,const double inv[8],
                         const exr_clip_mask *clip,int x0,int y0,int x1,int y1,size_t cost,
                         exr_raster_work *work,const exr_control *control,exr_error *e,exr_status *status) {
   if(inv[0]!=0 || inv[3]!=0 || x0>=x1 || y0>=y1 || x1-x0>4096 ||
      (control && (control->cancelled || control->progress)) || fegetround()!=FE_TONEAREST ||
      _MM_GET_ROUNDING_MODE()!=_MM_ROUND_NEAREST) return 0;
   for(unsigned k=0;k<2;k++) {
-    double py=k ? y1-.25 : y0+.25;
-    if(!isfinite(inv[0]*(x0+.25)+inv[2]*py+inv[4])) return 0;
+    double py=k ? y1+inv[7]-.25 : y0+inv[7]+.25;
+    if(!isfinite(inv[0]*(x0+inv[6]+.25)+inv[2]*py+inv[4])) return 0;
   }
   size_t width=(size_t)(x1-x0);
   image_tap *columns=malloc(2*width*sizeof(*columns));
   if(!columns) return 0;
   for(size_t i=0;i<2*width;i++) {
-    double px=(x0+(int)(i/2))+.25+.5*(i&1);
-    double v=inv[1]*px+inv[3]*(y0+.25)+inv[5];
+    double px=(x0+(int)(i/2))+inv[6]+.25+.5*(i&1);
+    double v=inv[1]*px+inv[3]*(y0+inv[7]+.25)+inv[5];
     if(!isfinite(v)) { free(columns);return 0; }
     columns[i]=image_outside(v) ? (image_tap){0,-1,-1} : bilinear_tap(v,src->height);
   }
@@ -1056,7 +1060,7 @@ static int turned_image(exr_bitmap *target,const exr_bitmap *src,const double in
     const unsigned char *mask=exr_clip_row(clip,(size_t)y);
     image_tap u[2];
     for(int i=0;i<2;i++) {
-      double py=y+.25+.5*i,a=inv[0]*(x0+.25)+inv[2]*py+inv[4];
+      double py=y+inv[7]+.25+.5*i,a=inv[0]*(x0+inv[6]+.25)+inv[2]*py+inv[4];
       u[i]=image_outside(a) ? (image_tap){0,-1,-1} : bilinear_tap(a,src->width);
     }
     int pair=u[0].first>=0 && u[1].first>=0;
@@ -1109,7 +1113,7 @@ static int turned_image(exr_bitmap *target,const exr_bitmap *src,const double in
    both vertical taps stay on the same source rows across a destination row,
    reuse their converted texels; crossing rows retain the scalar sampler.
    Coordinates, weights and four-sample accumulation keep their original order. */
-static int bilinear_shear(exr_bitmap *target,const exr_bitmap *source,const double inv[6],double alpha,
+static int bilinear_shear(exr_bitmap *target,const exr_bitmap *source,const double inv[8],double alpha,
                          const exr_clip_mask *clip,int x0,int y0,int x1,int y1,size_t cost,
                          exr_raster_work *work,const exr_control *control,exr_error *e,exr_status *result) {
   /* The body below is SSE2-only; other targets take the scalar fallback, so
@@ -1119,18 +1123,19 @@ static int bilinear_shear(exr_bitmap *target,const exr_bitmap *source,const doub
   (void)control;(void)e;(void)result;
 #if defined(__SSE2__) || defined(_M_X64)
   if(!inv[1] || inv[2] || x1<=x0 || y1<=y0) return 0;
-  double first=inv[0]*(x0+.25)+inv[2]*(y0+.25)+inv[4];
-  double last=inv[0]*(x1-.25)+inv[2]*(y0+.25)+inv[4];
+  const double left=x0+inv[6]+.25,right=x1+inv[6]-.25,top=y0+inv[7]+.25,bottom=y1+inv[7]-.25;
+  double first=inv[0]*left+inv[2]*top+inv[4];
+  double last=inv[0]*right+inv[2]*top+inv[4];
   if(!isfinite(first) || !isfinite(last)) return 0;
   for(unsigned i=0;i<4;i++) {
-    double v=inv[1]*(i&1 ? x1-.25 : x0+.25)+inv[3]*(i&2 ? y1-.25 : y0+.25)+inv[5];
+    double v=inv[1]*(i&1 ? right : left)+inv[3]*(i&2 ? bottom : top)+inv[5];
     if(!isfinite(v)) return 0;
   }
   size_t width=(size_t)(x1-x0);unsigned lo=source->width,hi=0;
   image_tap *columns=malloc(2*width*sizeof(*columns));
   if(!columns) return 0;
   for(size_t i=0;i<2*width;i++) {
-    double u=inv[0]*((x0+(int)(i>>1))+.25+.5*(i&1))+inv[2]*(y0+.25)+inv[4];
+    double u=inv[0]*((x0+(int)(i>>1))+inv[6]+.25+.5*(i&1))+inv[2]*top+inv[4];
     columns[i]=image_outside(u) ? (image_tap){0,-1,-1} : bilinear_tap(u,source->width);
     if(columns[i].first>=0) {
       if((unsigned)columns[i].first<lo) lo=(unsigned)columns[i].first;
@@ -1149,8 +1154,8 @@ static int bilinear_shear(exr_bitmap *target,const exr_bitmap *source,const doub
     int need[4],stable=1;unsigned count=0;
     const converted_row *rows[2][2];
     for(unsigned sy=0;sy<2;sy++) {
-      double py=y+.25+.5*sy;
-      double a=inv[1]*(x0+.25)+inv[3]*py+inv[5],b=inv[1]*(x1-.25)+inv[3]*py+inv[5];
+      double py=y+inv[7]+.25+.5*sy;
+      double a=inv[1]*left+inv[3]*py+inv[5],b=inv[1]*right+inv[3]*py+inv[5];
       if(image_outside(a) || image_outside(b)) { stable=0;break; }
       image_tap ta=bilinear_tap(a,source->height),tb=bilinear_tap(b,source->height);
       if(ta.first!=tb.first || ta.second!=tb.second) { stable=0;break; }
@@ -1163,7 +1168,7 @@ static int bilinear_shear(exr_bitmap *target,const exr_bitmap *source,const doub
       const image_tap *column=columns+2*(size_t)(x-x0);
       double sums[4]={0};__m128d rg=_mm_setzero_pd(),ba=_mm_setzero_pd();
       for(unsigned sy=0;sy<2;sy++) for(unsigned sx=0;sx<2;sx++) if(column[sx].first>=0) {
-        double px=x+.25+.5*sx,py=y+.25+.5*sy;
+        double px=x+inv[6]+.25+.5*sx,py=y+inv[7]+.25+.5*sy;
         double v=inv[1]*px+inv[3]*py+inv[5];
         if(image_outside(v)) continue;
         if(stable) {
@@ -1203,18 +1208,18 @@ static uint64_t packed_rgb(const unsigned char *p) {
 static uint64_t packed_column(const unsigned char *a,const unsigned char *b,const unsigned char *c,size_t i) {
   return packed_rgb(a+i)+6*packed_rgb(b+i)+packed_rgb(c+i);
 }
-static void unit_tie(const exr_bitmap *src,const double inv[6],int x,int y,unsigned char *out) {
+static void unit_tie(const exr_bitmap *src,const double inv[8],int x,int y,unsigned char *out) {
   double sums[4]={0};
   for(unsigned i=0;i<4;i++) {
-    image_tap u=bilinear_tap(inv[0]*(x+(i&1 ? .75 : .25))+inv[4],src->width);
-    image_tap v=bilinear_tap(inv[3]*(y+(i&2 ? .75 : .25))+inv[5],src->height);
+    image_tap u=bilinear_tap(inv[0]*(x+inv[6]+(i&1 ? .75 : .25))+inv[4],src->width);
+    image_tap v=bilinear_tap(inv[3]*(y+inv[7]+(i&2 ? .75 : .25))+inv[5],src->height);
     double rgba[4];
     bilinear_sample(src->pixels+(size_t)v.first*src->stride,src->pixels+(size_t)v.second*src->stride,u,v.fraction,rgba);
     for(unsigned k=0;k<4;k++) sums[k]+=rgba[k];
   }
   for(unsigned k=0;k<3;k++) out[k]=(unsigned char)image_byte(sums[k]/sums[3]);
 }
-static int unit_image(exr_bitmap *target,const exr_bitmap *src,const double inv[6],int x0,int y0,
+static int unit_image(exr_bitmap *target,const exr_bitmap *src,const double inv[8],int x0,int y0,
                       size_t cost,exr_raster_work *work,const exr_control *control,exr_error *e,exr_status *result) {
   if(!exr_vector_work_fits(work,(size_t)src->width*src->height)) return 0;
   for(unsigned y=0;y<src->height;y++) {
@@ -1275,12 +1280,13 @@ static int opaque_square(const unsigned char *rows[2][2],const double wy[2],unsi
   }
   bytes[3]=255;memcpy(dst,bytes,4);return 1;
 }
-static int bilinear_axis(exr_bitmap *target,const exr_bitmap *source,const double inv[6],double alpha,
+static int bilinear_axis(exr_bitmap *target,const exr_bitmap *source,const double inv[8],double alpha,
                          const exr_clip_mask *clip,int x0,int y0,int x1,int y1,size_t cost,
                          exr_raster_work *work,const exr_control *control,exr_error *e,exr_status *result) {
   if(inv[1] || inv[2] || x1<=x0 || y1<=y0) return 0;
-  double x_first=inv[0]*(x0+.25)+inv[2]*(y0+.25)+inv[4],x_last=inv[0]*(x1-.25)+inv[2]*(y0+.25)+inv[4];
-  double y_first=inv[1]*(x0+.25)+inv[3]*(y0+.25)+inv[5],y_last=inv[1]*(x0+.25)+inv[3]*(y1-.25)+inv[5];
+  const double left=x0+inv[6]+.25,right=x1+inv[6]-.25,top=y0+inv[7]+.25,bottom=y1+inv[7]-.25;
+  double x_first=inv[0]*left+inv[2]*top+inv[4],x_last=inv[0]*right+inv[2]*top+inv[4];
+  double y_first=inv[1]*left+inv[3]*top+inv[5],y_last=inv[1]*left+inv[3]*bottom+inv[5];
   if(!isfinite(x_first) || !isfinite(x_last) || !isfinite(y_first) || !isfinite(y_last)) return 0;
   /* A single opaque texel covers this entire rectangle. The extrema
      above include both subpixel offsets, so there are no partial edges. */
@@ -1305,8 +1311,8 @@ static int bilinear_axis(exr_bitmap *target,const exr_bitmap *source,const doubl
   if(!columns) return 0;
   unsigned lo=source->width,hi=0;
   for(size_t i=0;i<2*width;i++) {
-    double px=(x0+(int)(i>>1))+.25+.5*(i&1);
-    double u=inv[0]*px+inv[2]*(y0+.25)+inv[4];
+    double px=(x0+(int)(i>>1))+inv[6]+.25+.5*(i&1);
+    double u=inv[0]*px+inv[2]*top+inv[4];
     columns[i]=image_outside(u) ? (image_tap){0,-1,-1} : bilinear_tap(u,source->width);
     if(columns[i].first>=0) {
       if((unsigned)columns[i].first<lo) lo=(unsigned)columns[i].first;
@@ -1323,7 +1329,7 @@ static int bilinear_axis(exr_bitmap *target,const exr_bitmap *source,const doubl
     const unsigned char *rows[2][2]={{NULL,NULL},{NULL,NULL}};
     double wy[2]={0,0};
     for(unsigned sy=0;sy<2;sy++) {
-      double py=y+.25+.5*sy,v=inv[1]*(x0+.25)+inv[3]*py+inv[5];
+      double py=y+inv[7]+.25+.5*sy,v=inv[1]*left+inv[3]*py+inv[5];
       if(image_outside(v)) continue;
       image_tap tap=bilinear_tap(v,source->height);
       rows[sy][0]=source->pixels+(size_t)tap.first*source->stride;
@@ -1360,8 +1366,8 @@ static int bilinear_axis(exr_bitmap *target,const exr_bitmap *source,const doubl
 
 EXR_WEB_MINSIZE exr_status exr_vector_texture_blend_inks(exr_bitmap *target,const exr_vector_texture *source,const exr_bitmap *inks,const double m[6],double alpha,
                                      const exr_clip_mask *clip,exr_blend_mode mode,exr_composite_state *state,const int cover[4],int packed,
-                                     exr_raster_work *work,const exr_control *control,exr_error *e) {
-  exr_raster_work local_work={0}; size_t i; double det,inv[6],left=1e7,top=1e7,right=-1e7,bottom=-1e7; int x0,y0,x1,y1,x,y;
+                                     const exr_image_grid *grid,exr_raster_work *work,const exr_control *control,exr_error *e) {
+  exr_raster_work local_work={0}; size_t i; double det,inv[8],left=1e7,top=1e7,right=-1e7,bottom=-1e7; int x0,y0,x1,y1,x,y;
   const exr_vector_texture *layers[16],*layer=source; size_t depth=0,cost=0; int paired_nearest;
   if(mode<EXR_BLEND_NORMAL || mode>EXR_BLEND_LUMINOSITY) return exr_fail(e,EXR_ARGUMENT,"Invalid affine image blend mode");
   if(!storage(target,0) || !source || !m || !isfinite(alpha) || alpha<0 || alpha>1 ||
@@ -1403,7 +1409,8 @@ EXR_WEB_MINSIZE exr_status exr_vector_texture_blend_inks(exr_bitmap *target,cons
   det=m[0]*m[3]-m[1]*m[2];
   if(!det || (!alpha && (!state || !(state->knockout || state->shape) || (state->alpha_flags&EXR_ALPHA_CONSTANT_SHAPE)))) return exr_fail(e,EXR_OK,"");
   inv[0]=m[3]/det; inv[1]=-m[1]/det; inv[2]=-m[2]/det; inv[3]=m[0]/det;
-  inv[4]=-(inv[0]*m[4]+inv[2]*m[5]); inv[5]=-(inv[1]*m[4]+inv[3]*m[5]);
+  { const exr_image_grid whole={m[4],m[5],0,0}; const exr_image_grid *g=grid ? grid : &whole;
+    inv[4]=-(inv[0]*g->x+inv[2]*g->y); inv[5]=-(inv[1]*g->x+inv[3]*g->y); inv[6]=g->left; inv[7]=g->top; }
   for(i=0;i<6;i++) if(!isfinite(inv[i])) return exr_fail(e,EXR_LIMIT,"Affine image inverse exceeds precision");
   for(i=0;i<4;i++) {
     double px=m[4]+(i&1 ? m[0] : 0)+(i&2 ? m[2] : 0),py=m[5]+(i&1 ? m[1] : 0)+(i&2 ? m[3] : 0);
@@ -1455,10 +1462,7 @@ EXR_WEB_MINSIZE exr_status exr_vector_texture_blend_inks(exr_bitmap *target,cons
   if(!packed && paired_nearest && source->mask_mode==1 && !state && mode==EXR_BLEND_NORMAL && alpha==1 &&
      (!control || !control->cancelled) && m[1]==0 && m[2]==0 && x1>x0 && y1>y0 &&
      (size_t)source->bitmap.width*source->bitmap.height<=8*(size_t)(x1-x0)*(y1-y0) &&
-     isfinite(inv[0]*(x0+.25)+inv[2]*(y0+.25)+inv[4]) &&
-     isfinite(inv[0]*(x1-.25)+inv[2]*(y0+.25)+inv[4]) &&
-     isfinite(inv[1]*(x0+.25)+inv[3]*(y0+.25)+inv[5]) &&
-     isfinite(inv[1]*(x0+.25)+inv[3]*(y1-.25)+inv[5]) && fegetround()==FE_TONEAREST &&
+     finite_axis(inv,x0,y0,x1,y1) && fegetround()==FE_TONEAREST &&
      (solid=solid_mask_color(&source->bitmap,&source->mask->bitmap))!=NULL) {
     int *columns=malloc(2*(size_t)(x1-x0)*sizeof(*columns));
     if(columns) {
@@ -1472,11 +1476,7 @@ EXR_WEB_MINSIZE exr_status exr_vector_texture_blend_inks(exr_bitmap *target,cons
   /* The shape-aware path needs each tap's separate shape contribution. */
   if(paired_nearest && (source->mask_mode==1 || source->mask_mode==2) &&
      target->channels==4 && (!state || (!state->knockout && !state->shape)) && mode==EXR_BLEND_NORMAL && alpha==1 &&
-     !inv[1] && !inv[2] && x0<x1 && y0<y1 &&
-     isfinite(inv[0]*(x0+.25)+inv[2]*(y0+.25)+inv[4]) &&
-     isfinite(inv[0]*(x1-.25)+inv[2]*(y0+.25)+inv[4]) &&
-     isfinite(inv[1]*(x0+.25)+inv[3]*(y0+.25)+inv[5]) &&
-     isfinite(inv[1]*(x0+.25)+inv[3]*(y1-.25)+inv[5])) {
+     !inv[1] && !inv[2] && x0<x1 && y0<y1 && finite_axis(inv,x0,y0,x1,y1)) {
     int *columns=malloc((size_t)(x1-x0)*2*sizeof(*columns));
     if(columns) {
       exr_status status=mask_axis(target,source,inv,clip,x0,y0,x1,y1,columns,state,cost,work,control,e);
@@ -1501,7 +1501,7 @@ EXR_WEB_MINSIZE exr_status exr_vector_texture_blend_inks(exr_bitmap *target,cons
       image_profile.sampled+=image_profile.active;
 #endif
       for(sy=0;sy<2;sy++) for(sx=0;sx<2;sx++) {
-        double px=x+.25+.5*sx,py=y+.25+.5*sy,u=inv[0]*px+inv[2]*py+inv[4],v=inv[1]*px+inv[3]*py+inv[5],s[5],sample_shape;
+        double px=x+inv[6]+.25+.5*sx,py=y+inv[7]+.25+.5*sy,u=inv[0]*px+inv[2]*py+inv[4],v=inv[1]*px+inv[3]*py+inv[5],s[5],sample_shape;
         if(!isfinite(u) || !isfinite(v)) return exr_fail(e,EXR_LIMIT,"Affine image sample exceeds precision");
         if(image_outside(u) || image_outside(v)) continue;
         if(inks) ink_sample(source,inks,u,v,s,&sample_shape,state ? state->alpha_flags : 0);
@@ -1560,7 +1560,7 @@ exr_status exr_vector_texture_blend(exr_bitmap *target,const exr_vector_texture 
   const exr_bitmap *clip,exr_blend_mode mode,exr_composite_state *state,exr_raster_work *work,const exr_control *control,exr_error *e) {
   /* A caller-supplied bitmap has no recorded coverage bounds. */
   return exr_vector_texture_blend_inks(target,source,NULL,m,alpha,clip ? &(exr_clip_mask){
-    .bitmap=*clip,.dirty_right=clip->width,.dirty_bottom=clip->height} : NULL,mode,state,NULL,0,work,control,e);
+    .bitmap=*clip,.dirty_right=clip->width,.dirty_bottom=clip->height} : NULL,mode,state,NULL,0,NULL,work,control,e);
 }
 exr_status exr_vector_image(exr_bitmap *target,const exr_bitmap *source,const double m[6],double alpha,
                              int interpolate,const exr_bitmap *clip,exr_raster_work *work,const exr_control *control,exr_error *e) {

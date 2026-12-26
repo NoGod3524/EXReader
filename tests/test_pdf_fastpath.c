@@ -411,10 +411,52 @@ static void tile_boundaries(const char *dir) {
     compare_tiles(doc,1.5,1440,810);
     exr_fixed_free(doc);
   }
+  /* Tiles cut a bounded group whose own origin defines the page's sampling
+     grid. Its decimal CTM also loses low bits when translated to a tile. */
+  for(unsigned y=0;y<ROWS;y++) for(unsigned x=0;x<ROW;x++)
+    samples[y*ROW+x]=(char)(33+(x*x*7+y*13+x*y)%90);
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Pages 2 0 R >>");
+  sample_object(2,"<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+  sample_object(3,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1200 900] /Contents 4 0 R "
+                  "/Resources << /XObject << /F 6 0 R >> >> >>");
+  sample_stream(4,"","q .8 0 0 .8 100.2 50.2 cm /F Do Q");
+  sample_stream(5,"/Type /XObject /Subtype /Image /Width 1920 /Height 1080 /BitsPerComponent 1 /ColorSpace /DeviceGray",samples);
+  sample_stream(6,"/Type /XObject /Subtype /Form /BBox [60 60 1200 640] /Group << /S /Transparency /I true >> "
+                  "/Resources << /XObject << /I 5 0 R >> >>","1280 0 0 720 40 40 cm /I Do");
+  sample_end();
+  OK(exr_fixed_open_memory(EXR_PDF,sample_pdf,sample_length,NULL,&doc,&error));
+  compare_tiles(doc,1.25,1500,1125);
+  exr_fixed_free(doc);
   free(samples);
 }
 
-/* The same property for each nearest sampling path: unmasked, solid colour
+typedef struct { const exr_image_layer *image;const double *placement; } placed_image;
+static exr_status draw_placed(void *context,size_t page,const double m[6],const exr_draw_sink *sink,
+                              const exr_control *control,exr_error *e) {
+  const placed_image *p=context;const double *a=p->placement;
+  const double t[6]={m[0]*a[0]+m[2]*a[1],m[1]*a[0]+m[3]*a[1],m[0]*a[2]+m[2]*a[3],m[1]*a[2]+m[3]*a[3],
+                     m[0]*a[4]+m[2]*a[5]+m[4],m[1]*a[4]+m[3]*a[5]+m[5]};
+  (void)page;(void)control;
+  return sink->image(sink->context,p->image,t,1,e);
+}
+
+/* A sample just outside the image stays outside. No tolerance may widen the
+   half-open image rectangle, which would change whole-page pixels. */
+static void image_edge(void) {
+  unsigned char white[4]={255,255,255,255};
+  const double m[6]={96,0,0,72,10.25+2e-9,7};
+  exr_image_layer image={0};exr_bitmap b={0};
+  image.bitmap=(exr_bitmap){1,1,4,white,4};
+  exr_canvas *c=canvas();
+  OK(exr_canvas_image(c,&image,m,1,&error));
+  OK(exr_canvas_take(c,&b,&error));exr_canvas_free(c);
+  CHECK(pixel(&b,10,48)[0]>0x20 && pixel(&b,10,48)[0]<255);
+  CHECK(pixel(&b,11,48)[0]==255);
+  exr_bitmap_free(&b);
+}
+
+/* Page and tile agree for each nearest sampling path: unmasked, solid colour
    under a gray mask, varying colours under a gray or alpha mask, and the
    general loop reached through a nested mask. Upright, mirrored, turned and
    sheared placements all have samples on texel boundaries. */
@@ -439,15 +481,19 @@ static void translated_images(void) {
     image.mask=kind ? &mask : NULL;image.mask_mode=kind==3 ? EXR_MASK_ALPHA : EXR_MASK_GRAY;
     mask.mask=kind==4 ? &unit : NULL;mask.mask_mode=EXR_MASK_ALPHA;
     for(unsigned i=0;i<sizeof(placements)/sizeof(*placements);i++) {
-      double m[6];
+      placed_image placed={&image,placements[i]};
       exr_bitmap page={0},part={0};
-      exr_canvas *c=canvas();
-      memcpy(m,placements[i],sizeof(m));
-      OK(exr_canvas_image(c,&image,m,1,&error));
-      OK(exr_canvas_take(c,&page,&error));exr_canvas_free(c);
-      c=canvas();m[4]-=DX;m[5]-=DY;
-      OK(exr_canvas_image(c,&image,m,1,&error));
-      OK(exr_canvas_take(c,&part,&error));exr_canvas_free(c);
+      exr_fixed_page sheet={0};exr_fixed_input input={0};exr_fixed_document *doc=NULL;
+      exr_fixed_render_options options={0};
+      sheet.geometry=(exr_page_geometry){{0,0,W,H},1,0,1};
+      input.struct_size=sizeof(input);input.pages=&sheet;input.page_count=1;
+      input.draw=draw_placed;input.context=&placed;
+      options.channels=4;options.background=0x204060ff;
+      OK(exr_fixed_create(&input,&doc,&error));
+      OK(exr_fixed_render(doc,0,1,&options,&page,&error));
+      OK(exr_fixed_render_tile(doc,0,1,DX,DY,W-DX,H-DY,&options,&part,&error));
+      exr_fixed_free(doc);
+      CHECK(page.width==W && page.height==H && part.width==W-DX && part.height==H-DY);
       for(unsigned y=0;y<H-DY;y++) CHECK(!memcmp(pixel(&page,DX,y+DY),pixel(&part,0,y),(W-DX)*4));
       CHECK(memcmp(pixel(&page,64,48),"\x20\x40\x60\xff",4));
       exr_bitmap_free(&page);exr_bitmap_free(&part);
@@ -457,7 +503,7 @@ static void translated_images(void) {
 
 int main(int argc,char **argv) {
   CHECK(argc==2);
-  tile_images();tile_boundaries(argv[1]);translated_images();
+  tile_images();tile_boundaries(argv[1]);image_edge();translated_images();
   meshes();shallow_patches();shading_boundaries(argv[1]);repeated_groups(argv[1]);repeated_mask();groups();
   printf("%u PDF fast path checks passed\n",checks);
   return 0;

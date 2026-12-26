@@ -261,7 +261,7 @@ static exr_status fixed_render(exr_fixed_document *d,size_t page,double scale,
   if(exr_control_cancel(&config.control,e)!=EXR_OK) return EXR_CANCELLED;
   if(d->load_geometry && (status=ensure_geometry(d,page,&config.control,e))!=EXR_OK) return status;
   status=exr_viewport_create(&d->pages[page].geometry,scale,&view,e); if(status!=EXR_OK) return status;
-  unsigned cropped=0;
+  unsigned cropped=0; const exr_viewport whole=view;
   if(tile) {
     uint32_t x=tile[0],y=tile[1],w=tile[2],h=tile[3];
     if(!w || !h || x>=view.width || y>=view.height ||
@@ -275,12 +275,19 @@ static exr_status fixed_render(exr_fixed_document *d,size_t page,double scale,
   config.width=(uint32_t)ceil(view.width); config.height=(uint32_t)ceil(view.height);
   status=exr_canvas_create_fixed(&config,&d->pool,&canvas,e); if(status!=EXR_OK) return status;
   exr_canvas_render_limits(canvas,layer_budget,work_budget);
-  canvas->fixed_bitmap=1;canvas->partial_tile=cropped;
+  canvas->fixed_bitmap=1;
   if(tile) { canvas->tile_x=tile[0]; canvas->tile_y=tile[1]; }
   clip[0].verb=EXR_PATH_MOVE; clip[1].verb=EXR_PATH_LINE; clip[1].points[0]=(exr_path_point){view.width,0};
   clip[2].verb=EXR_PATH_LINE; clip[2].points[0]=(exr_path_point){view.width,view.height};
   clip[3].verb=EXR_PATH_LINE; clip[3].points[0]=(exr_path_point){0,view.height}; clip[4].verb=EXR_PATH_CLOSE;
   status=exr_canvas_clip(canvas,clip,5,NULL,EXR_FILL_NONZERO,e);
+  if(cropped) {
+    /* The viewport clip above belongs to the tile, not to the page. */
+    canvas->partial_tile=1;
+    canvas->page_view[0]=whole.matrix[4];canvas->page_view[1]=whole.matrix[5];
+    canvas->page_grid[2]=canvas->page_clip[2]=(int)ceil(whole.width);
+    canvas->page_grid[3]=canvas->page_clip[3]=(int)ceil(whole.height);
+  }
   sink.struct_size=sizeof(sink);
   if(status==EXR_OK) status=exr_canvas_get_sink_ex(canvas,&sink,e);
   if(status==EXR_OK) status=exr_fixed_draw_ex(d,page,view.matrix,&sink,&config.control,e);

@@ -878,11 +878,17 @@ static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_p
   if(paint->fill.space==EXR_PDF_DEVICE_CMYK && !r->cmyk_profile) { status=painter_cmyk(r,e);if(status!=EXR_OK) return status; }
   const double *m=paint->matrix;
   multiply(paint->matrix,flip,matrix);
-  if(r->bitmap_canvas && r->bitmap_canvas->partial_tile && outside_tile(r->bitmap_canvas,matrix))
-    return exr_control_cancel(r->control,e);
+  exr_canvas *tile=r->bitmap_canvas && r->bitmap_canvas->partial_tile ? r->bitmap_canvas : NULL;
+  double whole[6]={0};
+  if(tile) {
+    if(outside_tile(tile,matrix)) return exr_control_cancel(r->control,e);
+    const double page[6]={m[0],m[1],m[2],m[3],paint->page[0],paint->page[1]};
+    multiply(page,flip,whole);
+  }
+  /* A filtered preview replaces its matrix with one aligned to the page grid. */
   if(!native && r->bitmap_canvas && exr_pdf_image_use_preview(file,id,m))
-    status=exr_pdf_image_load_preview(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),matrix,paint->intent,&image,r->work,r->control,e);
-  else if(!native && r->bitmap_canvas && r->bitmap_canvas->partial_tile)
+    status=exr_pdf_image_load_preview(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),tile ? whole : matrix,paint->intent,&image,r->work,r->control,e);
+  else if(!native && tile)
     status=exr_pdf_image_load_tile(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),paint->intent,&image,r->work,r->control,e);
   else status=exr_pdf_image_load_inks(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),paint->intent,&image,native ? &inks : NULL,r->work,r->control,e);
   if(ablation_paint) { exr_pdf_image_release(image);free(inks.pixels);return status; }
@@ -901,12 +907,17 @@ static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_p
   }
   if(status==EXR_OK) status=mask_begin(r,&image_paint,&mask,e);
   int packed=status==EXR_OK && (image->bitmap.channels!=4 || (image->mask && image->mask->bitmap.channels!=4));
+  if(tile) {
+    memcpy(matrix,whole,sizeof(matrix));matrix[4]-=tile->tile_x;matrix[5]-=tile->tile_y;
+    tile->page_matrix=whole;
+  }
   if(status==EXR_OK && inks.pixels) status=r->sink.image_cmyk(r->sink.base.context,image,&inks,matrix,paint->fill.alpha,e);
   else if(status==EXR_OK && r->bitmap_canvas && (packed || (paint->image_cover && !mask.pixels)))
     status=exr_canvas_image_excluding(r->bitmap_canvas,image,matrix,paint->fill.alpha,
       mask.pixels ? NULL : paint->image_cover,packed,e);
   else if(status==EXR_OK && r->sink.base.image) status=r->sink.base.image(r->sink.base.context,image,matrix,paint->fill.alpha,e);
   else if(status==EXR_OK) status=exr_fail(e,EXR_UNSUPPORTED,"Drawing consumer lacks RGB image support");
+  if(tile) tile->page_matrix=NULL;
   if(mask.pixels) status=mask_end(r,&mask,status,e);
   exr_pdf_image_release_painted(file,image);free(inks.pixels);
 #ifdef EXR_ENABLE_DIAG_BENCH
@@ -1393,7 +1404,7 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
                                   const double initial[6],const exr_draw_sink_ex *sink,exr_pdf_program_fn program,void *program_context,
                                   exr_raster_work *work,size_t layer_budget,size_t *mask_bytes,exr_canvas *bitmap_canvas,
                                   const exr_control *control,exr_error *e) {
-  pdf_painter r={0}; exr_pdf_draw_callbacks callbacks={glyph_event,path_event,state_event,image_event,shading_event,begin_group_event,end_layer_event,image_space,NULL,NULL,0}; size_t i,local_mask_bytes=0; exr_raster_work local_work={0}; exr_status status;
+  pdf_painter r={0}; exr_pdf_draw_callbacks callbacks={glyph_event,path_event,state_event,image_event,shading_event,begin_group_event,end_layer_event,image_space,NULL,NULL,0,NULL}; size_t i,local_mask_bytes=0; exr_raster_work local_work={0}; exr_status status;
   if(!file) return exr_fail(e,EXR_ARGUMENT,"Missing PDF paint input");
   status=exr_draw_sink_snapshot(sink,&r.sink,e);if(status!=EXR_OK) return status;
   if(!r.sink.base.path && !r.sink.base.image && !r.sink.base.clip && !r.sink.base.state && !r.sink.image_cmyk && !r.sink.path_cmyk && !r.sink.shading && !r.sink.paint) return exr_fail(e,EXR_ARGUMENT,"Missing PDF paint consumer");
@@ -1403,6 +1414,8 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
   callbacks.image_coverage=bitmap_canvas && (!control || (!control->cancelled && !control->progress)) &&
     !exr_pdf_diag_skip(EXR_DIAG_PATH);
   callbacks.work=r.work;
+  /* Only page content uses a bitmap canvas, with the page view as initial matrix. */
+  if(bitmap_canvas && bitmap_canvas->partial_tile) callbacks.page=bitmap_canvas->page_view;
   callbacks.source=r.sink.paint ? source_event : NULL;
   r.initial[0]=r.initial[3]=1;
   if(initial) memcpy(r.initial,initial,sizeof(r.initial));
