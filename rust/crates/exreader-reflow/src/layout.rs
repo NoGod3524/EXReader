@@ -2424,6 +2424,11 @@ impl<'a> FlowBuilder<'a> {
                 layout.images =
                     assets.finish(doc, &layout.boxes, self.config.decode_image.as_ref())?;
             }
+            if page.is_none()
+                && let Some(assets) = &self.page_images
+            {
+                assets.clear();
+            }
             self.source.check_workspace(self.continuation_bytes(), 0)?;
             Ok(page)
         });
@@ -2610,6 +2615,11 @@ impl<'a> FlowBuilder<'a> {
             allow_breaks: self.allow_breaks,
             honor_absolute: self.honor_absolute,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn page_images_for_test(&self) -> Option<&PageImages> {
+        self.page_images.as_deref()
     }
 
     pub(crate) fn stream_position(&self) -> usize {
