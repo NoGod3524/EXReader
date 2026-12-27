@@ -428,6 +428,48 @@ fn epub_recovers_local_images_in_first_use_order_per_snapshot() {
 }
 
 #[test]
+fn epub_recovers_images_in_decoder_attribute_order() {
+    let chapter = br#"<html xmlns:xlink="http://www.w3.org/1999/xlink"><body>
+        <img href="plain.png"/>
+        <img xlink:href="linked.png" href="unused.png"/>
+        <image src="source.png" xlink:href="unused.png"/>
+        <img src="missing.png" href="unused.png"/>
+        </body></html>"#;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(1, 1)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let data = stored_zip(
+        &[
+            ("mimetype", MIMETYPE.as_bytes()),
+            ("META-INF/container.xml", CONTAINER.as_bytes()),
+            ("OPS/book.opf", PACKAGE.as_bytes()),
+            ("OPS/main.xhtml", chapter),
+            ("OPS/unused.png", png.get_ref()),
+            ("OPS/plain.png", png.get_ref()),
+            ("OPS/linked.png", png.get_ref()),
+            ("OPS/source.png", png.get_ref()),
+        ],
+        &[],
+    );
+    let index = EpubIndex::open_memory(&data, None).unwrap();
+    assert_eq!(index.document().resources().len(), 1);
+    for doc in [
+        parse_epub(&data).unwrap(),
+        index.load_part(0, None).unwrap(),
+    ] {
+        let paths: Vec<_> = doc.resources()[1..]
+            .iter()
+            .map(|r| r.path.as_str())
+            .collect();
+        assert_eq!(paths, ["OPS/plain.png", "OPS/linked.png", "OPS/source.png"]);
+        for resource in 1..doc.resources().len() {
+            assert_eq!(doc.resource_bytes(resource).unwrap(), *png.get_ref());
+        }
+    }
+}
+
+#[test]
 fn epub_skips_unsafe_and_unusable_unlisted_images() {
     let chapter = br#"<html><body>
         <img src="https://example.org/image.png"/><img src="//example.org/image.png"/>

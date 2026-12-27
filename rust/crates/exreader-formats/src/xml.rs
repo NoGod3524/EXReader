@@ -243,7 +243,10 @@ pub fn parse_xml_chapter(
         return Err(Error::limit("Chapter limit exceeded"));
     }
     let mut text = decode_xml_bytes(data)?;
-    let mut original = None;
+    let utf16 = xml_utf16_order(data);
+    // A stripped BOM can cancel out expansion elsewhere in the same chapter.
+    let mut map_positions =
+        utf16.is_some() || data.starts_with(&[0xef, 0xbb, 0xbf]) || text.len() != data.len();
     let kf8 = doc.format == Format::Mobi && root_name == "html";
     let epub = matches!(doc.format, Format::Epub | Format::EpubText)
         && matches!(root_name, "html" | "ncx")
@@ -251,13 +254,8 @@ pub fn parse_xml_chapter(
     if (epub || kf8) && text.contains("<!DOCTYPE") && text.contains('&') {
         reject_xml_entities(&text)?;
         if let Some(filtered) = external_subset::skip_unread_references(&text) {
-            if position.is_some() {
-                original = Some(
-                    std::str::from_utf8(data)
-                        .map_err(|_| Error::format("KF8 positions require UTF-8 XHTML"))?,
-                );
-            }
             text = filtered;
+            map_positions = true;
         }
     }
     let xml = parse_xml(&text)?;
@@ -289,14 +287,25 @@ pub fn parse_xml_chapter(
         return Ok(ch_idx);
     }
     let epub_type_key = format!("{EPUB_NS}type");
-    // KF8 links address the original fragment bytes. Skipping a named
-    // reference cannot remove a literal '<', so the two markup streams
-    // remain in lockstep even across comments, CDATA and attributes.
-    let mut starts = original.map(|raw| text.match_indices('<').zip(raw.match_indices('<')));
+    // KF8 links address the original fragment bytes. Decoding, removing a BOM
+    // and skipping unresolved references preserve the sequence of literal '<'
+    // characters, including those in comments and CDATA.
+    let mut starts = (position.is_some() && map_positions).then(|| {
+        let marker: &[u8] = match utf16 {
+            Some(true) => b"\0<",
+            Some(false) => b"<\0",
+            None => b"<",
+        };
+        let raw = data
+            .chunks_exact(marker.len())
+            .enumerate()
+            .filter_map(move |(i, unit)| (unit == marker).then_some(i * marker.len()));
+        text.match_indices('<').zip(raw)
+    });
     let mut mapped = position.map(|hook| {
         move |offset: usize, node: usize| {
             let at = if let Some(pairs) = &mut starts {
-                let Some((_, (at, _))) = pairs.find(|((i, _), _)| *i == offset) else {
+                let Some((_, at)) = pairs.find(|((i, _), _)| *i == offset) else {
                     return Err(Error::format("Missing KF8 source position"));
                 };
                 at

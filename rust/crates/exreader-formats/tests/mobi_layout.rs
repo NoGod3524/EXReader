@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Publisher markup used by legacy MOBI and reconstructed KF8 chapters.
+use std::sync::Arc;
+
 use exreader_core::document::{Document, Resource};
 use exreader_core::error::{Format, Result, Status};
+use exreader_core::source::MemorySource;
+use exreader_formats::kf8::Kf8Index;
 use exreader_formats::xml::parse_xml_chapter;
 
 fn chapter(xml: &str) -> Result<(Document, Vec<(usize, usize)>)> {
@@ -29,12 +33,14 @@ fn chapter(xml: &str) -> Result<(Document, Vec<(usize, usize)>)> {
     Ok((doc, starts))
 }
 
-fn classic_document(html: &[u8], version: u32, encoding: u32) -> Document {
-    let mut data = vec![0; 338];
+fn mobi_data(html: &[u8], version: u32, encoding: u32) -> Vec<u8> {
+    let header_size = if version == 8 { 264u32 } else { 228 };
+    let text_offset = 94 + 16 + header_size;
+    let mut data = vec![0; text_offset as usize];
     data[60..68].copy_from_slice(b"BOOKMOBI");
     data[77] = 2;
     data[78..82].copy_from_slice(&94_u32.to_be_bytes());
-    data[86..90].copy_from_slice(&338_u32.to_be_bytes());
+    data[86..90].copy_from_slice(&text_offset.to_be_bytes());
     let header = &mut data[94..];
     header[1] = 1;
     header[9] = 1;
@@ -42,7 +48,7 @@ fn classic_document(html: &[u8], version: u32, encoding: u32) -> Document {
     header[16..20].copy_from_slice(b"MOBI");
     for (at, value) in [
         (4, html.len() as u32),
-        (20, 228),
+        (20, header_size),
         (28, encoding),
         (36, version),
         (104, version),
@@ -50,8 +56,18 @@ fn classic_document(html: &[u8], version: u32, encoding: u32) -> Document {
     ] {
         header[at..at + 4].copy_from_slice(&value.to_be_bytes());
     }
+    if version == 8 {
+        // One unsplit KF8 section with no navigation, fragments or guide.
+        for at in [244, 248, 252, 260] {
+            header[at..at + 4].fill(0xff);
+        }
+    }
     data.extend_from_slice(html);
-    exreader_formats::open_memory(Format::Mobi, &data).unwrap()
+    data
+}
+
+fn classic_document(html: &[u8], version: u32, encoding: u32) -> Document {
+    exreader_formats::open_memory(Format::Mobi, &mobi_data(html, version, encoding)).unwrap()
 }
 
 #[test]
@@ -110,6 +126,52 @@ fn classic_mobi_preserves_block_hints_and_authored_css() {
         assert_eq!(image.attribute("width"), Some("32"));
         assert_eq!(image.attribute("height"), Some("16"));
         assert_eq!(image.attribute("style"), None);
+    }
+}
+
+#[test]
+fn kf8_lazy_links_use_original_markup_offsets() {
+    let check = |before: &[u8], after: &[u8]| {
+        let xml = [before, after].concat();
+        let source = Arc::new(MemorySource::from_vec(mobi_data(&xml, 8, 65001)));
+        let index = Kf8Index::open(source, None).unwrap().unwrap();
+        let doc = index.load_part(0, None).unwrap();
+        let first = doc.locate("first").unwrap();
+        let second = doc.locate("second").unwrap();
+        assert_ne!(first, second);
+        let offset = before.len();
+        assert_eq!(
+            doc.locate(&format!("kf8-offset-{}", offset - 1)).unwrap(),
+            first
+        );
+        assert_eq!(doc.locate(&format!("kf8-offset-{offset}")).unwrap(), second);
+    };
+
+    let before = "<html><body><p id='first'>café</p>";
+    let after = "<p id='second'>Next</p></body></html>";
+    check(before.as_bytes(), after.as_bytes());
+    check(format!("\u{feff}{before}").as_bytes(), after.as_bytes());
+    check(
+        format!("<?xml version='1.0' encoding='UTF8'?>{before}").as_bytes(),
+        after.as_bytes(),
+    );
+    check(
+        b"<?xml version='1.0' encoding='ISO-8859-1'?><html><body><p id='first'>caf\xe9</p>",
+        after.as_bytes(),
+    );
+    // Three expanded bytes cancel the BOM in the total length only.
+    check(
+        b"\xef\xbb\xbf<?xml version='1.0' encoding='ISO-8859-1'?><html><body><p id='first'>\xe9</p>",
+        b"<p id='second'>\xe9\xe9</p></body></html>",
+    );
+    for encode in [u16::to_le_bytes, u16::to_be_bytes] {
+        let utf16 = |text: &str| text.encode_utf16().flat_map(encode).collect::<Vec<_>>();
+        // U+503C has a 0x3c byte inside its code unit.
+        let prefix = "\u{feff}<html><body><p id='first'>值</p>";
+        check(&utf16(prefix), &utf16(after));
+        let external =
+            "\u{feff}<!DOCTYPE html SYSTEM 'urn:test'><html><body><p id='first'>值&nbsp;</p>";
+        check(&utf16(external), &utf16(after));
     }
 }
 

@@ -681,14 +681,14 @@ fn add_unlisted_images<R: Read + Seek>(
         if doc.resources.len() >= MAX_RESOURCES {
             break;
         }
-        let src = match node.html_tag(doc.format) {
-            "img" => node.attribute("src"),
-            "image" => node
-                .attribute(&xlink_href)
-                .or_else(|| node.attribute("href")),
-            _ => None,
+        // Use the same attribute precedence as the image decoder.
+        let Some(src) = node
+            .attribute("src")
+            .or_else(|| node.attribute(&xlink_href))
+            .or_else(|| node.attribute("href"))
+        else {
+            continue;
         };
-        let Some(src) = src else { continue };
         let Some(chapter) = node.chapter.and_then(|i| doc.chapters.get(i)) else {
             continue;
         };
