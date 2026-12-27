@@ -112,7 +112,11 @@ pub(super) fn settle_display(
         if it.markup_break() || until.is_some_and(|until| it.glyph.cluster_start >= until) {
             break;
         }
-        if it.glyph.flags & GLYPH_HIDDEN != 0 && crate::text::removed_control(it.glyph.codepoint) {
+        // The placeholder of a deleted spelling keeps its place.
+        if it.glyph.flags & GLYPH_HIDDEN != 0
+            && it.glyph.codepoint != 0
+            && crate::text::removed_control(it.glyph.codepoint)
+        {
             if at >= end && it.glyph.bidi_level == u32::MAX {
                 break;
             }

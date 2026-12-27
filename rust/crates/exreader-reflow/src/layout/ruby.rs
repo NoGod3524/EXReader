@@ -684,6 +684,10 @@ impl FlowBuilder<'_> {
 
 /// Invisible controls keep their source range, but no drawable glyph.
 pub(super) fn hide(g: &mut Glyph) {
+    if g.codepoint == 0 {
+        // A deleted spelling is reported as a zero width space.
+        g.codepoint = 0x200b;
+    }
     // Fonts with layout tables still map them.
     if g.flags & (GLYPH_HIDDEN | GLYPH_SHAPED) == GLYPH_HIDDEN {
         g.glyph = 0;

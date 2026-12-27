@@ -96,3 +96,25 @@ fn display_order_starts_at_the_selected_line_and_stops_at_markup_breaks() {
     let bridged = render("a&#x200b;aaa aaa&#xad;aa&#x200b;a", rules, 72);
     assert_eq!(controls(&bridged), [0, u32::MAX]);
 }
+
+#[test]
+fn a_deleted_spelling_keeps_its_place_at_the_start_of_the_line() {
+    let glyphs = render(
+        "<span style='hyphens:auto'>aaaaaaaa</span>",
+        ".aaaa1aaaa./=,4,2",
+        92,
+    );
+    let starts: Vec<_> = glyphs.iter().map(|g| (g.start, g.end)).collect();
+    let expected = [
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 4),
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 8),
+    ];
+    assert_eq!(starts, expected);
+    assert_eq!((glyphs[4].advance, glyphs[4].codepoint), (0., 0x200b));
+}
