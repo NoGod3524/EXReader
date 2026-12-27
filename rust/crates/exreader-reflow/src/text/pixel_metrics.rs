@@ -20,6 +20,7 @@ use skrifa::{
             BitmapContent, BitmapDataFormat, BitmapLocation, BitmapMetrics, BitmapSize,
             IndexSubtable,
         },
+        tables::glyf::{CompositeGlyphFlags, Glyph},
         types::GlyphId16,
     },
 };
@@ -86,6 +87,7 @@ pub(super) struct Widths {
     scaler: Option<Scaler>,
     advances: HashMap<(usize, u32, u32, bool), f32>,
     columns: HashMap<(usize, u32, u32), Option<ColumnGlyph>>,
+    origins: HashMap<(usize, u32), bool>,
 }
 
 /// Fitted metrics of an upright glyph in a column, in pixels.
@@ -456,6 +458,105 @@ pub(super) fn vertical_units(
     Some(f32::from(font.vmtx().ok()?.advance(gid)?) + delta)
 }
 
+/// Whether the programs of a font ask for ClearType without its compatibility
+/// mode. Only then the origins of a glyph are hinted as well. A font with the
+/// same programs and one empty shape, whose origin lies between two pixels,
+/// shows this by its bearing.
+fn hints_origins(font: &FontRef<'_>, size: f32) -> Option<bool> {
+    let table = |tag| Some(font.table_data(Tag::new(tag))?.as_bytes().to_vec());
+    let units = font.head().ok()?.units_per_em();
+    let bearing = (f32::from(units) / size / 2.) as i16;
+    let mut head = table(b"head")?;
+    head.get_mut(50..52)?.fill(0);
+    let mut maxp = table(b"maxp")?;
+    maxp.get_mut(4..6)?.copy_from_slice(&[0, 1]);
+    let mut hhea = table(b"hhea")?;
+    hhea.get_mut(34..36)?.copy_from_slice(&[0, 1]);
+    let mut hmtx = units.to_be_bytes().to_vec();
+    hmtx.extend((-bearing).to_be_bytes());
+    // One contour with three points at the origin.
+    let mut glyf = vec![0; 18];
+    (glyf[1], glyf[11]) = (1, 2);
+    glyf[14..17].fill(0x31);
+    let tables = [
+        (b"cvt ", table(b"cvt ").unwrap_or_default()),
+        (b"fpgm", table(b"fpgm").unwrap_or_default()),
+        (b"glyf", glyf),
+        (b"head", head),
+        (b"hhea", hhea),
+        (b"hmtx", hmtx),
+        (b"loca", vec![0, 0, 0, 9]),
+        (b"maxp", maxp),
+        (b"prep", table(b"prep").unwrap_or_default()),
+    ];
+    let mut data = vec![0, 1, 0, 0, 0, tables.len() as u8, 0, 0, 0, 0, 0, 0];
+    let mut at = data.len() + 16 * tables.len();
+    for (tag, bytes) in &tables {
+        data.extend_from_slice(*tag);
+        for value in [0, at, bytes.len()] {
+            data.extend((value as u32).to_be_bytes());
+        }
+        at += bytes.len();
+    }
+    data.extend(tables.iter().flat_map(|(_, bytes)| bytes));
+
+    let probe = FontRef::new(&data).ok()?;
+    let glyphs = probe.outline_glyphs();
+    let options = HintingOptions {
+        engine: Engine::Interpreter,
+        target: Target::Smooth {
+            mode: SmoothMode::Normal,
+            symmetric_rendering: symmetric(font, size),
+            preserve_linear_metrics: false,
+        },
+    };
+    let hint =
+        HintingInstance::new(&glyphs, Size::new(size), LocationRef::default(), options).ok()?;
+    let settings = DrawSettings::hinted(&hint, false);
+    let drawn = glyphs
+        .get(GlyphId::new(0))?
+        .draw(settings, &mut Bounds::default());
+    Some(drawn.ok()?.lsb?.fract() == 0.)
+}
+
+/// The height of a glyph whose origins above and below the outline are each
+/// rounded to a pixel. Composite glyphs without a program
+/// only round their height, unless they take the metrics of a component.
+fn programmed_height(font: &FontRef<'_>, mut gid: GlyphId, size: f32) -> Option<f32> {
+    let (loca, glyf) = (font.loca(None).ok()?, font.glyf().ok()?);
+    let mut glyph = loca.get_glyf(gid, &glyf).ok()??;
+    for _ in 0..8 {
+        let Glyph::Composite(composite) = &glyph else {
+            break;
+        };
+        let mut programmed = false;
+        let mut source = None;
+        for (component, flags) in composite.component_glyphs_and_flags() {
+            programmed |= flags.contains(CompositeGlyphFlags::WE_HAVE_INSTRUCTIONS);
+            if flags.contains(CompositeGlyphFlags::USE_MY_METRICS) {
+                source = Some(component);
+            }
+        }
+        let Some(source) = source else {
+            if programmed {
+                break;
+            }
+            return None;
+        };
+        gid = source.into();
+        glyph = loca.get_glyf(gid, &glyf).ok()??;
+    }
+    let vmtx = font.vmtx().ok()?;
+    let units = i64::from(font.head().ok()?.units_per_em().max(1));
+    let scale = (((size * 64.).round() as i64) << 16) / units;
+    let pixels = |y: i64| {
+        let scaled = ((y.abs() * scale + 0x8000) >> 16) * y.signum();
+        ((scaled + 32) >> 6) as f32
+    };
+    let top = i64::from(glyph.y_max()) + i64::from(vmtx.side_bearing(gid)?);
+    Some(pixels(top) - pixels(top - i64::from(vmtx.advance(gid)?)))
+}
+
 impl FontSet {
     fn pixel_font(&self, index: usize) -> Option<(FontRef<'_>, Vec<NormalizedCoord>)> {
         let source = self.source(index).ok()?;
@@ -580,6 +681,26 @@ impl FontSet {
         Ok(())
     }
 
+    fn moves_origins(&self, index: usize, font: &FontRef<'_>, size: f32) -> bool {
+        if program(font) != Program::Bytecode {
+            return false;
+        }
+        let key = (index, size.to_bits());
+        let Ok(mut caches) = self.caches.lock() else {
+            return false;
+        };
+        let origins = &mut caches.line_widths.origins;
+        if let Some(&moves) = origins.get(&key) {
+            return moves;
+        }
+        if origins.len() >= MAX_SHAPE_CACHE_ENTRIES {
+            origins.clear();
+        }
+        let moves = hints_origins(font, size).unwrap_or(false);
+        origins.insert(key, moves);
+        moves
+    }
+
     /// Advance along a vertical column, before positioning adjustments.
     /// Faces without vertical metrics advance by the character size.
     pub(super) fn painted_height(
@@ -612,7 +733,15 @@ impl FontSet {
             };
             return Some(advance + weight);
         }
-        let advance = quantized(vertical_units(&font, gid, &coords)? * scale).round();
+        let ppem = scaled_size(&font, size);
+        let programmed = coords.is_empty() && self.moves_origins(index, &font, ppem);
+        let advance = programmed
+            .then(|| programmed_height(&font, gid, ppem))
+            .flatten();
+        let advance = match advance {
+            Some(advance) => advance,
+            None => quantized(vertical_units(&font, gid, &coords)? * scale).round(),
+        };
         Some(if bold && advance != 0. {
             advance + embolden_strength(size)
         } else {
