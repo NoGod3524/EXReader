@@ -2077,8 +2077,9 @@ impl FontSet {
             .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
         let cmap = font.charmap();
         let location = font.axes().location(face.var_settings.iter().copied());
-        let size = Size::new(options.font_size);
-        let metrics = font.glyph_metrics(size, LocationRef::new(location.coords()));
+        // Fixed-point scaling could lose a design unit.
+        let scale = options.font_size / face.metrics.units_per_em.max(1.);
+        let metrics = font.glyph_metrics(Size::unscaled(), LocationRef::new(location.coords()));
         let bold = options.style_flags & GLYPH_BOLD != 0;
         let glyphs = text.char_indices().map(|(start, ch)| {
             let mut glyph = ShapedGlyph {
@@ -2109,7 +2110,8 @@ impl FontSet {
                 let height = self.painted_height(index, glyph.glyph, options.font_size, bold);
                 glyph.advance_y = -height.unwrap_or(options.font_size);
             } else {
-                glyph.advance_x = metrics.advance_width(id).unwrap_or(options.font_size);
+                let units = metrics.advance_width(id);
+                glyph.advance_x = units.map_or(options.font_size, |units| units * scale);
             }
             glyph
         });
@@ -2619,10 +2621,10 @@ impl FontSet {
                     let height = self.painted_height(index, 0, options.font_size, bold);
                     g.advance_y = -height.unwrap_or(options.font_size);
                 } else {
-                    let metrics = sk_font
-                        .glyph_metrics(Size::new(options.font_size), LocationRef::new(&coords));
-                    let advance = metrics.advance_width(GlyphId::NOTDEF);
-                    g.advance_x = advance.unwrap_or(options.font_size);
+                    let metrics =
+                        sk_font.glyph_metrics(Size::unscaled(), LocationRef::new(&coords));
+                    let units = metrics.advance_width(GlyphId::NOTDEF);
+                    g.advance_x = units.map_or(options.font_size, |units| units * scale);
                 }
             }
         }

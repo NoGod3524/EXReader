@@ -13,9 +13,9 @@ use crate::css::{
 use crate::layout::floats::logical_sides;
 use crate::layout::orthogonal::UnitStyle;
 use crate::layout::{
-    FlowBuilder, InlineAtom, PlacedGlyphItem, border_width, cjk, line_shape, ruby,
+    BlockKind, FlowBuilder, InlineAtom, PlacedGlyphItem, border_width, cjk, line_shape, ruby,
 };
-use crate::text::{BOUNDARY_LINE, BidiAnalysis, WritingMode, text_analyze};
+use crate::text::{BOUNDARY_LINE, BidiAnalysis, GLYPH_HIDDEN, WritingMode, text_analyze};
 
 use super::TableGrid;
 use super::borders::CollapsedGrid;
@@ -415,7 +415,28 @@ fn measure_paragraph_intrinsic(
     // mandatory breaks, stripping leading/trailing collapsible spaces).
     // Account for the first line exactly once in both measurements. An
     // inline prefix measured to place a float is not a new paragraph.
-    let mut indent = if builder.title_root(owner).is_some() {
+    let title = builder.title_root(owner).is_some();
+    let breaks = if title {
+        Vec::new()
+    } else {
+        builder.raw_breaks(atoms)
+    };
+    // Every raw line is measured on its own.
+    for part in breaks.iter().rev() {
+        let at = items.partition_point(|it| it.glyph.start < part.start);
+        if at > 0 && at < items.len() {
+            let mut end = items[at - 1].clone();
+            end.glyph.flags |= GLYPH_HIDDEN;
+            end.glyph.advance = 0.;
+            end.mandatory_break = true;
+            items.insert(at, end);
+        }
+    }
+    let opening = items.first().map(|it| it.glyph.start);
+    let semantic = breaks
+        .first()
+        .is_some_and(|part| part.kind != BlockKind::Body && Some(part.start) <= opening);
+    let mut indent = if title || semantic {
         0.
     } else if !block_st.text_indent_declared
         && builder.source.kind(owner) == NodeKind::Paragraph

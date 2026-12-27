@@ -1804,6 +1804,8 @@ struct FlowFrame {
     /// The batch starts a paragraph, or follows this character of it.
     batch_first: bool,
     batch_before: Option<char>,
+    /// The paragraph contains Han text outside of this batch.
+    batch_han: bool,
     /// Lines in front of a float were requested, and the last one is held.
     batch_held: bool,
     /// Width of a held batch, or zero.
@@ -1941,6 +1943,8 @@ struct InlineMode {
     hold: bool,
     /// More text follows, so the last line is broken like any other.
     soft: bool,
+    /// Han text elsewhere in the paragraph selects East Asian spacing.
+    han: bool,
 }
 impl Default for InlineMode {
     fn default() -> Self {
@@ -1949,6 +1953,7 @@ impl Default for InlineMode {
             before: None,
             hold: false,
             soft: false,
+            han: false,
         }
     }
 }
@@ -1958,6 +1963,7 @@ impl Default for InlineMode {
 struct HeldLine {
     start: usize,
     width: f32,
+    indent: f32,
     first_line: bool,
 }
 
@@ -2970,6 +2976,15 @@ impl<'a> FlowBuilder<'a> {
         self.page_opened = true;
     }
 
+    /// Open the page for a floating picture. It precedes the text of the
+    /// paragraph which has requested the page.
+    fn open_page_for_float(&mut self, node: usize) {
+        if !self.has_page_content() {
+            self.page_opened = false;
+        }
+        self.open_page_at(node);
+    }
+
     fn start_chapter(&mut self) {
         if !self.chapter_started {
             self.cur_chapter += 1;
@@ -3220,13 +3235,16 @@ impl<'a> FlowBuilder<'a> {
                 if cst.float_side == FloatSide::None {
                     self.flush_batch(idx, false, control)?;
                 } else if !self.frames[idx].inline_batch.is_empty() {
+                    let behind = self.han_behind(node_idx, following);
                     let frame = &mut self.frames[idx];
+                    frame.batch_han |= behind;
                     frame.batch_held = true;
                     self.inline_mode = InlineMode {
                         first_line: frame.batch_first,
                         before: frame.batch_before,
                         hold: true,
                         soft: true,
+                        han: frame.batch_han,
                     };
                     let atoms = frame.inline_batch.clone();
                     self.layout_inline_atoms(
@@ -3261,6 +3279,8 @@ impl<'a> FlowBuilder<'a> {
         let first_line = std::mem::replace(&mut frame.batch_first, !soft);
         let last = atoms.last().and_then(InlineAtom::last_char);
         let before = std::mem::replace(&mut frame.batch_before, last.filter(|_| soft));
+        let han = frame.batch_han;
+        frame.batch_han = soft && (han || cjk::opens_paragraph(&atoms));
         frame.pending = 0.;
         if atoms.is_empty() {
             return Ok(());
@@ -3272,6 +3292,7 @@ impl<'a> FlowBuilder<'a> {
             before,
             hold: false,
             soft,
+            han,
         };
         self.layout_inline_atoms(node, &atoms, x, width, &st, None, control)
     }
@@ -3319,14 +3340,39 @@ impl<'a> FlowBuilder<'a> {
             frame.inline_batch = atoms;
             frame.batch_before = before;
             frame.batch_first = held.is_some_and(|line| line.first_line);
-            frame.pending = held.map_or(0., |line| line.width);
+            frame.pending = held.map_or(0., |line| line.width + line.indent);
         }
-        let frame = &self.frames[idx];
-        if frame.pending > 0. && frame.batch_first {
-            frame.pending + frame.st.text_indent
-        } else {
-            frame.pending
+        self.frames[idx].pending
+    }
+
+    /// Whether the inline text of a paragraph from `node` on contains Han.
+    fn han_behind(&self, root: usize, mut node: Option<usize>) -> bool {
+        while let Some(at) = node {
+            let style = self.source.style(at);
+            node = self.next_in_flow(root, at);
+            if style.display == CssDisplay::None || style.float_side != FloatSide::None {
+                continue;
+            }
+            match self.source.kind(at) {
+                NodeKind::Text => {
+                    let range = self.source.start(at).zip(self.source.end(at));
+                    let text = range.map(|(start, end)| {
+                        self.source.text_slice_controlled(at, start, end, None)
+                    });
+                    if text.is_some_and(|text| cjk::has_han(&text)) {
+                        return true;
+                    }
+                }
+                NodeKind::Break | NodeKind::Image => return false,
+                _ if self.is_flow_block(at, style) => return false,
+                _ if self
+                    .source
+                    .name(at)
+                    .is_some_and(|name| local_name(&name) == "ruby") => {}
+                _ => node = self.source.first_child(at).or(node),
+            }
         }
+        false
     }
 
     fn stream_frame_exit(&mut self, idx: usize, control: Option<&Control<'_>>) -> Result<()> {
@@ -4021,6 +4067,19 @@ impl<'a> FlowBuilder<'a> {
         }
     }
 
+    /// Lines of the source which are titles, ornaments or indented.
+    fn raw_breaks(&self, atoms: &[InlineAtom]) -> Vec<SourceBreak> {
+        let mut breaks = Vec::new();
+        for atom in atoms {
+            if let InlineAtom::Text(run) = atom
+                && let Some(raw) = self.source.raw_text(run.node)
+            {
+                source_breaks(self.source.as_ref(), &raw, run, &mut breaks);
+            }
+        }
+        breaks
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn layout_inline_atoms(
         &mut self,
@@ -4085,16 +4144,11 @@ impl<'a> FlowBuilder<'a> {
         let mut bidi = BidiAnalysis::analyze(&para_text, block_st.direction)?;
         let title_root = self.title_root(owner_node);
         let title = title_root.is_some();
-        let mut breaks = Vec::new();
-        if !title && segment.is_none() {
-            for atom in atoms {
-                if let InlineAtom::Text(run) = atom
-                    && let Some(raw) = self.source.raw_text(run.node)
-                {
-                    source_breaks(self.source.as_ref(), &raw, run, &mut breaks);
-                }
-            }
-        }
+        let breaks = if title || segment.is_some() {
+            Vec::new()
+        } else {
+            self.raw_breaks(atoms)
+        };
         // Raw lines are paragraphs of their own, resolved from the start of
         // their node or behind it.
         let mut restarts = Vec::new();
@@ -4342,7 +4396,7 @@ impl<'a> FlowBuilder<'a> {
         }
         if !style.text_indent_declared
             && self.source.kind(owner_node) == NodeKind::Paragraph
-            && cjk::opens_paragraph(atoms)
+            && (mode.han || cjk::opens_paragraph(atoms))
         {
             style.text_indent = style.font_size * 2.;
         }
@@ -4478,6 +4532,7 @@ impl<'a> FlowBuilder<'a> {
                     _ => part.start,
                 });
                 (context, east_asian) = cjk::paragraph(&items, cursor, from);
+                east_asian |= mode.han;
             }
             let block_st = &style;
             self.prune_floats();
@@ -4694,6 +4749,9 @@ impl<'a> FlowBuilder<'a> {
             }
             slot_height = None;
             attempts = 0;
+            // A title or an ornament ends with its text.
+            forced_break |=
+                end == items.len() && raw_line.is_some_and(|part| part.kind != BlockKind::Body);
             if mode.hold && end == items.len() && !forced_break {
                 self.held = Some(HeldLine {
                     start: items[cursor].glyph.cluster_start,
@@ -4704,6 +4762,7 @@ impl<'a> FlowBuilder<'a> {
                         east_asian,
                     ),
                     first_line: is_first_line,
+                    indent,
                 });
                 break;
             }

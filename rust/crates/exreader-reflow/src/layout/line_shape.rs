@@ -243,7 +243,9 @@ pub(super) fn adjacent(
         && a.glyph.codepoint != 9
         && b.glyph.codepoint != 9
         && (a.glyph.node == b.glyph.node
-            || (a.glyph.color == b.glyph.color && (a.glyph.flags ^ b.glyph.flags) & style == 0))
+            || (a.glyph.end == b.glyph.start
+                && a.glyph.color == b.glyph.color
+                && (a.glyph.flags ^ b.glyph.flags) & style == 0))
         && a.glyph.font_index == b.glyph.font_index
         && (a.glyph.flags ^ b.glyph.flags) & GLYPH_SIDEWAYS == 0
         // Clusters which may rotate are shaped one by one.

@@ -64,7 +64,11 @@ pub(super) fn opens_paragraph(atoms: &[InlineAtom]) -> bool {
             InlineAtom::Ruby { .. } => Some(""),
             InlineAtom::Image { .. } | InlineAtom::Break { .. } => None,
         })
-        .any(|text| text.chars().any(|c| han(c as u32)))
+        .any(has_han)
+}
+
+pub(super) fn has_han(text: &str) -> bool {
+    text.chars().any(|c| han(u32::from(c)))
 }
 
 pub(super) fn gap(left: &PlacedGlyphItem, right: &PlacedGlyphItem) -> bool {

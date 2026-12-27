@@ -232,7 +232,7 @@ impl FlowBuilder<'_> {
         if st.float_side == FloatSide::Right {
             left += (space - outer).max(0.);
         }
-        self.open_page_at(node);
+        self.open_page_for_float(node);
         let saved = self.cursor_block;
         if has_box_decoration(st) {
             self.cursor_block = y + height - mb;
