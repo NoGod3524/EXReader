@@ -520,6 +520,7 @@ impl FontSet {
         index: usize,
         size: f32,
         bold: bool,
+        adjust_marks: bool,
         glyphs: &mut [ShapedGlyph],
     ) -> Result<()> {
         if !size.is_finite() || size <= 0. || size > 4096. {
@@ -550,7 +551,8 @@ impl FontSet {
                 continue;
             }
             if g.advance_x <= 0. {
-                if g.offset_x != 0.
+                if adjust_marks
+                    && g.offset_x != 0.
                     && let Some((start, origin, advance)) = base
                     && start == g.start
                 {

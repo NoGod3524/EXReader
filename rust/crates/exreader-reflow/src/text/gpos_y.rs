@@ -13,7 +13,8 @@ use std::collections::BTreeSet;
 use skrifa::raw::TableProvider as _;
 use skrifa::raw::tables::gdef::Gdef;
 use skrifa::raw::tables::gpos::{
-    Gpos, PairPos, PositionLookup, PositionSubtables, SinglePos, ValueFormat, ValueRecord,
+    Gpos, PairPos, PositionLookup, PositionLookupList, PositionSubtables, SinglePos, ValueFormat,
+    ValueRecord,
 };
 use skrifa::raw::tables::layout::{
     ChainedSequenceContext, Condition, CoverageTable, DeviceOrVariationIndex, LookupFlag,
@@ -23,7 +24,7 @@ use skrifa::raw::tables::variations::ItemVariationStore;
 use skrifa::raw::types::F2Dot14;
 use skrifa::{FontRef as SkrifaFontRef, GlyphId16};
 
-use super::{ShapeFeature, ShapedGlyph, ot_tag};
+use super::{ShapeFeature, ShapeOptions, ShapedGlyph, ot_tag};
 
 const MAX_CONTEXT_DEPTH: usize = 8;
 
@@ -76,93 +77,81 @@ fn subtables_have_y_advance(subtables: &PositionSubtables<'_>, y_mask: ValueForm
     }
 }
 
-/// Returns `true` if any active GPOS lookup for the given script/language/features
-/// is a Cursive Attachment (LookupType 3) lookup.
-pub(super) fn has_active_cursive(
-    font: &SkrifaFontRef<'_>,
-    script_tag: u32,
-    language_tag: u32,
-    features: &[ShapeFeature],
-    norm_coords: &[i16],
-) -> bool {
-    let Ok(gpos) = font.gpos() else {
-        return false;
-    };
-    let active = collect_active_lookups(&gpos, script_tag, language_tag, features, norm_coords);
-    let Ok(lookup_list) = gpos.lookup_list() else {
-        return false;
-    };
-    active.into_iter().any(|idx| {
-        lookup_list
-            .lookups()
-            .get(usize::from(idx))
-            .ok()
-            .and_then(|l| l.subtables().ok())
-            .is_some_and(|s| matches!(s, PositionSubtables::Cursive(_)))
-    })
+/// The selected language system's active lookups are shared by the horizontal
+/// yAdvance and RTL attachment passes.
+pub(super) struct ActiveGpos<'a> {
+    lookups: PositionLookupList<'a>,
+    indices: BTreeSet<u16>,
+    pub(super) gdef: Option<Gdef<'a>>,
+    pub(super) coords: Vec<F2Dot14>,
 }
 
-/// Accumulate horizontal GPOS `y_advance` adjustments onto `glyphs` (in logical
-/// order) for active lookups in `font`.
-pub(super) fn apply_horizontal_y_advance(
-    font: &SkrifaFontRef<'_>,
-    script_tag: u32,
-    language_tag: u32,
-    features: &[ShapeFeature],
-    norm_coords: &[i16],
-    scale: f32,
-    glyphs: &mut [ShapedGlyph],
-) {
-    if glyphs.is_empty() {
-        return;
-    }
-    let Ok(gpos) = font.gpos() else {
-        return;
-    };
-    let active = collect_active_lookups(&gpos, script_tag, language_tag, features, norm_coords);
-    if active.is_empty() {
-        return;
-    }
-    let Ok(lookup_list) = gpos.lookup_list() else {
-        return;
-    };
-    let gdef = font.gdef().ok();
-    let ivs = gdef
-        .as_ref()
-        .and_then(|g| g.item_var_store().transpose().ok().flatten());
-    let f2dot14: Vec<F2Dot14> = norm_coords
-        .iter()
-        .copied()
-        .map(F2Dot14::from_bits)
-        .collect();
-    let gids: Vec<GlyphId16> = glyphs
-        .iter()
-        .map(|g| GlyphId16::new(u16::try_from(g.glyph).unwrap_or(0)))
-        .collect();
-    let mut y_deltas = vec![0i32; glyphs.len()];
-
-    let ctx = EvalCtx {
-        lookups: &lookup_list,
-        gdef: gdef.as_ref(),
-        ivs: ivs.as_ref(),
-        coords: &f2dot14,
-        gids: &gids,
-    };
-
-    for lookup_idx in active {
-        let Ok(lookup) = lookup_list.lookups().get(usize::from(lookup_idx)) else {
-            continue;
-        };
-        let mut i = 0;
-        while i < gids.len() {
-            let advance = ctx.apply_lookup(&lookup, i, 0, &mut y_deltas);
-            i += advance.max(1);
+impl<'a> ActiveGpos<'a> {
+    pub(super) fn new(
+        font: &SkrifaFontRef<'a>,
+        script: u32,
+        options: &ShapeOptions<'_>,
+        norm_coords: &[i16],
+    ) -> Option<Self> {
+        let gpos = font.gpos().ok()?;
+        let coords: Vec<_> = norm_coords
+            .iter()
+            .copied()
+            .map(F2Dot14::from_bits)
+            .collect();
+        let indices =
+            collect_active_lookups(&gpos, script, options.language, options.features, &coords);
+        if indices.is_empty() {
+            return None;
         }
+        Some(Self {
+            lookups: gpos.lookup_list().ok()?,
+            indices,
+            gdef: font.gdef().ok(),
+            coords,
+        })
     }
 
-    for (glyph, delta) in glyphs.iter_mut().zip(y_deltas) {
-        if delta != 0 {
-            glyph.advance_y += delta as f32 * scale;
+    pub(super) fn lookups(&self) -> impl Iterator<Item = PositionLookup<'a>> + '_ {
+        self.indices
+            .iter()
+            .filter_map(|&idx| self.lookups.lookups().get(usize::from(idx)).ok())
+    }
+
+    pub(super) fn has_cursive(&self) -> bool {
+        self.lookups()
+            .any(|l| matches!(l.subtables(), Ok(PositionSubtables::Cursive(_))))
+    }
+
+    /// Accumulate horizontal GPOS yAdvance adjustments in logical order.
+    pub(super) fn apply_y_advance(&self, scale: f32, glyphs: &mut [ShapedGlyph]) {
+        let ivs = self
+            .gdef
+            .as_ref()
+            .and_then(|g| g.item_var_store().transpose().ok().flatten());
+        let gids: Vec<GlyphId16> = glyphs
+            .iter()
+            .map(|g| GlyphId16::new(u16::try_from(g.glyph).unwrap_or(0)))
+            .collect();
+        let mut y_deltas = vec![0i32; glyphs.len()];
+        let ctx = EvalCtx {
+            lookups: &self.lookups,
+            gdef: self.gdef.as_ref(),
+            ivs: ivs.as_ref(),
+            coords: &self.coords,
+            gids: &gids,
+        };
+        for lookup in self.lookups() {
+            let mut i = 0;
+            while i < gids.len() {
+                let advance = ctx.apply_lookup(&lookup, i, 0, &mut y_deltas);
+                i += advance.max(1);
+            }
+        }
+        for (glyph, delta) in glyphs.iter_mut().zip(y_deltas) {
+            if delta != 0 {
+                glyph.advance_y += delta as f32 * scale;
+            }
         }
     }
 }
@@ -172,7 +161,7 @@ fn collect_active_lookups(
     script_tag: u32,
     language_tag: u32,
     user_features: &[ShapeFeature],
-    norm_coords: &[i16],
+    f2dot14: &[F2Dot14],
 ) -> BTreeSet<u16> {
     let mut out = BTreeSet::new();
     let (Ok(script_list), Ok(feature_list)) = (gpos.script_list(), gpos.feature_list()) else {
@@ -181,11 +170,6 @@ fn collect_active_lookups(
     let Some(lang_sys) = super::script::lang_sys(&script_list, script_tag, language_tag) else {
         return out;
     };
-    let f2dot14: Vec<F2Dot14> = norm_coords
-        .iter()
-        .copied()
-        .map(F2Dot14::from_bits)
-        .collect();
     let var_subst = gpos
         .feature_variations()
         .transpose()
@@ -276,49 +260,62 @@ struct EvalCtx<'a> {
     gids: &'a [GlyphId16],
 }
 
-impl EvalCtx<'_> {
-    fn is_ignored(&self, gid: GlyphId16, flag: LookupFlag, mark_filter_set: Option<u16>) -> bool {
-        let Some(gdef) = self.gdef else {
-            return false;
-        };
-        let gclass = gdef
-            .glyph_class_def()
-            .transpose()
-            .ok()
-            .flatten()
-            .map_or(0, |cd| cd.get(gid));
-        if flag.contains(LookupFlag::IGNORE_BASE_GLYPHS) && gclass == 1 {
-            return true;
-        }
-        if flag.contains(LookupFlag::IGNORE_LIGATURES) && gclass == 2 {
-            return true;
-        }
-        if flag.contains(LookupFlag::IGNORE_MARKS) && gclass == 3 {
-            return true;
-        }
-        if gclass == 3 {
-            let attach_type = flag.to_bits() >> 8;
-            if attach_type != 0 {
-                let mclass = gdef
-                    .mark_attach_class_def()
-                    .transpose()
-                    .ok()
-                    .flatten()
-                    .map_or(0, |cd| cd.get(gid));
-                if mclass != attach_type {
-                    return true;
-                }
-            }
-            if flag.contains(LookupFlag::USE_MARK_FILTERING_SET)
-                && let Some(set_idx) = mark_filter_set
-                && let Some(sets) = gdef.mark_glyph_sets_def().transpose().ok().flatten()
-                && let Ok(cov) = sets.coverages().get(usize::from(set_idx))
-                && cov.get(gid).is_none()
-            {
+pub(super) fn is_ignored(
+    gdef: Option<&Gdef<'_>>,
+    gid: GlyphId16,
+    flag: LookupFlag,
+    mark_filter_set: Option<u16>,
+) -> bool {
+    // Direction alone does not filter glyph classes.
+    if flag.to_bits() & !LookupFlag::RIGHT_TO_LEFT.to_bits() == 0 {
+        return false;
+    }
+    let Some(gdef) = gdef else {
+        return false;
+    };
+    let gclass = gdef
+        .glyph_class_def()
+        .transpose()
+        .ok()
+        .flatten()
+        .map_or(0, |cd| cd.get(gid));
+    if flag.contains(LookupFlag::IGNORE_BASE_GLYPHS) && gclass == 1 {
+        return true;
+    }
+    if flag.contains(LookupFlag::IGNORE_LIGATURES) && gclass == 2 {
+        return true;
+    }
+    if flag.contains(LookupFlag::IGNORE_MARKS) && gclass == 3 {
+        return true;
+    }
+    if gclass == 3 {
+        let attach_type = flag.to_bits() >> 8;
+        if attach_type != 0 {
+            let mclass = gdef
+                .mark_attach_class_def()
+                .transpose()
+                .ok()
+                .flatten()
+                .map_or(0, |cd| cd.get(gid));
+            if mclass != attach_type {
                 return true;
             }
         }
-        false
+        if flag.contains(LookupFlag::USE_MARK_FILTERING_SET)
+            && let Some(set_idx) = mark_filter_set
+            && let Some(sets) = gdef.mark_glyph_sets_def().transpose().ok().flatten()
+            && let Ok(cov) = sets.coverages().get(usize::from(set_idx))
+            && cov.get(gid).is_none()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+impl EvalCtx<'_> {
+    fn is_ignored(&self, gid: GlyphId16, flag: LookupFlag, mark_filter_set: Option<u16>) -> bool {
+        is_ignored(self.gdef, gid, flag, mark_filter_set)
     }
 
     fn next_non_ignored(

@@ -16,6 +16,17 @@ pub fn shape_run(
     options: &ShapeOptions<'_>,
     vertical: bool,
 ) -> Result<(Vec<crate::text::ShapedGlyph>, Vec<f32>)> {
+    shape_run_with_metrics(font, face, text, options, vertical, false)
+}
+
+fn shape_run_with_metrics(
+    font: &crate::text::FontSet,
+    face: usize,
+    text: &str,
+    options: &ShapeOptions<'_>,
+    vertical: bool,
+    fitted: bool,
+) -> Result<(Vec<crate::text::ShapedGlyph>, Vec<f32>)> {
     let arabic = |c: char| matches!(c, '\u{600}'..='\u{6ff}');
     let rtl = options.direction == Direction::Rtl;
     let mut shaped = if rtl && !vertical && text.contains('\u{200d}') && text.chars().any(arabic) {
@@ -35,7 +46,7 @@ pub fn shape_run(
         }
         offsets.push(text.len());
         offsets[0] = 0;
-        let mut glyphs = font.shape_for_layout(face, &filtered, options, false)?;
+        let mut glyphs = font.shape_with_metrics(face, &filtered, options, false, fitted)?;
         for g in &mut glyphs {
             g.start = offsets[g.start];
             g.end = offsets[g.end];
@@ -63,12 +74,14 @@ pub fn shape_run(
         }
         glyphs
     } else {
-        font.shape_for_layout(face, text, options, vertical)?
+        font.shape_with_metrics(face, text, options, vertical, fitted)?
     };
-    // For simple fonts the SDK measures each unsupported scalar using
-    // the .notdef advance. Keep the enclosing grapheme as a shared hit
-    // target, but retain individual source scalars for dictionary lookup.
+    // Simple fonts measure each unsupported scalar separately. A cmap format
+    // 14 alone enables shaping, so even an unmapped selector in such a font
+    // shares the source range of the base.
+    let layout = font.uses_layout_tables(face);
     if !vertical
+        && !layout
         && shaped.windows(2).any(|pair| pair[0].start == pair[1].start)
         && let Some(missing) = font.unshaped_missing_advance(face, options.font_size)
     {
@@ -95,8 +108,9 @@ pub fn shape_run(
     // line fitting in that case, preserving mark attachment and ligatures.
     if rtl
         && !vertical
-        && shaped.iter().any(|g| {
-            g.advance_x <= 0.
+        && shaped.iter().enumerate().any(|(i, g)| {
+            (i == 0 || shaped[i - 1].start != g.start)
+                && g.advance_x <= 0.
                 && g.offset_x < 0.
                 && text[g.start..].chars().next().is_some_and(|c| {
                     c.is_alphabetic()
@@ -110,14 +124,14 @@ pub fn shape_run(
             value: 0,
         }];
         plain.features = &features;
-        shaped = font.shape_for_layout(face, text, &plain, false)?;
+        shaped = font.shape_with_metrics(face, text, &plain, false, fitted)?;
     }
     let kern = if vertical {
         Vec::new()
     } else {
         font.run_kerning(face, text, options, &shaped)
     };
-    if !font.uses_layout_tables(face) {
+    if !layout {
         for g in &mut shaped {
             g.flags &= !crate::text::GLYPH_SHAPED;
             if !vertical && g.glyph == 0 && g.flags & crate::text::GLYPH_MISSING != 0 {
@@ -167,7 +181,7 @@ pub(super) fn shape_for_line(
         .filter(|mirrored| mirrored.len() == text.len());
     let text = mirrored.as_deref().unwrap_or(text);
     let (mut shaped, kern) = if layout {
-        shape_run(font, face, text, options, vertical)?
+        shape_run_with_metrics(font, face, text, options, vertical, true)?
     } else {
         (
             font.unshaped_run(face, text, options, vertical)?,
@@ -175,8 +189,10 @@ pub(super) fn shape_for_line(
         )
     };
     if !vertical {
-        let bold = options.style_flags & GLYPH_BOLD != 0;
-        font.fit_painted_advances(face, options.font_size, bold, &mut shaped)?;
+        if !layout {
+            let bold = options.style_flags & GLYPH_BOLD != 0;
+            font.fit_painted_advances(face, options.font_size, bold, false, &mut shaped)?;
+        }
         for (glyph, shift) in shaped.iter_mut().zip(kern.into_iter().skip(1)) {
             glyph.advance_x += shift;
         }
@@ -405,66 +421,104 @@ impl FlowBuilder<'_> {
         }
     }
 
-    /// A style boundary can bisect a single grapheme. Re-shape it as a
-    /// unit once the last piece arrives. Keep distinct sizes on marks.
+    /// A style boundary can bisect a single grapheme. Shape its controls with
+    /// the base, keeping a separately sized visible mark in its own run.
     pub(super) fn join_inline_cluster(
         &self,
         items: &mut Vec<PlacedGlyphItem>,
         split: usize,
         text: &str,
-        vertical: bool,
         control: Option<&Control<'_>>,
     ) -> Result<()> {
-        let Some(font) = &self.font else {
-            return Ok(());
-        };
-        let base = items[split - 1].glyph;
+        let previous = items[split - 1].glyph;
         let next = items[split].glyph;
-        if base.cluster_start != next.cluster_start
-            || base.cluster_end != next.cluster_end
-            || (base.font_index != next.font_index && next.flags & crate::text::GLYPH_HIDDEN == 0)
-            || !font.uses_layout_tables(base.font_index)
-            || (base.size.to_bits() != next.size.to_bits()
-                && !matches!(next.codepoint,0xfe00..=0xfe0f|0xe0100..=0xe01ef))
-        {
-            return Ok(());
-        }
         let start =
-            items[..split].partition_point(|it| it.glyph.cluster_start < base.cluster_start);
+            items[..split].partition_point(|it| it.glyph.cluster_start < previous.cluster_start);
         let end = split
             + items[split..]
                 .iter()
-                .take_while(|it| it.glyph.cluster_start == base.cluster_start)
+                .take_while(|it| it.glyph.cluster_start == next.cluster_start)
                 .count();
-        if items[end - 1].glyph.end != base.cluster_end || start >= split {
+        // A hidden inline element can leave a gap in the source offsets.
+        // The shaping text omits it, but selection spans the entire grapheme.
+        if previous.end < next.start {
+            for item in &mut items[start..split] {
+                item.glyph.cluster_end = next.cluster_end;
+            }
+            for item in &mut items[split..end] {
+                item.glyph.cluster_start = previous.cluster_start;
+            }
+        } else if previous.cluster_start != next.cluster_start
+            || previous.cluster_end != next.cluster_end
+        {
             return Ok(());
         }
+        let base = items[start].glyph;
+        let Some(font) = self
+            .font
+            .as_ref()
+            .filter(|f| f.uses_layout_tables(base.font_index))
+        else {
+            return Ok(());
+        };
+        if items[end - 1].glyph.end != base.cluster_end {
+            return Ok(());
+        }
+        // Only controls in the first cluster can cross a change in style.
+        // Later clusters continue the run that started before their base.
+        let mixed = self.mixed_orientation(&items[start]);
+        if start > 0
+            && next.bidi_level != u32::MAX
+            && !adjacent(font, &items[start], &items[split], mixed)
+            && runs(font, &items[start - 1..=start], mixed)
+                .next()
+                .is_some_and(|run| run.len() == 2)
+        {
+            return Ok(());
+        }
+        let end = start
+            + items[start..end]
+                .iter()
+                .take_while(|item| {
+                    let g = item.glyph;
+                    g.flags & crate::text::GLYPH_HIDDEN != 0
+                        || (g.font_index == base.font_index
+                            && g.size.to_bits() == base.size.to_bits())
+                })
+                .count();
+        let source_end = items[end - 1].glyph.end;
+        if source_end <= base.end {
+            return Ok(());
+        }
+        let remaining = base.cluster_end.saturating_sub(source_end);
+        let Some(text) = text.get(..text.len().saturating_sub(remaining)) else {
+            return Ok(());
+        };
         let mut opts = ShapeOptions::new(base.size);
-        opts.direction = if base.bidi_level & 1 == 1 {
+        opts.direction = if base.bidi_level != u32::MAX && base.bidi_level & 1 == 1 {
             Direction::Rtl
         } else {
             Direction::Ltr
         };
         opts.style_flags = base.flags & (GLYPH_BOLD | GLYPH_ITALIC);
         opts.control = control;
-        let glyphs = shape_for_line(font, base.font_index, text, &opts, vertical)?;
+        let upright = base.flags & (GLYPH_VERTICAL | GLYPH_SIDEWAYS) == GLYPH_VERTICAL;
+        let glyphs = shape_for_line(font, base.font_index, text, &opts, upright)?;
         let mut replacement = Vec::new();
         for (at, sg) in glyphs.iter().enumerate() {
             let mut item = items[start].clone();
             let g = &mut item.glyph;
             g.glyph = painted(font, base.font_index, text, &glyphs, at);
-            g.start = base.cluster_start + sg.start;
-            g.end = base.cluster_start + sg.end;
+            g.end = source_end;
             g.offset_x = sg.offset_x;
             g.offset_y = sg.offset_y;
+            if upright && let Some(metrics) = font.column_glyph(g.font_index, g.glyph, g.size) {
+                g.offset_x += metrics.origin[0];
+                g.offset_y += metrics.origin[1];
+            }
             g.flags =
                 (g.flags & !(crate::text::GLYPH_MISSING | crate::text::GLYPH_HIDDEN)) | sg.flags;
-            g.advance = if vertical {
-                -sg.advance_y
-            } else {
-                sg.advance_x
-            }
-            .max(0.);
+            g.advance = if upright { -sg.advance_y } else { sg.advance_x }.max(0.);
             if at > 0 {
                 item.break_ok = false;
                 if sg.flags & crate::text::GLYPH_SHAPED != 0 {
@@ -472,6 +526,12 @@ impl FlowBuilder<'_> {
                 }
             }
             replacement.push(item);
+        }
+        if source_end == base.cluster_end {
+            track(
+                &mut replacement,
+                self.source.style(base.node).letter_spacing,
+            );
         }
         items.splice(start..end, replacement);
         Ok(())

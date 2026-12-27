@@ -5237,10 +5237,14 @@ impl<'a> FlowBuilder<'a> {
         Ok(())
     }
 
-    /// Record the lines from `first` on, which start with text of `node`. A
-    /// title covers its outermost element, and a raw line itself. Lines which
-    /// start in the same node share one record.
+    /// Record the lines from `first` on. Titles cover their outermost element
+    /// and raw lines cover themselves. Consecutive lines with the same owner
+    /// share one record.
     fn note_semantics(&mut self, first: usize, node: usize, raw: Option<SourceBreak>) {
+        let html = self
+            .source
+            .image_document()
+            .filter(|doc| doc.format() == Format::Html);
         let range = |node: usize| {
             let start = self.source.start(node).unwrap_or(self.last_offset);
             (start, self.source.end(node).unwrap_or(start))
@@ -5251,8 +5255,23 @@ impl<'a> FlowBuilder<'a> {
             (BlockKind::Title, root, range(root))
         } else {
             let lines = self.lines.get(first).zip(self.lines.last());
-            let range = lines.map_or_else(|| range(node), |(a, b)| (a.start, b.end));
-            (BlockKind::Body, node, range)
+            let (start, end) = lines.map_or_else(|| range(node), |(a, b)| (a.start, b.end));
+            // Standalone HTML retains inline elements. The first visual glyph
+            // may belong to a text node that covers only part of this line.
+            let owner = if html.is_some() {
+                std::iter::successors(Some(node), |&at| self.source.parent(at))
+                    .take_while(|&at| {
+                        !matches!(self.source.kind(at), NodeKind::Chapter | NodeKind::Document)
+                    })
+                    .find(|&at| {
+                        let (lo, hi) = range(at);
+                        lo <= start && end <= hi
+                    })
+                    .unwrap_or(node)
+            } else {
+                node
+            };
+            (BlockKind::Body, owner, (start, end))
         };
         let block = LayoutBlock {
             kind,
@@ -5271,6 +5290,14 @@ impl<'a> FlowBuilder<'a> {
             && last.chapter_index == block.chapter_index
             && last.line_start + last.line_count == first
             && (kind == BlockKind::Body || (last.start, last.end) == (start, end))
+            // A projected newline separates blocks, even within the same
+            // inline element. Soft wraps can leave a gap of spaces.
+            && !html.is_some_and(|doc| {
+                doc.text()
+                    .as_bytes()
+                    .get(last.end..start)
+                    .is_some_and(|gap| gap.contains(&b'\n'))
+            })
         {
             last.line_count += block.line_count;
             last.end = end;
@@ -5360,6 +5387,13 @@ impl<'a> FlowBuilder<'a> {
             }
         }
         let first_item = out.len();
+        // A leading control can belong to the previous style, even when
+        // the following visible mark must keep the current font size.
+        let split_controls = left < para_start
+            && hidden(chars[0].1)
+            && out
+                .last()
+                .is_some_and(|item| item.glyph.size.to_bits() != run.style.font_size.to_bits());
         // Rotated text keeps its horizontal shape in a column. Clusters which
         // rotate only without a vertical alternate are resolved separately.
         let orientations = if vertical {
@@ -5406,7 +5440,8 @@ impl<'a> FlowBuilder<'a> {
                 // are only context for the text around them.
                 let context = hidden(chars[j].1) && (next_level == u32::MAX || first_cluster);
                 // Shapers attach joiners and marks to a control in front.
-                if (own_cluster && crate::text::extends(chars[j].1))
+                if (i == 0 && split_controls && !hidden(chars[j].1))
+                    || (own_cluster && crate::text::extends(chars[j].1))
                     || (!context
                         && (faces.get(j).copied().unwrap_or(0) != face_idx
                             || next_level != level
@@ -5632,23 +5667,21 @@ impl<'a> FlowBuilder<'a> {
             }
         }
         if left < para_start && first_item > 0 && first_item < out.len() {
-            let width = out[first_item]
-                .glyph
-                .cluster_end
-                .saturating_sub(out[first_item].glyph.cluster_start);
-            if let Some(cluster) = paragraph.get(left..left + width) {
-                if vertical {
-                    let base = out[first_item - 1].glyph;
-                    for item in out[first_item..]
-                        .iter_mut()
-                        .take_while(|item| item.glyph.cluster_start == base.cluster_start)
-                    {
-                        item.glyph.flags =
-                            (item.glyph.flags & !GLYPH_SIDEWAYS) | (base.flags & GLYPH_SIDEWAYS);
-                    }
+            let end = (para_start..right)
+                .find(|&at| boundaries[at] & BOUNDARY_GRAPHEME != 0)
+                .unwrap_or(right);
+            if vertical {
+                let base = out[first_item - 1].glyph;
+                let cluster_start = out[first_item].glyph.cluster_start;
+                for item in out[first_item..]
+                    .iter_mut()
+                    .take_while(|item| item.glyph.cluster_start == cluster_start)
+                {
+                    item.glyph.flags =
+                        (item.glyph.flags & !GLYPH_SIDEWAYS) | (base.flags & GLYPH_SIDEWAYS);
                 }
-                self.join_inline_cluster(out, first_item, cluster, vertical, control)?;
             }
+            self.join_inline_cluster(out, first_item, &paragraph[left..end], control)?;
         }
         Ok(())
     }

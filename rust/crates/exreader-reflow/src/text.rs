@@ -22,6 +22,7 @@ mod context;
 mod gpos_y;
 mod kerning;
 mod linebreak;
+mod rtl;
 mod script;
 use script::Features;
 pub(crate) use script::script_of;
@@ -953,6 +954,7 @@ struct ShapeCacheKey {
     script: u32,
     language: u32,
     vertical: bool,
+    fitted: bool,
     context_before: u32,
     context_after: u32,
 }
@@ -2015,10 +2017,7 @@ impl FontSet {
         if !(4.0..=256.0).contains(&options.font_size) {
             return Err(Error::argument("Invalid shaping font size"));
         }
-        let mut glyphs = self.shape_for_layout(index, utf8, options, false)?;
-        let bold = options.style_flags & GLYPH_BOLD != 0;
-        self.fit_painted_advances(index, options.font_size, bold, &mut glyphs)?;
-        Ok(glyphs)
+        self.shape_with_metrics(index, utf8, options, false, true)
     }
 
     /// Fit outline widths for targets using 26.6 fixed-point metrics before
@@ -2146,11 +2145,9 @@ impl FontSet {
         if !(4.0..=256.0).contains(&options.font_size) {
             return Err(Error::argument("Invalid shaping font size"));
         }
-        let mut glyphs = self.shape_for_layout(index, utf8, options, vertical)?;
+        let mut glyphs = self.shape_with_metrics(index, utf8, options, vertical, true)?;
         if !vertical {
-            let bold = options.style_flags & GLYPH_BOLD != 0;
             let kern = self.run_kerning(index, utf8, options, &glyphs);
-            self.fit_painted_advances(index, options.font_size, bold, &mut glyphs)?;
             for (glyph, shift) in glyphs.iter_mut().zip(kern.into_iter().skip(1)) {
                 glyph.advance_x += shift;
             }
@@ -2170,6 +2167,20 @@ impl FontSet {
         options: &ShapeOptions<'_>,
         vertical: bool,
     ) -> Result<Vec<ShapedGlyph>> {
+        self.shape_with_metrics(index, utf8, options, vertical, false)
+    }
+
+    /// Cursive exit anchors replace the advance of a glyph. Fit the nominal
+    /// widths first so those explicit positions keep their fractional part.
+    pub(crate) fn shape_with_metrics(
+        &self,
+        index: usize,
+        utf8: &str,
+        options: &ShapeOptions<'_>,
+        vertical: bool,
+        fitted: bool,
+    ) -> Result<Vec<ShapedGlyph>> {
+        let fitted = fitted && !vertical;
         let face = self
             .faces
             .get(index)
@@ -2211,6 +2222,7 @@ impl FontSet {
             script: options.script,
             language: options.language,
             vertical,
+            fitted,
             context_before: options.context_before,
             context_after: options.context_after,
         });
@@ -2242,6 +2254,15 @@ impl FontSet {
             .shaper
             .get_or_init(|| shaping::FaceShaper::new(&hb_font, &face.var_settings));
         let shaper = prepared.shaper(&hb_font);
+        let run_script = script::requested(options.script, utf8);
+        let hebrew = run_script == u32::from_be_bytes(*b"hebr");
+        let rtl_script = !vertical
+            && options.direction != Direction::Ltr
+            && (hebrew || run_script == u32::from_be_bytes(*b"arab"));
+        let gpos = (!vertical
+            && (face.has_gpos_y_advance || rtl_script || options.direction == Direction::Rtl))
+            .then(|| gpos_y::ActiveGpos::new(&sk_font, run_script, options, &face.norm_coords))
+            .flatten();
 
         // The SDK processes supplied combining marks as distinct scalars.
         // Preserve them through the shaper's normalization without changing
@@ -2316,20 +2337,9 @@ impl FontSet {
             } else if buffer.script() == harfrust::script::LATIN
                 && buffer.direction() == harfrust::Direction::RightToLeft
             {
-                let script_tag = if options.script != 0 {
-                    options.script
-                } else {
-                    ot_tag(b'l', b'a', b't', b'n')
-                };
                 // The SDK keeps logical-order Latin pairs inside RTL runs,
                 // except when an active GPOS cursive lookup connects visually.
-                if !gpos_y::has_active_cursive(
-                    &sk_font,
-                    script_tag,
-                    options.language,
-                    options.features,
-                    &face.norm_coords,
-                ) {
+                if !gpos.as_ref().is_some_and(gpos_y::ActiveGpos::has_cursive) {
                     buffer.set_direction(harfrust::Direction::LeftToRight);
                 }
             }
@@ -2347,9 +2357,27 @@ impl FontSet {
                 )
             })
             .collect();
-        let run_script = script::requested(options.script, utf8);
         let substitution = Features::substitution(&sk_font, run_script, options.language);
         let positioning = Features::positioning(&sk_font, run_script, options.language);
+        let curs = Tag::new(b"curs");
+        let cursive = rtl_script
+            && positioning.selected.contains(&curs)
+            && options
+                .features
+                .iter()
+                .rev()
+                .find(|f| f.tag == u32::from_be_bytes(*b"curs"))
+                .is_none_or(|f| f.value != 0)
+            && gpos.as_ref().is_some_and(gpos_y::ActiveGpos::has_cursive);
+        if cursive {
+            // HarfRust connects logical neighbours in the opposite order.
+            // Apply these anchors once, after measuring the glyphs below.
+            features.push(harfrust::Feature::new(
+                harfrust::Tag::new(b"curs"),
+                0,
+                0..usize::MAX,
+            ));
+        }
         // The shaper falls back to other scripts, and the SDK does not.
         for (own, other) in [(&substitution, &positioning), (&positioning, &substitution)] {
             if own.selected.is_empty() {
@@ -2593,7 +2621,6 @@ impl FontSet {
         }
         mark_controls(utf8, &sk_font, face.space_glyph, &mut glyphs);
         // Hebrew shapers also ignore positioning for other scripts.
-        let hebrew = run_script == ot_tag(b'h', b'e', b'b', b'r');
         if positioning.all.is_empty() || (hebrew && !positioning.own_script) {
             // Without anchors a mark keeps its own design position at the
             // pen. The shaper would otherwise stack its extents.
@@ -2628,29 +2655,53 @@ impl FontSet {
                 }
             }
         }
-        // A missing mark has no advance either.
+        // A missing mark has no advance either. Its base may be a ligature
+        // spanning more than one source grapheme.
+        let classes = gpos.as_ref().and_then(|positioning| {
+            positioning
+                .gdef
+                .as_ref()?
+                .glyph_class_def()
+                .transpose()
+                .ok()
+                .flatten()
+        });
         for cluster in glyphs.chunk_by_mut(|a, b| a.start == b.start) {
-            let mut scalars = utf8[cluster[0].start..cluster[0].end].chars();
+            let source = &utf8[cluster[0].start..cluster[0].end];
+            let mut scalars = source.chars();
             let base = usize::from(scalars.next().is_some_and(|ch| !combining(ch)));
-            if scalars.all(|ch| combining(ch) || hidden(ch)) {
+            let ligature = rtl_script
+                && cluster.len() > 1
+                && classes
+                    .as_ref()
+                    .is_some_and(|cd| cd.get(GlyphId::new(cluster[0].glyph)) == 2)
+                && source.chars().any(combining);
+            if ligature || scalars.all(|ch| combining(ch) || hidden(ch)) {
                 for g in cluster.iter_mut().skip(base).filter(|g| g.glyph == 0) {
                     (g.advance_x, g.advance_y) = (0., 0.);
                     (g.offset_x, g.offset_y) = (0., 0.);
                 }
             }
         }
-        if is_rtl_out {
+        if is_rtl_out && !rtl_script {
             adjust_rtl_mark_offsets(&sk_font, &mut glyphs);
         }
-        if !vertical && face.has_gpos_y_advance {
-            gpos_y::apply_horizontal_y_advance(
-                &sk_font,
-                run_script,
-                options.language,
-                options.features,
-                &face.norm_coords,
-                scale,
+        if fitted {
+            self.fit_painted_advances(index, options.font_size, bold, !rtl_script, &mut glyphs)?;
+        }
+        if face.has_gpos_y_advance
+            && let Some(gpos) = &gpos
+        {
+            gpos.apply_y_advance(scale, &mut glyphs);
+        }
+        if rtl_script && let Some(gpos) = &gpos {
+            rtl::position(
+                gpos,
+                utf8,
                 &mut glyphs,
+                scale,
+                cursive,
+                hebrew && !positioning.own_script,
             );
         }
 
@@ -2843,13 +2894,16 @@ fn mark_controls(
         for glyph in cluster {
             if glyph.advance_x == 0.
                 && glyph.advance_y == 0.
-                && glyph.offset_x == 0.
-                && glyph.offset_y == 0.
+                && (glyph.flags & GLYPH_VERTICAL != 0
+                    || (glyph.offset_x == 0. && glyph.offset_y == 0.))
                 && (glyph.glyph == 0
                     || (space_glyph != 0 && glyph.glyph == space_glyph)
                     || hidden_gids.contains(&glyph.glyph))
             {
+                // A vertical space placeholder can still carry the font's
+                // vertical origin. Hidden controls have no painted position.
                 glyph.flags = (glyph.flags & !GLYPH_MISSING) | GLYPH_HIDDEN;
+                (glyph.offset_x, glyph.offset_y) = (0., 0.);
             }
         }
     }
