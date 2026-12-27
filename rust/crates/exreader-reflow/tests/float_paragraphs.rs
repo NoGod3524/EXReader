@@ -12,6 +12,10 @@ const CURSIVE: &str = "tests/fixtures/shaping/line-boundary.ttf";
 const LATIN: &str = "bindings/assets/NotoSans-Regular.ttf";
 
 fn layout(font: &str, width: f32, css: &str, body: &str) -> Layout {
+    layout_at(font, [width, 200.], css, body)
+}
+
+fn layout_at(font: &str, [width, height]: [f32; 2], css: &str, body: &str) -> Layout {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let font = Arc::new(FontSet::open(root.join(font)).unwrap());
     let html = format!("<html><body>{body}</body></html>");
@@ -20,7 +24,7 @@ fn layout(font: &str, width: f32, css: &str, body: &str) -> Layout {
     let config = LayoutConfig {
         page: LayoutOptions {
             width,
-            height: 200.,
+            height,
             margin: 0.,
             font_size: 20.,
             line_height: 1.2,
@@ -31,7 +35,15 @@ fn layout(font: &str, width: f32, css: &str, body: &str) -> Layout {
     };
     let all = Layout::create_ex(&doc, Some(Arc::clone(&font)), &config, None).unwrap();
     let mut pager = Pager::create(doc, Some(font), &config).unwrap();
-    assert_eq!(pager.next(None).unwrap().unwrap().lines(), all.lines());
+    let mut paged = Vec::new();
+    while let Some(page) = pager.next(None).unwrap() {
+        paged.extend((page.lines().iter()).map(|line| (line.start, line.end, line.x, line.y)));
+    }
+    let whole = all.lines().iter();
+    let whole: Vec<_> = whole
+        .map(|line| (line.start, line.end, line.x, line.y))
+        .collect();
+    assert_eq!(paged, whole);
     all
 }
 
@@ -83,4 +95,39 @@ fn block_properties_of_an_inline_element_keep_its_letters_joined() {
         let advance = page.glyphs()[0].advance;
         assert!((advance - 12.2).abs() < 0.001, "{style} {advance}");
     }
+}
+
+#[test]
+fn text_behind_a_float_resolves_the_neutrals_in_front_of_it() {
+    // The bracket stands between two Latin letters of a Hebrew paragraph.
+    let body = "<p>אa (<span>xxxxxxxxx</span>b</p>";
+    let page = layout(SHAPING, 100., "span{float:left}", body);
+    let line = page.lines()[0];
+    let glyphs = &page.glyphs()[line.glyph_start..line.glyph_start + line.glyph_count];
+    let order: Vec<_> = glyphs.iter().map(|g| (g.start, g.bidi_level)).collect();
+    assert_eq!(order, [(2, 2), (3, 2), (4, 2), (0, 1)]);
+}
+
+#[test]
+fn a_float_continues_in_front_of_the_text_behind_it() {
+    // The empty paragraph already waits when the text moves to a new page.
+    let body = "<div style='float:left;width:55px'>a<br>b<br>c<br>d<br>x</div>y<p></p>";
+    let page = layout_at(SHAPING, [60., 48.], "", body);
+    let lines: Vec<_> = (page.lines().iter())
+        .map(|line| (line.start, line.page, line.y))
+        .collect();
+    assert_eq!(lines[4..], [(8, 2, 0.), (10, 2, 24.)]);
+}
+
+#[test]
+fn a_float_inside_of_a_float_leaves_both_out_of_the_text() {
+    let body = "<p>aa <span>b b<i></i></span></p>";
+    let page = layout(SHAPING, 60., "span,i{float:left}", body);
+    check(&page, &[(2, 6, 0., 0.), (0, 2, 30., 0.)]);
+}
+
+#[test]
+fn a_break_and_a_float_in_front_of_all_text_keep_its_indent() {
+    let page = layout(LATIN, 200., "b{float:left}", "<p><br><b></b>天地</p>");
+    check(&page, &[(0, 6, 40., 0.)]);
 }

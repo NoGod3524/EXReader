@@ -551,7 +551,6 @@ impl FlowFrame {
             batch_first: true,
             batch_before: [None; 2],
             batch_han: false,
-            batch_base: None,
             batch_held: false,
             pending: 0.,
         }

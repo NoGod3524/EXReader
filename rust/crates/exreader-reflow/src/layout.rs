@@ -1809,8 +1809,6 @@ struct FlowFrame {
     batch_before: Before,
     /// The paragraph contains Han text outside of this batch.
     batch_han: bool,
-    /// Base direction of a paragraph which a float interrupts.
-    batch_base: Option<Direction>,
     /// Lines in front of a float were requested, and the last one is held.
     batch_held: bool,
     /// Width of a held batch, or zero.
@@ -1954,7 +1952,7 @@ fn same_run(a: &InlineRun, b: &InlineRun) -> bool {
     let soft = |run: &InlineRun| run.text.contains('\u{ad}');
     let look = |st: &ComputedStyle| {
         (
-            [st.font_size, st.leading(), st.letter_spacing].map(f32::to_bits),
+            [st.font_size, st.letter_spacing].map(f32::to_bits),
             [st.bold, st.italic, st.underline, st.strike, st.ruby_note],
             (
                 st.color,
@@ -1993,8 +1991,6 @@ struct InlineMode {
     soft: bool,
     /// Han text elsewhere in the paragraph selects East Asian spacing.
     han: bool,
-    /// Base direction of the paragraph if its text is not complete.
-    base: Option<Direction>,
 }
 impl Default for InlineMode {
     fn default() -> Self {
@@ -2004,7 +2000,6 @@ impl Default for InlineMode {
             hold: false,
             soft: false,
             han: false,
-            base: None,
         }
     }
 }
@@ -2232,6 +2227,8 @@ pub(crate) struct FlowBuilder<'a> {
     pending_floats: Vec<floats::PendingFloat>,
     local_resume: Option<orthogonal::Local>,
     beside: Option<floats::BesideTable>,
+    /// Text around the next batch which shares its bidi paragraph.
+    bidi_around: [String; 2],
     inline_mode: InlineMode,
     held: Option<HeldLine>,
     /// Unfinished floats still have to continue on the current page.
@@ -2318,6 +2315,7 @@ impl<'a> FlowBuilder<'a> {
             pending_floats: Vec::new(),
             local_resume: None,
             beside: None,
+            bidi_around: Default::default(),
             inline_mode: InlineMode::default(),
             held: None,
             floats_due: false,
@@ -3311,13 +3309,8 @@ impl<'a> FlowBuilder<'a> {
                     self.flush_batch(idx, false, control)?;
                 } else if !self.frames[idx].inline_batch.is_empty() {
                     let behind = self.han_behind(node_idx, following);
-                    let base = self.base_behind(idx, following);
+                    self.bidi_around = self.text_around(node_idx, &self.frames[idx].inline_batch);
                     let frame = &mut self.frames[idx];
-                    // Each markup break starts another bidi paragraph.
-                    let broken = |atom: &InlineAtom| matches!(atom, InlineAtom::Break { .. });
-                    let split = frame.inline_batch.iter().any(broken);
-                    let own = frame.batch_base.or(base.filter(|_| !split));
-                    frame.batch_base = if split { base } else { own };
                     frame.batch_han |= behind;
                     frame.batch_held = true;
                     self.inline_mode = InlineMode {
@@ -3326,7 +3319,6 @@ impl<'a> FlowBuilder<'a> {
                         hold: true,
                         soft: true,
                         han: frame.batch_han,
-                        base: own,
                     };
                     let atoms = frame.inline_batch.clone();
                     self.layout_inline_atoms(
@@ -3367,14 +3359,6 @@ impl<'a> FlowBuilder<'a> {
         let before = std::mem::replace(&mut frame.batch_before, last);
         let han = frame.batch_han;
         frame.batch_han = soft && (han || cjk::opens_paragraph(&atoms));
-        let base = frame.batch_base;
-        if !soft
-            || atoms
-                .iter()
-                .any(|atom| matches!(atom, InlineAtom::Break { .. }))
-        {
-            frame.batch_base = None;
-        }
         frame.pending = 0.;
         if atoms.is_empty() {
             return Ok(());
@@ -3387,8 +3371,10 @@ impl<'a> FlowBuilder<'a> {
             hold: false,
             soft,
             han,
-            base,
         };
+        if !first_line || soft {
+            self.bidi_around = self.text_around(node, &atoms);
+        }
         self.layout_inline_atoms(node, &atoms, x, width, &st, None, control)
     }
 
@@ -3415,6 +3401,11 @@ impl<'a> FlowBuilder<'a> {
             let held = self.held.take();
             let mut atoms = std::mem::take(&mut self.frames[idx].inline_batch);
             let mut before = self.frames[idx].batch_before;
+            // Breaks in front of all text do not open the paragraph.
+            let blank = atoms
+                .iter()
+                .all(|atom| matches!(atom, InlineAtom::Break { .. }));
+            let first = blank && self.frames[idx].batch_first;
             if let Some(line) = held {
                 let start = |node: usize| self.source.start(node).unwrap_or(line.start);
                 let kept = atoms
@@ -3451,43 +3442,14 @@ impl<'a> FlowBuilder<'a> {
             let frame = &mut self.frames[idx];
             frame.inline_batch = atoms;
             frame.batch_before = before;
-            frame.batch_first = held.is_some_and(|line| line.first_line);
+            frame.batch_first = held.map_or(first, |line| line.first_line);
             frame.pending = held.map_or(0., |line| line.width + line.indent);
         }
         self.frames[idx].pending
     }
 
     /// Whether the inline text of a paragraph from `node` on contains Han.
-    fn han_behind(&self, root: usize, node: Option<usize>) -> bool {
-        self.text_behind(root, node, |text| cjk::has_han(text).then_some(()))
-            .is_some()
-    }
-
-    /// Base direction from the text of a batch after its last markup break and
-    /// the text behind a float.
-    fn base_behind(&self, idx: usize, node: Option<usize>) -> Option<Direction> {
-        let frame = &self.frames[idx];
-        if frame.st.direction != Direction::Auto {
-            return None;
-        }
-        let broken = |atom: &InlineAtom| matches!(atom, InlineAtom::Break { .. });
-        let last = frame.inline_batch.iter().rposition(broken);
-        let mut own = frame.inline_batch[last.map_or(0, |at| at + 1)..].iter();
-        own.find_map(|atom| match atom {
-            InlineAtom::Text(run) => crate::text::first_strong(&run.text),
-            InlineAtom::Combined { text, .. } => crate::text::first_strong(text),
-            _ => None,
-        })
-        .or_else(|| self.text_behind(frame.node, node, crate::text::first_strong))
-    }
-
-    /// The first result for the inline texts of a paragraph from `node` on.
-    fn text_behind<T>(
-        &self,
-        root: usize,
-        mut node: Option<usize>,
-        find: impl Fn(&str) -> Option<T>,
-    ) -> Option<T> {
+    fn han_behind(&self, root: usize, mut node: Option<usize>) -> bool {
         while let Some(at) = node {
             let style = self.source.style(at);
             node = self.next_in_flow(root, at);
@@ -3500,12 +3462,12 @@ impl<'a> FlowBuilder<'a> {
                     let text = range.map(|(start, end)| {
                         self.source.text_slice_controlled(at, start, end, None)
                     });
-                    if let Some(found) = text.and_then(|text| find(&text)) {
-                        return Some(found);
+                    if text.is_some_and(|text| cjk::has_han(&text)) {
+                        return true;
                     }
                 }
-                NodeKind::Break | NodeKind::Image => return None,
-                _ if self.is_flow_block(at, style) => return None,
+                NodeKind::Break | NodeKind::Image => return false,
+                _ if self.is_flow_block(at, style) => return false,
                 _ if self
                     .source
                     .name(at)
@@ -3513,7 +3475,80 @@ impl<'a> FlowBuilder<'a> {
                 _ => node = self.source.first_child(at).or(node),
             }
         }
-        None
+        false
+    }
+
+    /// Text of the bidi paragraph in front of the atoms and behind them, if
+    /// floats separate it. Floats have a paragraph of their own.
+    fn text_around(&self, root: usize, atoms: &[InlineAtom]) -> [String; 2] {
+        let range = |atom: &InlineAtom| match atom {
+            InlineAtom::Text(run) => (run.source_start, run.source_end),
+            InlineAtom::Combined {
+                source_start,
+                source_end,
+                ..
+            }
+            | InlineAtom::Ruby {
+                source_start,
+                source_end,
+                ..
+            } => (*source_start, *source_end),
+            InlineAtom::Image { node, .. } => {
+                let start = self.source.start(*node).unwrap_or(self.last_offset);
+                (start, start)
+            }
+            InlineAtom::Break { offset, .. } => (*offset, *offset),
+        };
+        let (Some(first), Some(last)) = (atoms.first().map(range), atoms.last().map(range)) else {
+            return Default::default();
+        };
+        let (from, to) = (first.0, last.1);
+        let [mut before, mut after] = [String::new(), String::new()];
+        let mut next = self.source.first_child(root);
+        while let Some(at) = next {
+            let style = self.source.style(at);
+            next = self.next_in_flow(root, at);
+            if style.display == CssDisplay::None || style.float_side != FloatSide::None {
+                continue;
+            }
+            let start = self.source.start(at).unwrap_or(0);
+            let end = self.source.end(at).unwrap_or(start);
+            let ruby = (self.source.name(at)).is_some_and(|name| local_name(&name) == "ruby");
+            let ends = match self.source.kind(at) {
+                NodeKind::Text => {
+                    let slice = |from, to| self.source.text_slice_controlled(at, from, to, None);
+                    if start < from {
+                        before.push_str(&slice(start, end.min(from)));
+                    }
+                    if end > to {
+                        after.push_str(&slice(start.max(to), end));
+                    }
+                    false
+                }
+                NodeKind::Break => true,
+                kind if kind == NodeKind::Image || ruby => {
+                    if start < from {
+                        &mut before
+                    } else {
+                        &mut after
+                    }
+                    .push('\u{fffc}');
+                    false
+                }
+                _ if self.is_flow_block(at, style) => true,
+                _ => {
+                    next = self.source.first_child(at).or(next);
+                    false
+                }
+            };
+            if ends && start >= to {
+                break;
+            }
+            if ends && end <= from {
+                before.clear();
+            }
+        }
+        [before, after]
     }
 
     fn stream_frame_exit(&mut self, idx: usize, control: Option<&Control<'_>>) -> Result<()> {
@@ -4063,6 +4098,7 @@ impl<'a> FlowBuilder<'a> {
     fn transparent_inline(&self, node: usize) -> bool {
         let st = self.source.style(node);
         st.display == CssDisplay::Inline
+            && st.float_side == FloatSide::None
             && st.ruby_root.is_none()
             && !matches!(
                 self.source.kind(node),
@@ -4364,6 +4400,7 @@ impl<'a> FlowBuilder<'a> {
         control: Option<&Control<'_>>,
     ) -> Result<()> {
         let mode = std::mem::take(&mut self.inline_mode);
+        let [before, after] = std::mem::take(&mut self.bidi_around);
         let vertical = self.writing_mode.is_vertical();
         // Build paragraph string for BiDi + UAX #14/29 analysis.
         let mut para_text = String::new();
@@ -4413,16 +4450,13 @@ impl<'a> FlowBuilder<'a> {
             let next: String = para_text.graphemes(true).take(4).collect();
             boundaries[0] = text_analyze(&format!("{head}{next}"))?[head.len()];
         }
-        let mut bidi = BidiAnalysis::analyze(&para_text, block_st.direction)?;
-        if let Some(base) = mode.base.filter(|_| block_st.direction == Direction::Auto)
-            && (bidi.base_level(0) == 1) != (base == Direction::Rtl)
-        {
-            // Only the first paragraph has text elsewhere.
-            let rest = para_text.find('\n').map_or(para_text.len(), |at| at + 1);
-            let own = BidiAnalysis::analyze(&para_text[rest..], Direction::Auto)?;
-            bidi = BidiAnalysis::analyze(&para_text, base)?;
-            bidi.restart(rest, &own, rest);
-        }
+        let mut bidi = if before.is_empty() && after.is_empty() {
+            BidiAnalysis::analyze(&para_text, block_st.direction)?
+        } else {
+            let whole = [before.as_str(), &para_text, &after].concat();
+            let own = before.len()..before.len() + para_text.len();
+            BidiAnalysis::analyze(&whole, block_st.direction)?.within(own)
+        };
         let title_root = self.title_root(owner_node);
         let title = title_root.is_some();
         let mut next_break = 0;
@@ -4620,6 +4654,7 @@ impl<'a> FlowBuilder<'a> {
                                 let own = self.source.style(item.glyph.node);
                                 item.style_lang.clone_from(&own.lang);
                                 item.style_hyphens = own.hyphens;
+                                item.glyph.line_height = own.leading();
                             }
                         }
                     }
@@ -5064,8 +5099,11 @@ impl<'a> FlowBuilder<'a> {
                 && self.allow_breaks
             {
                 self.advance_floats(control)?;
+                // The block behind the lines can already wait for its turn.
+                let mut started = (self.frames.iter().rev())
+                    .skip_while(|frame| matches!(frame.phase, FramePhase::Enter));
                 if self.streaming
-                    && self.frames.last().is_some_and(|frame| {
+                    && started.next().is_some_and(|frame| {
                         frame.node == owner_node
                             && matches!(frame.phase, FramePhase::Exit | FramePhase::Children(_))
                     })
