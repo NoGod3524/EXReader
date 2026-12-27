@@ -434,14 +434,11 @@ fn measure_paragraph_intrinsic(
     }
     let declared = if title {
         0.
-    } else if !block_st.text_indent_declared
-        && builder.source.kind(owner) == NodeKind::Paragraph
-        && cjk::opens_paragraph(atoms)
-    {
-        block_st.font_size * 2.
     } else {
-        block_st.text_indent.max(0.)
+        let han = !block_st.text_indent_declared && cjk::opens_paragraph(atoms);
+        builder.styled_indent(owner, block_st, han).max(0.)
     };
+    let prose = !title && !block_st.text_indent_declared && builder.prose_gap(owner).is_some();
     builder.protect_spaces(&mut items, "");
     for it in &mut items {
         // A soft hyphen stays invisible unless the line breaks behind it.
@@ -455,7 +452,12 @@ fn measure_paragraph_intrinsic(
         let at = items[start].glyph.start;
         let next = breaks.partition_point(|part| part.start <= at);
         let Some(part) = next.checked_sub(1).map(|i| &breaks[i]) else {
-            return if start == 0 { declared } else { 0. };
+            if prose && start > 0 && items[start - 1].markup_break() {
+                let (_, han) = cjk::paragraph(items, start, 0);
+                return builder.styled_indent(owner, block_st, han).max(0.);
+            }
+            let first = items[..start].iter().all(PlacedGlyphItem::markup_break);
+            return if first { declared } else { 0. };
         };
         let opens = start == 0 || !part.resumes && items[start - 1].glyph.start < part.start;
         if !opens || part.kind != BlockKind::Body {

@@ -1809,6 +1809,8 @@ struct FlowFrame {
     batch_before: Before,
     /// The paragraph contains Han text outside of this batch.
     batch_han: bool,
+    /// Base direction of a paragraph which a float interrupts.
+    batch_base: Option<Direction>,
     /// Lines in front of a float were requested, and the last one is held.
     batch_held: bool,
     /// Width of a held batch, or zero.
@@ -1945,6 +1947,28 @@ fn source_breaks(
     }
 }
 
+/// Whether two neighbouring texts are shaped as one. Block properties which
+/// an inline element passes on do not separate its letters from others.
+fn same_run(a: &InlineRun, b: &InlineRun) -> bool {
+    let (left, right) = (&a.style, &b.style);
+    let soft = |run: &InlineRun| run.text.contains('\u{ad}');
+    let look = |st: &ComputedStyle| {
+        (
+            [st.font_size, st.leading(), st.letter_spacing].map(f32::to_bits),
+            [st.bold, st.italic, st.underline, st.strike, st.ruby_note],
+            (
+                st.color,
+                st.text_orientation,
+                st.combine_upright,
+                st.ruby_root,
+            ),
+        )
+    };
+    look(left) == look(right)
+        && left.family == right.family
+        && (left.hyphens == right.hyphens || !(soft(a) || soft(b)))
+}
+
 /// Last two characters in front of a batch. A break behind a hyphen depends on
 /// both of them.
 type Before = [Option<char>; 2];
@@ -1969,6 +1993,8 @@ struct InlineMode {
     soft: bool,
     /// Han text elsewhere in the paragraph selects East Asian spacing.
     han: bool,
+    /// Base direction of the paragraph if its text is not complete.
+    base: Option<Direction>,
 }
 impl Default for InlineMode {
     fn default() -> Self {
@@ -1978,6 +2004,7 @@ impl Default for InlineMode {
             hold: false,
             soft: false,
             han: false,
+            base: None,
         }
     }
 }
@@ -3155,7 +3182,15 @@ impl<'a> FlowBuilder<'a> {
         }
         let vertical = self.writing_mode.is_vertical();
         let sides = floats::logical_sides(self.writing_mode);
-        let [mt, mr, mb, _] = sides.map(|i| st.margin[i].max(0.));
+        let [mut mt, mr, mut mb, _] = sides.map(|i| st.margin[i].max(0.));
+        // A paragraph without content does not separate its neighbours.
+        if kind == NodeKind::Paragraph
+            && !decorated
+            && self.prose_gap(node_idx).is_some()
+            && self.vacant(node_idx)
+        {
+            (mt, mb) = (0., 0.);
+        }
         let [pad_blk_start, _, pad_blk_end, _] =
             sides.map(|i| st.padding[i].max(0.) + border_width(st.borders[i]));
         let block = if vertical { st.width } else { st.height };
@@ -3276,7 +3311,13 @@ impl<'a> FlowBuilder<'a> {
                     self.flush_batch(idx, false, control)?;
                 } else if !self.frames[idx].inline_batch.is_empty() {
                     let behind = self.han_behind(node_idx, following);
+                    let base = self.base_behind(idx, following);
                     let frame = &mut self.frames[idx];
+                    // Each markup break starts another bidi paragraph.
+                    let broken = |atom: &InlineAtom| matches!(atom, InlineAtom::Break { .. });
+                    let split = frame.inline_batch.iter().any(broken);
+                    let own = frame.batch_base.or(base.filter(|_| !split));
+                    frame.batch_base = if split { base } else { own };
                     frame.batch_han |= behind;
                     frame.batch_held = true;
                     self.inline_mode = InlineMode {
@@ -3285,6 +3326,7 @@ impl<'a> FlowBuilder<'a> {
                         hold: true,
                         soft: true,
                         han: frame.batch_han,
+                        base: own,
                     };
                     let atoms = frame.inline_batch.clone();
                     self.layout_inline_atoms(
@@ -3325,6 +3367,14 @@ impl<'a> FlowBuilder<'a> {
         let before = std::mem::replace(&mut frame.batch_before, last);
         let han = frame.batch_han;
         frame.batch_han = soft && (han || cjk::opens_paragraph(&atoms));
+        let base = frame.batch_base;
+        if !soft
+            || atoms
+                .iter()
+                .any(|atom| matches!(atom, InlineAtom::Break { .. }))
+        {
+            frame.batch_base = None;
+        }
         frame.pending = 0.;
         if atoms.is_empty() {
             return Ok(());
@@ -3337,6 +3387,7 @@ impl<'a> FlowBuilder<'a> {
             hold: false,
             soft,
             han,
+            base,
         };
         self.layout_inline_atoms(node, &atoms, x, width, &st, None, control)
     }
@@ -3407,7 +3458,36 @@ impl<'a> FlowBuilder<'a> {
     }
 
     /// Whether the inline text of a paragraph from `node` on contains Han.
-    fn han_behind(&self, root: usize, mut node: Option<usize>) -> bool {
+    fn han_behind(&self, root: usize, node: Option<usize>) -> bool {
+        self.text_behind(root, node, |text| cjk::has_han(text).then_some(()))
+            .is_some()
+    }
+
+    /// Base direction from the text of a batch after its last markup break and
+    /// the text behind a float.
+    fn base_behind(&self, idx: usize, node: Option<usize>) -> Option<Direction> {
+        let frame = &self.frames[idx];
+        if frame.st.direction != Direction::Auto {
+            return None;
+        }
+        let broken = |atom: &InlineAtom| matches!(atom, InlineAtom::Break { .. });
+        let last = frame.inline_batch.iter().rposition(broken);
+        let mut own = frame.inline_batch[last.map_or(0, |at| at + 1)..].iter();
+        own.find_map(|atom| match atom {
+            InlineAtom::Text(run) => crate::text::first_strong(&run.text),
+            InlineAtom::Combined { text, .. } => crate::text::first_strong(text),
+            _ => None,
+        })
+        .or_else(|| self.text_behind(frame.node, node, crate::text::first_strong))
+    }
+
+    /// The first result for the inline texts of a paragraph from `node` on.
+    fn text_behind<T>(
+        &self,
+        root: usize,
+        mut node: Option<usize>,
+        find: impl Fn(&str) -> Option<T>,
+    ) -> Option<T> {
         while let Some(at) = node {
             let style = self.source.style(at);
             node = self.next_in_flow(root, at);
@@ -3420,12 +3500,12 @@ impl<'a> FlowBuilder<'a> {
                     let text = range.map(|(start, end)| {
                         self.source.text_slice_controlled(at, start, end, None)
                     });
-                    if text.is_some_and(|text| cjk::has_han(&text)) {
-                        return true;
+                    if let Some(found) = text.and_then(|text| find(&text)) {
+                        return Some(found);
                     }
                 }
-                NodeKind::Break | NodeKind::Image => return false,
-                _ if self.is_flow_block(at, style) => return false,
+                NodeKind::Break | NodeKind::Image => return None,
+                _ if self.is_flow_block(at, style) => return None,
                 _ if self
                     .source
                     .name(at)
@@ -3433,7 +3513,7 @@ impl<'a> FlowBuilder<'a> {
                 _ => node = self.source.first_child(at).or(node),
             }
         }
-        false
+        None
     }
 
     fn stream_frame_exit(&mut self, idx: usize, control: Option<&Control<'_>>) -> Result<()> {
@@ -3647,6 +3727,28 @@ impl<'a> FlowBuilder<'a> {
             .and_then(|f| self.line_metrics(f, glyph.font_index, glyph.size).ok())
             .unwrap_or((glyph.size * 0.8, glyph.size * 0.2));
         (glyph.line_height.max(ascent + descent), ascent, descent)
+    }
+
+    /// Line height, ascent and descent of a line with the hyphen it shows.
+    fn line_extent(
+        &self,
+        items: &[PlacedGlyphItem],
+        line: std::ops::Range<usize>,
+        wrapped: bool,
+        control: Option<&Control<'_>>,
+    ) -> Result<[f32; 3]> {
+        let hyphen = self.shown_hyphen(items, line.clone(), wrapped, control)?;
+        let [mut height, mut above, mut below] = [0_f32; 3];
+        for it in items[line].iter().chain(&hyphen) {
+            if it.markup_break() {
+                continue;
+            }
+            let (_, ascent, descent) = self.item_height(&it.glyph);
+            height = height.max(it.glyph.line_height);
+            above = above.max(ascent);
+            below = below.max(descent);
+        }
+        Ok([height.max(above + below), above, below])
     }
 
     fn has_page_content(&self) -> bool {
@@ -4196,9 +4298,52 @@ impl<'a> FlowBuilder<'a> {
         }
     }
 
+    /// Space behind each line of prose which ends with a markup break in
+    /// standalone HTML. Such files rarely mark up their paragraphs, and the
+    /// lines take their place, also outside of any paragraph element.
+    fn prose_gap(&self, owner: usize) -> Option<f32> {
+        use NodeKind::{Cell, Heading, List, ListItem, Paragraph, Row, Table};
+        let html = |doc: &Document| doc.format() == Format::Html;
+        if !self.source.image_document().is_some_and(html) {
+            return None;
+        }
+        let spacing = self.config.page.paragraph_spacing;
+        let style = self.source.style(owner);
+        if self.source.kind(owner) == Paragraph {
+            let end = floats::logical_sides(self.writing_mode)[2];
+            return Some(style.margin[end].clamp(0., spacing));
+        }
+        let structured =
+            std::iter::successors(Some(owner), |&at| self.source.parent(at)).any(|at| {
+                matches!(
+                    self.source.kind(at),
+                    Heading | List | ListItem | Table | Row | Cell
+                )
+            });
+        let plain = matches!(
+            style.text_align,
+            TextAlign::Start | TextAlign::Left | TextAlign::Justify
+        ) && style.float_side == FloatSide::None
+            && style.position == PositionMode::Static
+            && matches!(style.display, CssDisplay::Block | CssDisplay::Inline);
+        (plain && !structured).then_some(spacing)
+    }
+
+    /// Whether a node shows neither text nor pictures.
+    fn vacant(&self, node: usize) -> bool {
+        let children = std::iter::successors(self.source.first_child(node), |&at| {
+            self.source.next_sibling(at)
+        });
+        self.source.start(node) == self.source.end(node)
+            && self.source.kind(node) != NodeKind::Image
+            && children.into_iter().all(|at| self.vacant(at))
+    }
+
     /// Indent which the style gives to a raw line.
     fn styled_indent(&self, owner: usize, style: &ComputedStyle, east_asian: bool) -> f32 {
-        if style.text_indent_declared || self.source.kind(owner) != NodeKind::Paragraph {
+        if style.text_indent_declared
+            || (self.source.kind(owner) != NodeKind::Paragraph && self.prose_gap(owner).is_none())
+        {
             style.text_indent
         } else if east_asian {
             2. * style.font_size
@@ -4269,6 +4414,15 @@ impl<'a> FlowBuilder<'a> {
             boundaries[0] = text_analyze(&format!("{head}{next}"))?[head.len()];
         }
         let mut bidi = BidiAnalysis::analyze(&para_text, block_st.direction)?;
+        if let Some(base) = mode.base.filter(|_| block_st.direction == Direction::Auto)
+            && (bidi.base_level(0) == 1) != (base == Direction::Rtl)
+        {
+            // Only the first paragraph has text elsewhere.
+            let rest = para_text.find('\n').map_or(para_text.len(), |at| at + 1);
+            let own = BidiAnalysis::analyze(&para_text[rest..], Direction::Auto)?;
+            bidi = BidiAnalysis::analyze(&para_text, base)?;
+            bidi.restart(rest, &own, rest);
+        }
         let title_root = self.title_root(owner_node);
         let title = title_root.is_some();
         let mut next_break = 0;
@@ -4433,7 +4587,7 @@ impl<'a> FlowBuilder<'a> {
                     let mut ownership = Vec::new();
                     let mut last = run;
                     while let Some((_, _, InlineAtom::Text(next))) = ranges.peek() {
-                        if last.source_end != next.source_start || last.style != next.style {
+                        if last.source_end != next.source_start || !same_run(last, next) {
                             break;
                         }
                         let target = joined.get_or_insert_with(|| run.clone());
@@ -4463,6 +4617,9 @@ impl<'a> FlowBuilder<'a> {
                                 ownership.partition_point(|(start, _)| *start <= item.glyph.start);
                             if idx > 0 {
                                 item.glyph.node = ownership[idx - 1].1;
+                                let own = self.source.style(item.glyph.node);
+                                item.style_lang.clone_from(&own.lang);
+                                item.style_hyphens = own.hyphens;
                             }
                         }
                     }
@@ -4533,11 +4690,8 @@ impl<'a> FlowBuilder<'a> {
                 Direction::Ltr
             };
         }
-        if !style.text_indent_declared
-            && self.source.kind(owner_node) == NodeKind::Paragraph
-            && (mode.han || cjk::opens_paragraph(atoms))
-        {
-            style.text_indent = style.font_size * 2.;
+        if !style.text_indent_declared && (mode.han || cjk::opens_paragraph(atoms)) {
+            style.text_indent = self.styled_indent(owner_node, &style, true);
         }
         let block_src_start = items
             .iter()
@@ -4635,6 +4789,7 @@ impl<'a> FlowBuilder<'a> {
         let mut continuation = tail.map(|(_, finish)| finish);
         let mut context = 0..0;
         let mut east_asian = false;
+        let prose = self.prose_gap(owner_node);
         // Height of the line being fitted beside floats, once it is known.
         let mut slot_height = None;
         let mut attempts = 0;
@@ -4672,6 +4827,11 @@ impl<'a> FlowBuilder<'a> {
                 east_asian |= mode.han;
             }
             let block_st = &style;
+            let opens = prose.is_some()
+                && !block_st.text_indent_declared
+                && cursor > 0
+                && items[cursor - 1].markup_break();
+            is_first_line |= opens;
             self.prune_floats();
             let beside = !self.floats.is_empty();
             // Another corridor needs the text without the hyphen of this one.
@@ -4692,6 +4852,7 @@ impl<'a> FlowBuilder<'a> {
                     2. * block_st.font_size + if declared { block_st.text_indent } else { 0. }
                 }
                 Some(_) => self.styled_indent(owner_node, block_st, east_asian),
+                None if opens => self.styled_indent(owner_node, block_st, east_asian),
                 None => block_st.text_indent,
             };
             let max_extent = (cor_w - indent).max(1.0);
@@ -4826,19 +4987,8 @@ impl<'a> FlowBuilder<'a> {
             // Compute line metrics. Only the line's own items set its height.
             // The block contributes no strut, and a markup break which ends
             // the line has no extent.
-            let mut max_lh = 0.0_f32;
-            let mut max_ascent = 0.0_f32;
-            let mut max_descent = 0.0_f32;
-            for it in &items[cursor..end] {
-                if it.markup_break() {
-                    continue;
-                }
-                let (_, ascent, descent) = self.item_height(&it.glyph);
-                max_lh = max_lh.max(it.glyph.line_height);
-                max_ascent = max_ascent.max(ascent);
-                max_descent = max_descent.max(descent);
-            }
-            max_lh = max_lh.max(max_ascent + max_descent);
+            let [mut max_lh, mut max_ascent, mut max_descent] =
+                self.line_extent(&items, cursor..end, !forced_break, control)?;
             if self.allow_breaks && max_lh > self.flow_room() + 0.01 {
                 self.unfit = true;
                 return Err(fragment::too_small());
@@ -4848,8 +4998,9 @@ impl<'a> FlowBuilder<'a> {
                 // at least its first cluster. Fitting starts over if either
                 // moves the line. Marks are not compressed to fit a corridor.
                 let first = items[cursor].glyph.cluster_start;
-                let minimum: f32 = items[cursor..end]
-                    .iter()
+                let edges = self.finish_line(&items, cursor, end, !forced_break, control)?;
+                let line = edges.as_deref().unwrap_or(&items[cursor..end]);
+                let minimum: f32 = (line.iter())
                     .take_while(|it| it.glyph.cluster_start == first)
                     .map(|it| it.glyph.advance)
                     .sum();
@@ -4882,14 +5033,8 @@ impl<'a> FlowBuilder<'a> {
                 if fitted < end {
                     end = fitted;
                     forced_break = false;
-                    (max_lh, max_ascent, max_descent) = (0., 0., 0.);
-                    for it in &items[cursor..end] {
-                        let (_, ascent, descent) = self.item_height(&it.glyph);
-                        max_lh = max_lh.max(it.glyph.line_height);
-                        max_ascent = max_ascent.max(ascent);
-                        max_descent = max_descent.max(descent);
-                    }
-                    max_lh = max_lh.max(max_ascent + max_descent);
+                    [max_lh, max_ascent, max_descent] =
+                        self.line_extent(&items, cursor..end, true, control)?;
                 }
             }
             slot_height = None;
@@ -5218,6 +5363,18 @@ impl<'a> FlowBuilder<'a> {
             self.cursor_block += max_lh;
             is_first_line = false;
             cursor = end;
+            if let Some(gap) = prose {
+                let more = items[end..].iter().any(|it| !it.markup_break());
+                let paragraph = self.source.kind(owner_node) == NodeKind::Paragraph;
+                let ends = if more {
+                    forced_break
+                } else {
+                    !paragraph && !mode.soft && tail.is_none()
+                };
+                if ends {
+                    self.cursor_block += gap;
+                }
+            }
             // Skip single trailing horizontal space after soft wrap.
             while cursor < items.len() && items[cursor].is_space && !forced_break {
                 cursor += 1;

@@ -12,10 +12,19 @@ const FALLBACK: &str = "fonts/fallback.ttf";
 const SHAPING: &str = "shaping/shaping.ttf";
 
 fn layout(font: &str, size: f32, hyphenator: Option<Hyphenator>, css: &str, body: &str) -> Layout {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../tests/fixtures")
-        .join(font);
-    let input = FontInput::from_vec(std::fs::read(path).unwrap(), 0);
+    layout_in(&[font], size, hyphenator, css, body)
+}
+
+fn layout_in(
+    fonts: &[&str],
+    size: f32,
+    hyphenator: Option<Hyphenator>,
+    css: &str,
+    body: &str,
+) -> Layout {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures");
+    let read = |font| FontInput::from_vec(std::fs::read(root.join(font)).unwrap(), 0);
+    let inputs: Vec<_> = fonts.iter().map(read).collect();
     let html = format!("<html lang='en'><body>{body}</body></html>");
     let doc = exreader_formats::open_memory(Format::Html, html.as_bytes()).unwrap();
     let config = LayoutConfig {
@@ -31,7 +40,7 @@ fn layout(font: &str, size: f32, hyphenator: Option<Hyphenator>, css: &str, body
         hyphenator: hyphenator.map(Arc::new),
         ..LayoutConfig::default()
     };
-    let fonts = Arc::new(FontSet::create(&[input]).unwrap());
+    let fonts = Arc::new(FontSet::create(&inputs).unwrap());
     Layout::create_ex(&doc, Some(fonts), &config, None).unwrap()
 }
 
@@ -123,4 +132,15 @@ fn letters_join_across_a_hidden_soft_hyphen_only() {
     assert_eq!(found, [(0, 4, 22.), (4, 8, 24.)]);
     let forms = [0, 4, 6].map(|start| glyph(&shown, start));
     assert_eq!(forms, [19, 20, 22]);
+}
+
+#[test]
+fn a_shown_hyphen_of_another_font_takes_part_in_the_line_height() {
+    let height = |css| {
+        let fonts = [SHAPING, "../../bindings/assets/NotoSans-Regular.ttf"];
+        let layout = layout_in(&fonts, 14., None, css, "<p>AA\u{ad}AA</p>");
+        layout.lines()[0].height
+    };
+    assert!((height("") - 16.8).abs() < 0.001);
+    assert!((height("p{width:25px}") - 20.).abs() < 0.001);
 }

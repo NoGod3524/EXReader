@@ -487,16 +487,7 @@ impl FlowBuilder<'_> {
                         && joining(scalars(&items[at..])) != 0))
         };
         let (left, right) = (cuts(start), cuts(end));
-        let last = &items[end - 1];
-        let dash = if wrapped
-            && end < items.len()
-            && last.glyph.codepoint == 0xad
-            && last.style_hyphens != super::HyphensMode::None
-        {
-            self.soft_hyphen(&items[start..end], control)?
-        } else {
-            None
-        };
+        let dash = self.shown_hyphen(items, start..end, wrapped, control)?;
         if !left && !right && dash.is_none() {
             return Ok(None);
         }

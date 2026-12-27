@@ -475,6 +475,32 @@ pub(crate) fn trailing_space(codepoint: u32) -> bool {
     .contains(&CodePointMapData::<Class>::new().get32(codepoint))
 }
 
+/// Direction of the first strong character outside of isolates.
+pub(crate) fn first_strong(text: &str) -> Option<Direction> {
+    use IcuBidiClass as Class;
+    let classes = CodePointMapData::<Class>::new();
+    let mut depth = 0_usize;
+    for ch in text.chars() {
+        let class = classes.get(ch);
+        if [
+            Class::LeftToRightIsolate,
+            Class::RightToLeftIsolate,
+            Class::FirstStrongIsolate,
+        ]
+        .contains(&class)
+        {
+            depth += 1;
+        } else if class == Class::PopDirectionalIsolate {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0 && class == Class::LeftToRight {
+            return Some(Direction::Ltr);
+        } else if depth == 0 && [Class::RightToLeft, Class::ArabicLetter].contains(&class) {
+            return Some(Direction::Rtl);
+        }
+    }
+    None
+}
+
 /// Whether a scalar is a strong left-to-right character.
 pub(crate) fn left_to_right(codepoint: u32) -> bool {
     CodePointMapData::<IcuBidiClass>::new().get32(codepoint) == IcuBidiClass::LeftToRight

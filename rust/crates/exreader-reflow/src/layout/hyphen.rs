@@ -294,7 +294,7 @@ impl FlowBuilder<'_> {
 
     /// A soft hyphen is invisible until its break is selected. Map the
     /// displayed dash to the original scalar, not an inserted character.
-    pub(super) fn soft_hyphen(
+    fn soft_hyphen(
         &self,
         line: &[PlacedGlyphItem],
         control: Option<&Control<'_>>,
@@ -316,6 +316,24 @@ impl FlowBuilder<'_> {
             dash.glyph.bidi_level = prior.glyph.bidi_level;
         }
         Ok(Some(dash))
+    }
+
+    /// The hyphen of a soft break at the end of a wrapped line.
+    pub(super) fn shown_hyphen(
+        &self,
+        items: &[PlacedGlyphItem],
+        line: Range<usize>,
+        wrapped: bool,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<PlacedGlyphItem>> {
+        if !wrapped || line.end >= items.len() || line.is_empty() {
+            return Ok(None);
+        }
+        let last = &items[line.end - 1];
+        if last.glyph.codepoint != 0xad || last.style_hyphens == HyphensMode::None {
+            return Ok(None);
+        }
+        self.soft_hyphen(&items[line], control)
     }
 
     /// The hyphen which the fonts can display.
