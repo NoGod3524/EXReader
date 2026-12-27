@@ -5583,6 +5583,7 @@ impl<'a> FlowBuilder<'a> {
             let layout_tables =
                 (self.font.as_ref()).is_some_and(|f| f.uses_layout_tables(face_idx));
             let mut current = script(i).filter(|_| layout_tables);
+            let syllabic = !crate::text::plain_script(&run.text[local_b..]);
             while j < chars.len() && !tab && chars[j].1 != '\t' {
                 if layout_tables && let Some(next) = script(j) {
                     if current.is_some_and(|script| script != next) {
@@ -5596,10 +5597,13 @@ impl<'a> FlowBuilder<'a> {
                 // Removed controls and hidden characters of the first cluster
                 // are only context for the text around them.
                 let context = hidden(chars[j].1) && (next_level == u32::MAX || first_cluster);
-                // Shapers attach joiners and marks to a control in front.
-                // Some spacing marks are graphemes of their own.
+                // Shapers of syllables attach joiners and marks to a control
+                // in front.
                 if (i == 0 && split_controls && !hidden(chars[j].1))
-                    || (own_cluster && hidden(chars[j - 1].1) && crate::text::extends(chars[j].1))
+                    || (syllabic
+                        && own_cluster
+                        && hidden(chars[j - 1].1)
+                        && crate::text::extends(chars[j].1))
                     || (!context
                         && (faces.get(j).copied().unwrap_or(0) != face_idx
                             || next_level != level

@@ -5,7 +5,7 @@
 
 use exreader_core::text::Direction;
 use exreader_reflow::text::{GLYPH_HIDDEN, GLYPH_MISSING, GLYPH_VERTICAL};
-use exreader_reflow::{FontSet, ShapeOptions, ShapedGlyph};
+use exreader_reflow::{FontInput, FontSet, ShapeOptions, ShapedGlyph};
 use std::path::Path;
 
 type Expected = (usize, usize, u32, u32, [f32; 4]);
@@ -237,4 +237,49 @@ fn columns_of_syllables_have_the_offsets_of_the_font_alone() {
             upright(86, 20., 0., 0.),
         ],
     );
+}
+
+/// The shaping test font with a dagesh and a bet which contains one.
+fn pointed() -> FontSet {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/shaping/shaping.ttf");
+    let mut data = std::fs::read(path).unwrap();
+    let word = |data: &[u8], at: usize| usize::from(u16::from_be_bytes([data[at], data[at + 1]]));
+    let record = (0..word(&data, 4))
+        .map(|i| 12 + 16 * i)
+        .find(|&at| &data[at..at + 4] == b"cmap")
+        .unwrap();
+    // Both encodings share one table of segments.
+    let map = word(&data, record + 8) * 0x1_0000 + word(&data, record + 10) + 20;
+    let size = word(&data, map + 6);
+    let mut replace = |from: usize, to: u16, glyph: Option<u16>| {
+        let end = (0..size / 2).map(|i| map + 14 + 2 * i);
+        let first = end.clone().find(|&at| word(&data, at + 2 + size) == from);
+        let at = first.unwrap();
+        data[at..at + 2].copy_from_slice(&to.to_be_bytes());
+        data[at + 2 + size..at + 4 + size].copy_from_slice(&to.to_be_bytes());
+        if let Some(glyph) = glyph {
+            let delta = glyph.wrapping_sub(to).to_be_bytes();
+            data[at + 2 + 2 * size..at + 4 + 2 * size].copy_from_slice(&delta);
+        }
+    };
+    replace(0x307, 0x5bc, Some(17));
+    replace(0x200c, 0xfb31, None);
+    FontSet::create(&[FontInput::from_vec(data, 0)]).unwrap()
+}
+
+#[test]
+fn a_dot_without_an_anchor_joins_its_letter_across_a_vowel() {
+    // The C library leaves the dot beside the letter if the vowel is in front
+    // of it, which is the canonical order.
+    let face = pointed();
+    let auto = options(20., Direction::Auto);
+    for text in ["ב\u{5b0}\u{5bc}", "ב\u{5bc}\u{5b0}"] {
+        let run = face.shape_sdk(0, text, &auto, false).unwrap();
+        let found: Vec<_> = run.iter().map(|g| (g.start, g.end, g.glyph)).collect();
+        assert_eq!(found, [(0, 6, 35), (0, 6, 0)], "{text}");
+    }
+    // Another letter does not have such a form.
+    let run = face.shape_sdk(0, "א\u{5bc}", &auto, false).unwrap();
+    assert_eq!([run[0].glyph, run[1].glyph], [36, 17]);
 }

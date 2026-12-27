@@ -13,7 +13,7 @@ use icu_properties::{CodePointMapData, props::JoiningType};
 use skrifa::charmap::MapVariant;
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 use skrifa::{GlyphId, MetadataProvider as _};
-use unicode_normalization::char::decompose_canonical;
+use unicode_normalization::char::{canonical_combining_class, decompose_canonical};
 
 use super::{
     FontFace, FontSet, GLYPH_BOLD, GLYPH_HIDDEN, GLYPH_MISSING, GLYPH_SHAPED, GLYPH_VERTICAL,
@@ -1628,6 +1628,41 @@ impl<'a> Run<'a> {
         Ok(matched)
     }
 
+    /// Many fonts have letters with a dot, but no anchor for the dot alone, and
+    /// form these letters only if no vowel stands between. The usual order has
+    /// the vowel in front, where the C library leaves the dot beside the letter.
+    fn compose_marks(&mut self, font: &SkrifaFontRef<'_>) {
+        let cmap = font.charmap();
+        let nominal = |c| cmap.map(c).map_or(0, GlyphId::to_u32);
+        let parts = |c| {
+            let mut parts = Vec::new();
+            decompose_canonical(c, |part| parts.push(part));
+            parts
+        };
+        let mut base = None;
+        let mut at = 0;
+        while at < self.items.len() {
+            let item = self.items[at];
+            if !item.transparent {
+                base = Some(at);
+            } else if let Some(base) = base.filter(|_| !item.hidden && item.glyph != 0)
+                && let Some(form) = ('\u{fb1d}'..='\u{fb4e}').find(|&form| {
+                    let mut own = parts(self.items[base].scalar);
+                    own.push(item.scalar);
+                    own.sort_by_key(|&c| canonical_combining_class(c));
+                    parts(form) == own && nominal(form) != 0
+                })
+                && !has_anchor(font, self.items[base].glyph, item.glyph).unwrap_or(true)
+            {
+                self.items[base].scalar = form;
+                self.items[base].glyph = nominal(form);
+                self.items.remove(at);
+                continue;
+            }
+            at += 1;
+        }
+    }
+
     /// Joining forms of the scalars, which marks and joiners do not change.
     fn join_forms(&mut self, before: u32, after: u32) {
         let types = CodePointMapData::<JoiningType>::new();
@@ -1742,6 +1777,32 @@ fn table<'a>(font: &SkrifaFontRef<'a>, tag: [u8; 4]) -> Option<View<'a>> {
     Some(View(data.as_bytes())).filter(|view| !view.0.is_empty())
 }
 
+/// Whether a font can attach a mark to a certain letter.
+fn has_anchor(font: &SkrifaFontRef<'_>, base: u32, mark: u32) -> Read<bool> {
+    let Some(table) = table(font, *b"GPOS") else {
+        return Ok(false);
+    };
+    let lookups = table.required(8)?;
+    for i in 0..lookups.word(0)? {
+        let lookup = lookups.required(2 + i * 2)?;
+        for i in 0..lookup.word(4)? {
+            let mut kind = lookup.word(0)?;
+            let mut sub = lookup.required(6 + i * 2)?;
+            if kind == 9 {
+                kind = sub.word(2)?;
+                sub = sub.at(sub.long(4)? as usize)?;
+            }
+            if kind == 4
+                && sub.required(2)?.covers(mark)?.is_some()
+                && sub.required(4)?.covers(base)?.is_some()
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn value_size(format: usize) -> usize {
     format.count_ones() as usize * 2
 }
@@ -1779,6 +1840,9 @@ impl FontSet {
         let thai = matches!(&script.to_be_bytes(), b"thai" | b"lao ");
         let items = scalars(&font, text, thai, options.control)?;
         let mut run = Run::new(face, &font, script, options, items)?;
+        if script == HEBREW {
+            run.compose_marks(&font);
+        }
         run.join_forms(options.context_before, options.context_after);
         if let Some(table) = table(&font, *b"GSUB") {
             run.apply(table, script, options, false, vertical)?;

@@ -2703,6 +2703,11 @@ fn reorder_myanmar_prebase(text: &str, font: &SkrifaFontRef<'_>, glyphs: &mut [S
     }
 }
 
+/// Whether the first script of a text has no syllables to order or compose.
+pub(crate) fn plain_script(text: &str) -> bool {
+    opentype::supports(script::requested(0, text), text)
+}
+
 /// Scalars without ink or advance of their own.
 pub(crate) fn hidden(c: char) -> bool {
     use icu_properties::props::GraphemeClusterBreak as Class;

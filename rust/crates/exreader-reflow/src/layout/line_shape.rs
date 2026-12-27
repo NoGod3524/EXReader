@@ -31,6 +31,7 @@ fn shape_run_with_metrics(
     let mirrored = crate::text::FontSet::mirrored(text, options, vertical);
     let text = mirrored.as_deref().unwrap_or(text);
     let mut shaped = font.shape_with_metrics(face, text, options, vertical, fitted)?;
+    keep_pen(&mut shaped);
     // Simple fonts measure each unsupported scalar separately. A cmap format
     // 14 alone enables shaping, so even an unmapped selector in such a font
     // shares the source range of the base.
@@ -80,6 +81,7 @@ fn shape_run_with_metrics(
         }];
         plain.features = &features;
         shaped = font.shape_with_metrics(face, text, &plain, false, fitted)?;
+        keep_pen(&mut shaped);
     }
     let kern = if vertical {
         Vec::new()
@@ -113,6 +115,24 @@ fn shape_run_with_metrics(
         }
     }
     Ok((shaped, kern))
+}
+
+/// Some fonts take back the width of a mark, which the SDK has already left
+/// out. Such marks do not pull the text behind them over their letter.
+fn keep_pen(glyphs: &mut [crate::text::ShapedGlyph]) {
+    for cluster in glyphs.chunk_by_mut(|a, b| a.start == b.start) {
+        let mut moved = 0.;
+        for glyph in cluster.iter_mut().skip(1) {
+            if glyph.advance_x > 0. {
+                moved = 0.;
+                continue;
+            }
+            if glyph.offset_x != 0. {
+                glyph.offset_x += moved;
+            }
+            moved += std::mem::take(&mut glyph.advance_x);
+        }
+    }
 }
 
 /// Fit both the original paragraph and reshaped line fragments on the
@@ -543,5 +563,39 @@ impl FlowBuilder<'_> {
             last.glyph.codepoint = 0xad;
         }
         Ok(Some(result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keep_pen;
+    use crate::text::ShapedGlyph;
+
+    #[test]
+    fn a_mark_which_takes_back_its_width_leaves_the_pen_in_place() {
+        // A letter with two marks, and a second letter in the same ligature.
+        let glyph = |advance_x, offset_x| ShapedGlyph {
+            start: 0,
+            end: 8,
+            glyph: 1,
+            advance_x,
+            advance_y: 0.,
+            offset_x,
+            offset_y: 0.,
+            flags: 0,
+        };
+        let mut run = [
+            glyph(12., 0.),
+            glyph(-12., -10.),
+            glyph(-12., 2.),
+            glyph(12., 0.),
+            glyph(-12., -11.),
+        ];
+        keep_pen(&mut run);
+        let found = run.map(|g| (g.advance_x, g.offset_x));
+        assert_eq!(
+            found,
+            [(12., 0.), (0., -10.), (0., -10.), (12., 0.), (0., -11.)]
+        );
     }
 }
