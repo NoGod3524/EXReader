@@ -96,3 +96,13 @@ fn raw_lines_of_a_long_text_node_keep_their_kind_and_indent() {
     assert_eq!(titles, 150);
     assert_eq!(page.blocks().last().unwrap().chapter_index, 151);
 }
+
+#[test]
+fn a_line_held_in_front_of_a_float_keeps_its_raw_line() {
+    let css = "strong{float:right}p{text-indent:0;margin:0}";
+    let rows = lines("<p>第一章\n　　ab<strong>x</strong>c</p>", css, 160.);
+    let starts: Vec<_> = rows.iter().map(|row| (row.0, row.2)).collect();
+    assert!(starts.contains(&(0, 0.)), "{starts:?}");
+    assert!(starts.contains(&(10, 40.)), "{starts:?}");
+    assert_eq!(starts.len(), 3);
+}

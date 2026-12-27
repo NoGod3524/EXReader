@@ -4104,7 +4104,26 @@ impl<'a> FlowBuilder<'a> {
             if let InlineAtom::Text(run) = atom
                 && let Some(raw) = self.source.raw_text(run.node)
             {
-                source_breaks(self.source.as_ref(), &raw, run, &mut breaks);
+                let start = self.source.start(run.node).unwrap_or(run.source_start);
+                if start == run.source_start {
+                    source_breaks(self.source.as_ref(), &raw, run, &mut breaks);
+                    continue;
+                }
+                // Raw lines are found from the start of their node, also for
+                // the rest of a run behind a float.
+                let end = run.source_end;
+                let text = self
+                    .source
+                    .text_slice_controlled(run.node, start, end, None);
+                let whole = InlineRun {
+                    text,
+                    source_start: start,
+                    ..run.clone()
+                };
+                let mut lines = Vec::new();
+                source_breaks(self.source.as_ref(), &raw, &whole, &mut lines);
+                lines.retain(|part| part.start >= run.source_start);
+                breaks.extend(lines);
             }
         }
         breaks
