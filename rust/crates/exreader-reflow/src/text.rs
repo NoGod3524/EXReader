@@ -946,7 +946,6 @@ struct FontFace {
     digests: Arc<OnceLock<opentype::Digests>>,
     glyph_only: bool,
     valid_shaping_tables: bool,
-    has_gpos_y_advance: bool,
     uses_layout_tables: bool,
     space_glyph: u32,
     axes: Vec<FontAxis>,
@@ -1322,7 +1321,6 @@ impl FontSet {
                 || font_ref.svg().is_ok();
             let valid_shaping_tables = validate_layout_tables(&font_ref)
                 && variation::validate(&font_ref, axes.len()).is_some();
-            let has_gpos_y_advance = opentype::has_vertical_advances(&font_ref);
             let uses_layout_tables = font_ref.table_data(Tag::new(b"GSUB")).is_some()
                 || font_ref.table_data(Tag::new(b"GPOS")).is_some()
                 || font_ref.table_data(Tag::new(b"cmap")).is_some_and(|table| {
@@ -1358,7 +1356,6 @@ impl FontSet {
                 digests: Arc::default(),
                 glyph_only: !has_unicode_cmap,
                 valid_shaping_tables,
-                has_gpos_y_advance,
                 uses_layout_tables,
                 space_glyph,
                 axes,
@@ -2323,73 +2320,69 @@ impl FontSet {
         let mut previous = None;
         let source_marks =
             !utf8.is_ascii() && (utf8.chars()).any(|ch| composes(&cmap, previous.replace(ch), ch));
-        let make_buffer = || {
-            let mut buffer = UnicodeBuffer::new();
-            buffer.set_cluster_level(harfrust::BufferClusterLevel::MonotoneGraphemes);
-            if options.context_before != 0
-                && let Some(ch) = char::from_u32(options.context_before)
+        let mut buffer = UnicodeBuffer::new();
+        buffer.set_cluster_level(harfrust::BufferClusterLevel::MonotoneGraphemes);
+        if options.context_before != 0
+            && let Some(ch) = char::from_u32(options.context_before)
+        {
+            let mut s = [0u8; 4];
+            buffer.set_pre_context(ch.encode_utf8(&mut s));
+        }
+        if source_marks || options.control.is_some() {
+            let mut starter = None;
+            for (ordinal, (at, ch)) in utf8.char_indices().enumerate() {
+                if ordinal.is_multiple_of(64) {
+                    check_cancelled(options.control)?;
+                }
+                if source_marks && composes(&cmap, starter, ch) {
+                    buffer.set_cluster_level(harfrust::BufferClusterLevel::Characters);
+                    // CGJ blocks canonical recomposition but is transparent
+                    // to mark-to-base positioning. Only our synthetic CGJs
+                    // have an offset outside the bounded input range.
+                    buffer.add('\u{034f}', u32::MAX);
+                }
+                if !combining(ch) {
+                    starter = Some(ch);
+                }
+                buffer.add(ch, at as u32);
+            }
+        } else {
+            buffer.push_str(utf8);
+        }
+        if options.context_after != 0
+            && let Some(ch) = char::from_u32(options.context_after)
+        {
+            let mut s = [0u8; 4];
+            buffer.set_post_context(ch.encode_utf8(&mut s));
+        }
+        if vertical {
+            buffer.set_direction(harfrust::Direction::TopToBottom);
+        } else {
+            match options.direction {
+                Direction::Rtl => buffer.set_direction(harfrust::Direction::RightToLeft),
+                Direction::Ltr => buffer.set_direction(harfrust::Direction::LeftToRight),
+                Direction::Auto => {}
+            }
+        }
+        if options.script != 0 {
+            let tag = harfrust::Tag::new(&ot_tag_bytes(options.script));
+            if let Some(script) = harfrust::Script::from_iso15924_tag(tag) {
+                buffer.set_script(script);
+            }
+        }
+        if options.language != 0 {
+            let bytes = ot_tag_bytes(options.language);
+            let len = bytes.iter().position(|&b| b == b' ' || b == 0).unwrap_or(4);
+            if let Ok(s) = std::str::from_utf8(&bytes[..len])
+                && let Ok(lang) = s.parse::<harfrust::Language>()
             {
-                let mut s = [0u8; 4];
-                buffer.set_pre_context(ch.encode_utf8(&mut s));
+                buffer.set_language(lang);
             }
-            if source_marks || options.control.is_some() {
-                let mut starter = None;
-                for (ordinal, (at, ch)) in utf8.char_indices().enumerate() {
-                    if ordinal.is_multiple_of(64) {
-                        check_cancelled(options.control)?;
-                    }
-                    if source_marks && composes(&cmap, starter, ch) {
-                        buffer.set_cluster_level(harfrust::BufferClusterLevel::Characters);
-                        // CGJ blocks canonical recomposition but is transparent
-                        // to mark-to-base positioning. Only our synthetic CGJs
-                        // have an offset outside the bounded input range.
-                        buffer.add('\u{034f}', u32::MAX);
-                    }
-                    if !combining(ch) {
-                        starter = Some(ch);
-                    }
-                    buffer.add(ch, at as u32);
-                }
-            } else {
-                buffer.push_str(utf8);
-            }
-            if options.context_after != 0
-                && let Some(ch) = char::from_u32(options.context_after)
-            {
-                let mut s = [0u8; 4];
-                buffer.set_post_context(ch.encode_utf8(&mut s));
-            }
-            if vertical {
-                buffer.set_direction(harfrust::Direction::TopToBottom);
-            } else {
-                match options.direction {
-                    Direction::Rtl => buffer.set_direction(harfrust::Direction::RightToLeft),
-                    Direction::Ltr => buffer.set_direction(harfrust::Direction::LeftToRight),
-                    Direction::Auto => {}
-                }
-            }
-            if options.script != 0 {
-                let tag = harfrust::Tag::new(&ot_tag_bytes(options.script));
-                if let Some(script) = harfrust::Script::from_iso15924_tag(tag) {
-                    buffer.set_script(script);
-                }
-            }
-            if options.language != 0 {
-                let bytes = ot_tag_bytes(options.language);
-                let len = bytes.iter().position(|&b| b == b' ' || b == 0).unwrap_or(4);
-                if let Ok(s) = std::str::from_utf8(&bytes[..len])
-                    && let Ok(lang) = s.parse::<harfrust::Language>()
-                {
-                    buffer.set_language(lang);
-                }
-            }
-            buffer.guess_segment_properties();
-            if vertical {
-                buffer.set_direction(harfrust::Direction::TopToBottom);
-            }
-
-            Ok::<_, Error>(buffer)
-        };
+        }
+        buffer.guess_segment_properties();
+        if vertical {
+            buffer.set_direction(harfrust::Direction::TopToBottom);
+        }
         let mut features: Vec<harfrust::Feature> = options
             .features
             .iter()
@@ -2402,24 +2395,15 @@ impl FontSet {
             })
             .collect();
         let substitution = Features::substitution(&sk_font, run_script, options.language);
-        let positioning = Features::positioning(&sk_font, run_script, options.language);
         // The shaper falls back to other scripts, and the SDK does not.
-        for (own, other) in [(&substitution, &positioning), (&positioning, &substitution)] {
-            if own.selected.is_empty() {
-                let unused = own.all.difference(&other.selected);
-                features.extend(unused.map(|tag| {
-                    let tag = harfrust::Tag::new(&tag.into_bytes());
-                    harfrust::Feature::new(tag, 0, 0..usize::MAX)
-                }));
-            }
-        }
-        // Pairs of a `kern` table are applied in whole pixels afterwards.
-        if !vertical && !positioning.selected.contains(&Tag::new(b"kern")) {
-            let tag = harfrust::Tag::new(b"kern");
-            features.push(harfrust::Feature::new(tag, 0, 0..usize::MAX));
+        if substitution.selected.is_empty() {
+            features.extend(substitution.all.iter().map(|tag| {
+                let tag = harfrust::Tag::new(&tag.into_bytes());
+                harfrust::Feature::new(tag, 0, 0..usize::MAX)
+            }));
         }
         if vertical {
-            // `vrt2` supersedes `vert`, and `vkrn` replaces horizontal `kern`.
+            // `vrt2` supersedes `vert`.
             let has_vrt2 = substitution.selected.contains(&Tag::new(b"vrt2"));
             if !options
                 .features
@@ -2452,76 +2436,46 @@ impl FontSet {
                 }
             }
             // The shaper reserves these defaults for horizontal text.
-            for tag in [b"rclt", b"calt", b"liga", b"clig", b"curs", b"dist"] {
+            for tag in [b"rclt", b"calt", b"liga", b"clig"] {
                 if options.features.iter().all(|f| ot_tag_bytes(f.tag) != *tag) {
                     let tag = harfrust::Tag::new(tag);
                     features.push(harfrust::Feature::new(tag, 1, 0..usize::MAX));
                 }
             }
-            if !options
-                .features
-                .iter()
-                .any(|f| f.tag == ot_tag(b'v', b'k', b'r', b'n'))
-            {
-                features.push(harfrust::Feature::new(
-                    harfrust::Tag::new(b"vkrn"),
-                    1,
-                    0..usize::MAX,
-                ));
-            }
-            if !options
-                .features
-                .iter()
-                .any(|f| f.tag == ot_tag(b'k', b'e', b'r', b'n'))
-            {
-                features.push(harfrust::Feature::new(
-                    harfrust::Tag::new(b"kern"),
-                    0,
-                    0..usize::MAX,
-                ));
+        }
+        // Positions are found again below. Those of the shaper only tell which
+        // component of a ligature a mark belongs to.
+        let digests = face
+            .digests
+            .get_or_init(|| opentype::Digests::new(&sk_font));
+        let marks = !vertical && digests.components;
+        for (tag, needed) in [
+            (b"curs", false),
+            (b"dist", false),
+            (b"kern", false),
+            (b"vkrn", false),
+            (b"abvm", marks),
+            (b"blwm", marks),
+            (b"mark", marks),
+            (b"mkmk", marks),
+        ] {
+            if !needed {
+                let tag = harfrust::Tag::new(tag);
+                features.push(harfrust::Feature::new(tag, 0, 0..usize::MAX));
             }
         }
 
-        let buffer = make_buffer()?;
         let rtl = buffer.direction() == harfrust::Direction::RightToLeft;
-        // The SDK reports signed vertical GPOS adjustments in y-up units.
-        // Isolate the vkrn contribution so glyph metrics, marks, substitutions
-        // and other positioning do not change sign.
-        let plain = if vertical
-            && features
-                .iter()
-                .any(|f| f.tag == harfrust::Tag::new(b"vkrn") && f.value != 0)
-        {
-            let mut neutral = features.clone();
-            for f in &mut neutral {
-                if f.tag == harfrust::Tag::new(b"vkrn") {
-                    f.value = 0;
-                }
-            }
-            Some(prepared.shape(&shaper, make_buffer()?, &neutral))
-        } else {
-            None
-        };
         check_cancelled(options.control)?;
         let out_buf = prepared.shape(&shaper, buffer, &features);
         check_cancelled(options.control)?;
         let infos = out_buf.glyph_infos();
         let positions = out_buf.glyph_positions();
-        let scale = options.font_size / face.metrics.units_per_em.max(1.0);
         let is_rtl_out = !vertical && rtl;
 
-        let synthetic_vertical = vertical && sk_font.table_data(Tag::new(b"vmtx")).is_none();
-        let coords: Vec<_> = face
-            .norm_coords
-            .iter()
-            .copied()
-            .map(skrifa::instance::NormalizedCoord::from_bits)
-            .collect();
-        let bold = options.style_flags & GLYPH_BOLD != 0;
         // Without any `vert` feature the presentation forms are used after all.
         let rotated = vertical && !substitution.all.contains(&Tag::new(b"vert"));
         let nominal = |ch: char| cmap.map(ch).map_or(0, skrifa::GlyphId::to_u32);
-        let mut column_base = [0.; 2];
         let mut glyphs = Vec::with_capacity(infos.len());
         for (i, (info, pos)) in infos.iter().zip(positions.iter()).enumerate() {
             if i.is_multiple_of(64) {
@@ -2545,61 +2499,14 @@ impl FontSet {
             if glyph == 0 {
                 flags |= GLYPH_MISSING;
             }
-            let (advance_x, advance_y) = if vertical {
-                let actual = pos.y_advance as f32;
-                let nominal = plain
-                    .as_ref()
-                    .and_then(|p| p.glyph_positions().get(i))
-                    .map_or(actual, |p| p.y_advance as f32);
-                let painted = (nominal != 0.)
-                    .then(|| self.painted_height(index, glyph, options.font_size, bold))
-                    .flatten()
-                    .map_or_else(
-                        || {
-                            if synthetic_vertical && nominal != 0. {
-                                -options.font_size
-                            } else {
-                                nominal * scale
-                            }
-                        },
-                        |height| -height,
-                    );
-                (0.0, painted + (nominal - actual) * scale)
-            } else {
-                (pos.x_advance as f32 * scale, pos.y_advance as f32 * scale)
-            };
-            // The shaper moves the origin of vertical glyphs. The SDK reports
-            // positioning only, and applies the painted bearings in layout.
-            let origin = if vertical {
-                pixel_metrics::shaper_origin(&sk_font, GlyphId::new(info.glyph_id), &coords)
-            } else {
-                [0.; 2]
-            };
-            // An attached mark is placed from the origin of its base.
-            let mut offset = [
-                (pos.x_offset as f32 + origin[0]) * scale,
-                (pos.y_offset as f32 + origin[1]) * scale,
-            ];
-            if vertical {
-                if pos.y_advance != 0 {
-                    // The shaper has moved the mark by the advance in the font.
-                    let moved = advance_y - pos.y_advance as f32 * scale;
-                    column_base = [origin[0] * scale, origin[1] * scale - moved];
-                } else if (offset[0] != 0. || offset[1] != 0.)
-                    && (pos.x_offset, pos.y_offset) != (0, 0)
-                {
-                    offset[0] += column_base[0] - origin[0] * scale;
-                    offset[1] += column_base[1] - origin[1] * scale;
-                }
-            }
             glyphs.push(ShapedGlyph {
                 start,
                 end: utf8.len(),
                 glyph,
-                advance_x,
-                advance_y,
-                offset_x: offset[0],
-                offset_y: offset[1],
+                advance_x: pos.x_advance as f32,
+                advance_y: pos.y_advance as f32,
+                offset_x: pos.x_offset as f32,
+                offset_y: pos.y_offset as f32,
                 flags,
             });
         }
@@ -2645,13 +2552,6 @@ impl FontSet {
             reorder_myanmar_prebase(utf8, &sk_font, &mut glyphs);
         }
         mark_controls(utf8, &sk_font, face.space_glyph, &mut glyphs);
-        if positioning.all.is_empty() {
-            // Without anchors a mark keeps its own design position at the
-            // pen. The shaper would otherwise stack its extents.
-            for g in &mut glyphs {
-                (g.offset_x, g.offset_y) = (0., 0.);
-            }
-        }
         // Shapers paint a missing separator with the glyph of a similar one,
         // and a bracket without its mirrored form as it is.
         let mirrors = !vertical && options.direction == Direction::Rtl;
@@ -2668,38 +2568,13 @@ impl FontSet {
             if g.flags & GLYPH_HIDDEN == 0 && missing {
                 g.glyph = 0;
                 g.flags |= GLYPH_MISSING;
-                if vertical {
-                    let height = self.painted_height(index, 0, options.font_size, bold);
-                    g.advance_y = -height.unwrap_or(options.font_size);
-                } else {
-                    let metrics =
-                        sk_font.glyph_metrics(Size::unscaled(), LocationRef::new(&coords));
-                    let units = metrics.advance_width(GlyphId::NOTDEF);
-                    g.advance_x = units.map_or(options.font_size, |units| units * scale);
-                }
             }
         }
-        // A missing mark has no advance either.
-        for cluster in glyphs.chunk_by_mut(|a, b| a.start == b.start) {
-            let mut scalars = utf8[cluster[0].start..cluster[0].end].chars();
-            let base = usize::from(scalars.next().is_some_and(|ch| !combining(ch)));
-            if scalars.all(|ch| combining(ch) || hidden(ch)) {
-                for g in cluster.iter_mut().skip(base).filter(|g| g.glyph == 0) {
-                    (g.advance_x, g.advance_y) = (0., 0.);
-                    (g.offset_x, g.offset_y) = (0., 0.);
-                }
-            }
-        }
-        if is_rtl_out {
-            adjust_rtl_mark_offsets(&sk_font, &mut glyphs);
-        }
-        if fitted {
-            self.fit_painted_advances(index, options.font_size, bold, true, &mut glyphs)?;
-        }
-        if !vertical && face.has_gpos_y_advance {
-            self.add_vertical_advances(index, run_script, options, &mut glyphs)?;
-        }
-        Ok(glyphs)
+        // The shaper works in font units and leaves out what the SDK reports.
+        // Its substitutions are positioned like those of other scripts.
+        self.place_syllables(
+            index, utf8, options, run_script, vertical, fitted, is_rtl_out, &glyphs,
+        )
     }
 
     /// Returns whether face `index` advertises color tables (COLR/CBDT/sbix/SVG).
@@ -2880,34 +2755,6 @@ fn mark_controls(
             glyph.glyph = nominal.next().unwrap_or(0);
             (glyph.advance_x, glyph.advance_y) = (0., 0.);
             (glyph.offset_x, glyph.offset_y) = (0., 0.);
-        }
-    }
-}
-
-/// Convert visual-order RTL mark offsets (relative to base origin in HarfRust's
-/// visual output `[..., mark, base, ...]`) to logical-pen offsets (relative to
-/// the pen after the base's advance in EXReader's logical output `[base, mark]`).
-fn adjust_rtl_mark_offsets(font: &SkrifaFontRef<'_>, glyphs: &mut [ShapedGlyph]) {
-    let gdef_classes = font
-        .gdef()
-        .ok()
-        .and_then(|g| g.glyph_class_def().transpose().ok().flatten());
-    for cluster in glyphs.chunk_by_mut(|a, b| a.start == b.start) {
-        let mut prior_advance_x = 0.0f32;
-        for glyph in cluster {
-            if (glyph.flags & GLYPH_HIDDEN) != 0 {
-                continue;
-            }
-            let is_gdef_mark = gdef_classes.as_ref().is_some_and(|cd| {
-                u16::try_from(glyph.glyph).is_ok_and(|id| cd.get(skrifa::GlyphId16::new(id)) == 3)
-            });
-            if prior_advance_x != 0.0
-                && glyph.advance_x == 0.0
-                && (is_gdef_mark || glyph.offset_x != 0.0 || glyph.offset_y != 0.0)
-            {
-                glyph.offset_x -= prior_advance_x;
-            }
-            prior_advance_x += glyph.advance_x;
         }
     }
 }

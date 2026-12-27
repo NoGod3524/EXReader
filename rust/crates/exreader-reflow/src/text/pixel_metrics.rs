@@ -395,55 +395,6 @@ pub(crate) fn painted_hints(
     instance(font, &glyphs, scaled_size(font, size), coords, automatic)
 }
 
-/// The origin which the shaper subtracts from vertical glyph positions,
-/// in design units. SDK offsets contain positioning only.
-pub(super) fn shaper_origin(
-    font: &FontRef<'_>,
-    gid: GlyphId,
-    coords: &[NormalizedCoord],
-) -> [f32; 2] {
-    let half = font
-        .glyph_metrics(Size::unscaled(), LocationRef::new(coords))
-        .advance_width(gid)
-        .map_or(0., |w| (w / 2.).trunc());
-    let line = font
-        .os2()
-        .map(|t| {
-            (
-                i32::from(t.s_typo_ascender()),
-                i32::from(t.s_typo_descender()),
-            )
-        })
-        .or_else(|_| {
-            font.hhea().map(|t| {
-                (
-                    i32::from(t.ascender().to_i16()),
-                    i32::from(t.descender().to_i16()),
-                )
-            })
-        })
-        .unwrap_or_default();
-    let vertical = if let Ok(vorg) = font.vorg() {
-        i32::from(vorg.vertical_origin_y(gid))
-    } else if coords.is_empty()
-        && let Ok(loca) = font.loca(None)
-        && let Ok(glyf) = font.glyf()
-        && let Ok(glyph) = loca.get_glyf(gid, &glyf)
-    {
-        let (low, high) = glyph.map_or((0, 0), |g| (i32::from(g.y_min()), i32::from(g.y_max())));
-        font.vmtx()
-            .ok()
-            .and_then(|t| t.side_bearing(gid))
-            .map_or_else(
-                || high + ((line.0 - line.1 - (high - low)) >> 1),
-                |bearing| high + i32::from(bearing),
-            )
-    } else {
-        line.0
-    };
-    [half, vertical as f32]
-}
-
 pub(super) fn vertical_units(
     font: &FontRef<'_>,
     gid: GlyphId,

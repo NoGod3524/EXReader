@@ -59,20 +59,39 @@ pub(super) fn requested(tag: u32, text: &str) -> u32 {
     u32::from_be_bytes(tag)
 }
 
+/// Whether shaping orders the letters of a script within their syllables.
+pub(super) fn reorders(script: u32) -> bool {
+    let tag = ot_tag_bytes(script);
+    &tag == b"khmr" || TWO_MODELS.iter().any(|tags| tags.contains(&&tag))
+}
+
+/// Whether the marks of a script keep the width which their font gives them.
+pub(super) fn keeps_mark_widths(script: u32) -> bool {
+    reorders(script) && !matches!(&ot_tag_bytes(script), b"mymr" | b"mym2")
+}
+
+/// The tags of a script in the order in which a font is searched for them.
+pub(super) fn models(script: u32) -> [u32; 2] {
+    let tag = ot_tag_bytes(script);
+    let tags = TWO_MODELS.iter().find(|tags| tags.contains(&&tag));
+    tags.map_or([script; 2], |tags| tags.map(|tag| u32::from_be_bytes(*tag)))
+}
+
 /// The language system for a script, where zero stands for common text.
 pub(super) fn lang_sys<'a>(
     list: &ScriptList<'a>,
     script: u32,
     language: u32,
 ) -> Option<LangSys<'a>> {
-    let own = ot_tag_bytes(script);
-    let models = TWO_MODELS.iter().find(|tags| tags.contains(&&own));
-    let tags = models.map_or([&own; 2], |tags| *tags);
-    let found = tags.into_iter().chain([b"DFLT"]).find_map(|tag| {
-        let mut records = list.script_records().iter();
-        let record = records.find(|r| r.script_tag() == Tag::new(tag))?;
-        record.script(list.offset_data()).ok()
-    })?;
+    let default = u32::from_be_bytes(*b"DFLT");
+    let found = models(script)
+        .into_iter()
+        .chain([default])
+        .find_map(|tag| {
+            let mut records = list.script_records().iter();
+            let record = records.find(|r| r.script_tag() == Tag::new(&ot_tag_bytes(tag)))?;
+            record.script(list.offset_data()).ok()
+        })?;
     if language != 0 {
         let tag = Tag::new(&ot_tag_bytes(language));
         let mut records = found.lang_sys_records().iter();

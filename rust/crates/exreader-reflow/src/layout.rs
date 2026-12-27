@@ -5597,8 +5597,9 @@ impl<'a> FlowBuilder<'a> {
                 // are only context for the text around them.
                 let context = hidden(chars[j].1) && (next_level == u32::MAX || first_cluster);
                 // Shapers attach joiners and marks to a control in front.
+                // Some spacing marks are graphemes of their own.
                 if (i == 0 && split_controls && !hidden(chars[j].1))
-                    || (own_cluster && crate::text::extends(chars[j].1))
+                    || (own_cluster && hidden(chars[j - 1].1) && crate::text::extends(chars[j].1))
                     || (!context
                         && (faces.get(j).copied().unwrap_or(0) != face_idx
                             || next_level != level

@@ -74,7 +74,7 @@ const MARK: usize = 3;
 pub(super) fn supports(script: u32, text: &str) -> bool {
     match &script.to_be_bytes() {
         b"\0\0\0\0" | b"arab" | b"armn" | b"bopo" | b"cyrl" | b"geor" | b"grek" | b"hani" | b"hebr"
-        | b"kana" | b"latn" => true,
+        | b"kana" | b"lao " | b"latn" | b"thai" => true,
         b"hang" => !text.contains(
             |c| matches!(c, '\u{1100}'..='\u{11ff}' | '\u{a960}'..='\u{a97f}' | '\u{d7b0}'..='\u{d7ff}'),
         ),
@@ -315,27 +315,42 @@ impl Digest {
 }
 
 /// Digests of the lookups for substitution and positioning.
-#[derive(Default)]
-pub(super) struct Digests([Vec<Digest>; 2]);
+pub(super) struct Digests {
+    lookups: [Vec<Digest>; 2],
+    /// Marks attach to the components of ligatures.
+    pub(super) components: bool,
+}
 
 impl Digests {
-    fn new(font: &SkrifaFontRef<'_>) -> Self {
-        Self(
-            [(*b"GSUB", false), (*b"GPOS", true)].map(|(tag, positioning)| {
-                let list = table(font, tag).and_then(|table| table.required(8).ok());
-                let Some(list) = list else {
-                    return Vec::new();
-                };
-                // Damaged lookups are read again to report them.
-                let digest = |i| {
-                    let lookup = list.required(2 + i * 2)?;
-                    Digest::of(lookup, positioning)
-                };
-                (0..list.word(0).unwrap_or(0))
-                    .map(|i| digest(i).unwrap_or(Digest([u64::MAX; 3])))
-                    .collect()
-            }),
-        )
+    pub(super) fn new(font: &SkrifaFontRef<'_>) -> Self {
+        let list = |tag| table(font, tag).and_then(|table| table.required(8).ok());
+        let lookups = [(*b"GSUB", false), (*b"GPOS", true)].map(|(tag, positioning)| {
+            let Some(list) = list(tag) else {
+                return Vec::new();
+            };
+            // Damaged lookups are read again to report them.
+            let digest = |i| {
+                let lookup = list.required(2 + i * 2)?;
+                Digest::of(lookup, positioning)
+            };
+            (0..list.word(0).unwrap_or(0))
+                .map(|i| digest(i).unwrap_or(Digest([u64::MAX; 3])))
+                .collect()
+        });
+        let attaches = |list: View<'_>, i| {
+            let lookup = list.required(2 + i * 2)?;
+            Ok::<_, Fault>(match lookup.word(0)? {
+                9 if lookup.word(4)? != 0 => lookup.required(6)?.word(2)? == 5,
+                kind => kind == 5,
+            })
+        };
+        let components = list(*b"GPOS").is_some_and(|list| {
+            (0..list.word(0).unwrap_or(0)).any(|i| attaches(list, i).unwrap_or(true))
+        });
+        Self {
+            lookups,
+            components,
+        }
     }
 }
 
@@ -406,6 +421,10 @@ struct Item {
     link: Option<Link>,
     /// The nearest visible glyph in front, and the nearest which is no mark.
     before: [Option<usize>; 2],
+    /// Where another shaper has drawn the glyph in a horizontal run.
+    drawn: Option<[f32; 2]>,
+    /// Class of the glyph once it is final.
+    class: Option<usize>,
 }
 
 impl Item {
@@ -424,6 +443,8 @@ impl Item {
             offset: [0.; 2],
             link: None,
             before: [None; 2],
+            drawn: None,
+            class: None,
         }
     }
 }
@@ -504,6 +525,9 @@ impl<'a> Run<'a> {
 
     fn class(&self, at: usize) -> Read<usize> {
         let item = &self.items[at];
+        if let Some(class) = item.class {
+            return Ok(class);
+        }
         let classes = self.gdef.map(|gdef| gdef.optional(4)).transpose()?;
         let class = match classes.flatten() {
             Some(classes) => classes.class(item.glyph)?,
@@ -1171,7 +1195,24 @@ impl<'a> Run<'a> {
         let Some(mark) = self.anchor(marks, 4 + covered * 4)? else {
             return Ok(false);
         };
-        let Some(base) = self.anchor(bases, 2 + (row * classes + class) * 2)? else {
+        let mut base = self.anchor(bases, 2 + (row * classes + class) * 2)?;
+        if kind == 5
+            && let (Some(own), Some(parent)) = (self.items[at].drawn, self.items[parent].drawn)
+        {
+            // The other shaper has formed the ligature and knows the component.
+            let delta = [own[0] - parent[0], own[1] - parent[1]];
+            let distance = |base: [f32; 2]| {
+                (base[0] - mark[0] - delta[0]).abs() + (base[1] - mark[1] - delta[1]).abs()
+            };
+            for row in 0..bases.word(0)? {
+                let other = self.anchor(bases, 2 + (row * classes + class) * 2)?;
+                base = [base, other]
+                    .into_iter()
+                    .flatten()
+                    .min_by(|a, b| distance(*a).total_cmp(&distance(*b)));
+            }
+        }
+        let Some(base) = base else {
             return Ok(false);
         };
         self.items[at].offset = [0., 0.];
@@ -1349,7 +1390,7 @@ impl<'a> Run<'a> {
         {
             return Ok(false);
         }
-        let digest = self.digests.0[usize::from(self.positioning)].get(index);
+        let digest = self.digests.lookups[usize::from(self.positioning)].get(index);
         self.next = at + 1;
         if digest.is_some_and(|digest| !digest.may_have(item.glyph)) {
             return Ok(false);
@@ -1446,9 +1487,11 @@ impl<'a> Run<'a> {
         self.lookups = table.required(8)?;
         self.lookups.array(2, self.lookups.word(0)?, 2)?;
         features.array(2, features.word(0)?, 6)?;
-        let mut selected = scripts.tagged(0, script)?;
-        if selected.is_none() {
-            selected = scripts.tagged(0, DEFAULT_SCRIPT)?;
+        let mut selected = None;
+        for tag in script::models(script).into_iter().chain([DEFAULT_SCRIPT]) {
+            if selected.is_none() {
+                selected = scripts.tagged(0, tag)?;
+            }
         }
         let Some(selected) = selected else {
             return Ok(false);
@@ -1626,13 +1669,15 @@ impl<'a> Run<'a> {
     }
 
     /// Link each glyph to those in front of it. Positioning does not change
-    /// the class of a glyph.
-    fn index(&mut self) -> Read<()> {
+    /// the class of a glyph. Marks have no width unless they are `spacing`.
+    fn index(&mut self, spacing: bool) -> Read<()> {
         let mut before = [None; 2];
         for at in 0..self.items.len() {
-            let mark = self.class(at)? == MARK;
+            let class = self.class(at)?;
+            let mark = class == MARK;
             let item = &mut self.items[at];
-            if mark {
+            item.class = Some(class);
+            if mark && !spacing {
                 item.advance = [0.; 2];
             }
             item.before = before;
@@ -1697,34 +1742,6 @@ fn table<'a>(font: &SkrifaFontRef<'a>, tag: [u8; 4]) -> Option<View<'a>> {
     Some(View(data.as_bytes())).filter(|view| !view.0.is_empty())
 }
 
-/// Whether any adjustment of a font moves the pen vertically.
-pub(super) fn has_vertical_advances(font: &SkrifaFontRef<'_>) -> bool {
-    let formats = |table: View<'_>| {
-        let lookups = table.required(8)?;
-        for i in 0..lookups.word(0)? {
-            let lookup = lookups.required(2 + i * 2)?;
-            for i in 0..lookup.word(4)? {
-                let mut kind = lookup.word(0)?;
-                let mut sub = lookup.required(6 + i * 2)?;
-                if kind == 9 {
-                    kind = sub.word(2)?;
-                    sub = sub.at(sub.long(4)? as usize)?;
-                }
-                let formats = match kind {
-                    1 => sub.word(4)?,
-                    2 => sub.word(4)? | sub.word(6)?,
-                    _ => 0,
-                };
-                if formats & 0x88 != 0 {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok::<_, Fault>(false)
-    };
-    table(font, *b"GPOS").is_some_and(|table| formats(table).unwrap_or(false))
-}
-
 fn value_size(format: usize) -> usize {
     format.count_ones() as usize * 2
 }
@@ -1759,13 +1776,88 @@ impl FontSet {
         let face = &self.faces[index];
         let font = SkrifaFontRef::from_index(&face.input.data, face.input.collection_index())
             .map_err(|e| Error::new(Status::Font, e.to_string()))?;
-        let items = scalars(&font, text, options.control)?;
+        let thai = matches!(&script.to_be_bytes(), b"thai" | b"lao ");
+        let items = scalars(&font, text, thai, options.control)?;
         let mut run = Run::new(face, &font, script, options, items)?;
         run.join_forms(options.context_before, options.context_after);
         if let Some(table) = table(&font, *b"GSUB") {
             run.apply(table, script, options, false, vertical)?;
         }
 
+        self.place(run, &font, index, options, script, vertical, fitted)
+    }
+
+    /// Position the glyphs of a shaper which knows the syllables of a script.
+    /// The source of a glyph is not known unless it has the nominal one.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn place_syllables(
+        &self,
+        index: usize,
+        text: &str,
+        options: &ShapeOptions<'_>,
+        script: u32,
+        vertical: bool,
+        fitted: bool,
+        rtl: bool,
+        glyphs: &[ShapedGlyph],
+    ) -> Result<Vec<ShapedGlyph>> {
+        let face = &self.faces[index];
+        let font = SkrifaFontRef::from_index(&face.input.data, face.input.collection_index())
+            .map_err(|e| Error::new(Status::Font, e.to_string()))?;
+        let cmap = font.charmap();
+        let types = CodePointMapData::<JoiningType>::new();
+        let syllabic = script::reorders(script);
+        let mut items = Vec::with_capacity(glyphs.len());
+        for cluster in glyphs.chunk_by(|a, b| a.start == b.start) {
+            let source = &text[cluster[0].start..cluster[0].end];
+            for glyph in cluster {
+                let control = glyph.flags & GLYPH_HIDDEN != 0;
+                // Only controls and marks of other scripts need their scalar.
+                let own = |&c: &char| {
+                    hidden(c) == control && cmap.map(c).map_or(0, GlyphId::to_u32) == glyph.glyph
+                };
+                let known = control || !syllabic;
+                let scalar = known.then(|| source.chars().find(own)).flatten();
+                let scalar = scalar.unwrap_or_default();
+                items.push(Item {
+                    hidden: control,
+                    transparent: !syllabic && types.get(scalar) == JoiningType::Transparent,
+                    ..Item::new(glyph.start, glyph.end, scalar, glyph.glyph)
+                });
+            }
+        }
+        let mut run = Run::new(face, &font, script, options, items)?;
+        run.rtl = rtl;
+        if !vertical {
+            // Offsets and advances of the shaper follow the visual order.
+            let mut order: Vec<_> = (0..glyphs.len()).collect();
+            if rtl {
+                order.reverse();
+            }
+            let mut pen = [0.; 2];
+            for at in order {
+                let glyph = &glyphs[at];
+                let drawn = [pen[0] + glyph.offset_x, pen[1] + glyph.offset_y];
+                run.items[at].drawn = Some(drawn.map(|v| v * run.scale.pixels));
+                pen = [pen[0] + glyph.advance_x, pen[1] + glyph.advance_y];
+            }
+        }
+        self.place(run, &font, index, options, script, vertical, fitted)
+    }
+
+    /// Measure the glyphs of a run and position them.
+    #[allow(clippy::too_many_arguments)]
+    fn place<'a>(
+        &'a self,
+        mut run: Run<'a>,
+        font: &SkrifaFontRef<'a>,
+        index: usize,
+        options: &ShapeOptions<'_>,
+        script: u32,
+        vertical: bool,
+        fitted: bool,
+    ) -> Result<Vec<ShapedGlyph>> {
+        let face = &self.faces[index];
         let coords = face.norm_coords.iter().copied();
         let coords: Vec<_> = coords.map(NormalizedCoord::from_bits).collect();
         let metrics = font.glyph_metrics(Size::unscaled(), LocationRef::new(&coords));
@@ -1786,7 +1878,7 @@ impl FontSet {
                 if vertical && !item.hidden {
                     let painted = self.painted_height(index, item.glyph, options.font_size, bold);
                     let height = painted.or_else(|| {
-                        let units = vertical_units(&font, glyph, &coords)?;
+                        let units = vertical_units(font, glyph, &coords)?;
                         Some(units * run.scale.pixels)
                     });
                     advance[1] = -height.unwrap_or(options.font_size);
@@ -1813,8 +1905,8 @@ impl FontSet {
         for (item, glyph) in run.items.iter_mut().zip(&shaped) {
             item.advance = [glyph.advance_x, glyph.advance_y];
         }
-        run.index()?;
-        let positioned = match table(&font, *b"GPOS") {
+        run.index(script::keeps_mark_widths(script))?;
+        let positioned = match table(font, *b"GPOS") {
             Some(table) => run.apply(table, script, options, true, vertical)?,
             None => false,
         };
@@ -1830,33 +1922,28 @@ impl FontSet {
         }
         Ok(shaped)
     }
+}
 
-    /// Move the pen of a horizontal run vertically where a font asks for it,
-    /// which other shapers ignore.
-    pub(super) fn add_vertical_advances(
-        &self,
-        index: usize,
-        script: u32,
-        options: &ShapeOptions<'_>,
-        glyphs: &mut [ShapedGlyph],
-    ) -> Result<()> {
-        let face = &self.faces[index];
-        let font = SkrifaFontRef::from_index(&face.input.data, face.input.collection_index())
-            .map_err(|e| Error::new(Status::Font, e.to_string()))?;
-        let Some(table) = table(&font, *b"GPOS") else {
-            return Ok(());
-        };
-        let items = glyphs.iter().map(|glyph| Item {
-            hidden: glyph.flags & GLYPH_HIDDEN != 0,
-            ..Item::new(glyph.start, glyph.end, char::default(), glyph.glyph)
-        });
-        let mut run = Run::new(face, &font, script, options, items.collect())?;
-        run.index()?;
-        run.apply(table, script, options, true, false)?;
-        for (glyph, item) in glyphs.iter_mut().zip(&run.items) {
-            glyph.advance_y += item.advance[1];
+/// The circle of a vowel stands below the tone marks which are typed in front
+/// of it.
+fn raise_circles(items: &mut [Item]) {
+    let above = |it: &Item| {
+        matches!(it.scalar,
+            '\u{e31}' | '\u{e34}'..='\u{e37}' | '\u{e47}'..='\u{e4e}'
+            | '\u{eb1}' | '\u{eb4}'..='\u{eb7}' | '\u{ec8}'..='\u{ece}')
+    };
+    for at in 1..items.len() {
+        if !matches!(items[at].scalar, '\u{e4d}' | '\u{ecd}') {
+            continue;
         }
-        Ok(())
+        let marks = items[..at].iter().rev().take_while(|it| above(it)).count();
+        let group = &mut items[at - marks..=at];
+        let start = group.iter().map(|it| it.start).min().unwrap_or(0);
+        let end = group.iter().map(|it| it.end).max().unwrap_or(0);
+        for item in &mut *group {
+            (item.start, item.end) = (start, end);
+        }
+        group.rotate_right(1);
     }
 }
 
@@ -1864,6 +1951,7 @@ impl FontSet {
 fn scalars(
     font: &SkrifaFontRef<'_>,
     text: &str,
+    thai: bool,
     control: Option<&Control<'_>>,
 ) -> Result<Vec<Item>> {
     let cmap = font.charmap();
@@ -1900,17 +1988,27 @@ fn scalars(
                     parts.clear();
                 }
             }
-            if parts.is_empty() {
-                parts.push(scalar);
+            match scalar {
+                // The circle of this vowel is a mark of its own.
+                '\u{e33}' if thai => parts.extend(['\u{e4d}', '\u{e32}']),
+                '\u{eb3}' if thai && nominal('\u{ecd}') != 0 => {
+                    parts.extend(['\u{ecd}', '\u{eb2}']);
+                }
+                _ if parts.is_empty() => parts.push(scalar),
+                _ => {}
             }
             for &part in &parts {
                 if part != scalar {
                     (item.scalar, item.glyph) = (part, nominal(part));
                 }
-                item.transparent = types.get(part) == JoiningType::Transparent;
+                item.hidden = hidden(part);
+                item.transparent = !thai && types.get(part) == JoiningType::Transparent;
                 items.push(item);
             }
         }
+    }
+    if thai {
+        raise_circles(&mut items);
     }
     Ok(items)
 }
