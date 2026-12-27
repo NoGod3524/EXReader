@@ -432,11 +432,7 @@ fn measure_paragraph_intrinsic(
             items.insert(at, end);
         }
     }
-    let opening = items.first().map(|it| it.glyph.start);
-    let semantic = breaks
-        .first()
-        .is_some_and(|part| part.kind != BlockKind::Body && Some(part.start) <= opening);
-    let mut indent = if title || semantic {
+    let declared = if title {
         0.
     } else if !block_st.text_indent_declared
         && builder.source.kind(owner) == NodeKind::Paragraph
@@ -454,6 +450,24 @@ fn measure_paragraph_intrinsic(
         }
     }
     let font = builder.font.as_deref();
+    // Indent of the line at `start` if it opens the paragraph or a raw line.
+    let indent_at = |items: &[PlacedGlyphItem], start: usize| -> f32 {
+        let at = items[start].glyph.start;
+        let next = breaks.partition_point(|part| part.start <= at);
+        let Some(part) = next.checked_sub(1).map(|i| &breaks[i]) else {
+            return if start == 0 { declared } else { 0. };
+        };
+        let opens = start == 0 || !part.resumes && items[start - 1].glyph.start < part.start;
+        if !opens || part.kind != BlockKind::Body {
+            return 0.;
+        }
+        if !part.indented {
+            let (_, han) = cjk::paragraph(items, start, builder.raw_context(part));
+            return builder.styled_indent(owner, block_st, han).max(0.);
+        }
+        let own = block_st.text_indent_declared && part.leads;
+        (2. * block_st.font_size + if own { block_st.text_indent } else { 0. }).max(0.)
+    };
     let width = |items: &[PlacedGlyphItem]| -> f32 {
         // Closing marks in front of a trailing space do not end the line.
         let compressed = cjk::finish(items, font, f32::INFINITY, false);
@@ -466,10 +480,12 @@ fn measure_paragraph_intrinsic(
     };
     let [x, inset] = around;
     let (mut min, mut max) = (0_f64, 0_f64);
-    let mut first = indent;
+    let mut opening = 0;
     for line in items.split(|it| it.mandatory_break) {
+        let start = opening;
+        opening += line.len() + 1;
         if !line.is_empty() {
-            let indent = std::mem::take(&mut first);
+            let indent = indent_at(&items, start);
             max = max.max(
                 f64::from(x)
                     + (f64::from(indent) + cjk::unwrapped_width(line, font))
@@ -490,6 +506,7 @@ fn measure_paragraph_intrinsic(
                 || (next.break_ok && !next.no_start && !next.is_space && !items[end - 1].no_end)
         };
         let mut end = (start + 1..items.len()).find(ends).unwrap_or(items.len());
+        let mut indent = indent_at(&items, start);
         loop {
             let count = items.len();
             let split = builder.narrowest_break(&mut items, start..end, block_st, control)?;

@@ -1851,6 +1851,13 @@ struct SourceBreak {
     resumes: bool,
 }
 
+/// Raw lines of a text node which is laid out in windows.
+struct RawLines {
+    node: usize,
+    breaks: Vec<SourceBreak>,
+    han: bool,
+}
+
 fn source_line_kind(line: &str) -> BlockKind {
     let chars = line.chars().filter(|c| !matches!(c, ' ' | '\t'));
     let count = chars.clone().count();
@@ -1894,7 +1901,11 @@ fn source_breaks(
             if actual != ch {
                 return;
             }
-            begin.get_or_insert(run.source_start + offset);
+            // Plain text keeps its ideographic spaces. They open the line.
+            begin.get_or_insert_with(|| {
+                let front = run.text[..offset].trim_end_matches('\u{3000}');
+                run.source_start + front.len()
+            });
             end = run.source_start + offset + ch.len_utf8();
         }
         let Some(start) = begin else { continue };
@@ -1983,6 +1994,8 @@ struct LineContinuation {
     block_kind: BlockKind,
     breaks: Arc<[SourceBreak]>,
     next_break: usize,
+    /// The window of a long paragraph ends together with a raw line.
+    ends_raw: bool,
     range: (usize, usize),
     tail: Option<(usize, usize)>,
     mode: InlineMode,
@@ -2225,6 +2238,7 @@ pub(crate) struct FlowBuilder<'a> {
     stream_finished: bool,
     final_emitted: bool,
     stream_page_count: usize,
+    raw_lines: Option<Arc<RawLines>>,
 }
 
 /// Attempts to settle one line between floats of different heights.
@@ -2307,6 +2321,7 @@ impl<'a> FlowBuilder<'a> {
             spine: Vec::new(),
             spine_pos: 0,
             stream_started: false,
+            raw_lines: None,
             stream_finished: false,
             final_emitted: false,
             stream_page_count: 0,
@@ -2865,7 +2880,8 @@ impl<'a> FlowBuilder<'a> {
         } else {
             (((lines + 2.) * columns * 4.) as usize).clamp(128, 256)
         };
-        let text = loop {
+        let raw = self.raw_lines(node, control)?;
+        let mut text = loop {
             check_cancelled(control)?;
             let limit = at.saturating_add(window).min(end);
             let text = self.source.text_slice_controlled(node, at, limit, control);
@@ -2896,7 +2912,18 @@ impl<'a> FlowBuilder<'a> {
             }
             window = window.saturating_mul(2);
         };
+        // A raw line ends its paragraph. Leave the last one of a window to the
+        // next, where all of its beginning is known.
+        if at + text.len() < end
+            && let Some(cut) = (raw.breaks.iter().rev())
+                .map(|part| part.start)
+                .find(|start| *start <= at + text.len())
+                .filter(|start| *start > at)
+        {
+            text.truncate(cut - at);
+        }
         let finish = at + text.len();
+        self.inline_mode.han = raw.han;
         let atom = InlineAtom::Text(InlineRun {
             text,
             node,
@@ -4083,6 +4110,53 @@ impl<'a> FlowBuilder<'a> {
         breaks
     }
 
+    fn raw_lines(&mut self, node: usize, control: Option<&Control<'_>>) -> Result<Arc<RawLines>> {
+        if let Some(lines) = &self.raw_lines
+            && lines.node == node
+        {
+            return Ok(lines.clone());
+        }
+        let start = self.source.start(node).unwrap_or(0);
+        let end = self.source.end(node).unwrap_or(start);
+        let text = self.source.text_slice_controlled(node, start, end, control);
+        self.take_source_error()?;
+        let han = cjk::has_han(&text);
+        let breaks = if self.title_root(node).is_some() {
+            Vec::new()
+        } else {
+            self.raw_breaks(&[InlineAtom::Text(InlineRun {
+                text,
+                node,
+                source_start: start,
+                source_end: end,
+                style: self.source.style(node).clone(),
+            })])
+        };
+        let lines = Arc::new(RawLines { node, breaks, han });
+        self.raw_lines = Some(lines.clone());
+        Ok(lines)
+    }
+
+    /// Offset from which text selects the spacing and indent of a raw line. It
+    /// only shares the text of its own node.
+    fn raw_context(&self, part: &SourceBreak) -> usize {
+        match self.source.start(part.node) {
+            Some(start) if !part.resumes => start,
+            _ => part.start,
+        }
+    }
+
+    /// Indent which the style gives to a raw line.
+    fn styled_indent(&self, owner: usize, style: &ComputedStyle, east_asian: bool) -> f32 {
+        if style.text_indent_declared || self.source.kind(owner) != NodeKind::Paragraph {
+            style.text_indent
+        } else if east_asian {
+            2. * style.font_size
+        } else {
+            0.
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn layout_inline_atoms(
         &mut self,
@@ -4147,8 +4221,19 @@ impl<'a> FlowBuilder<'a> {
         let mut bidi = BidiAnalysis::analyze(&para_text, block_st.direction)?;
         let title_root = self.title_root(owner_node);
         let title = title_root.is_some();
-        let breaks = if title || segment.is_some() {
+        let mut next_break = 0;
+        let mut ends_raw = false;
+        let breaks = if title {
             Vec::new()
+        } else if let Some((node, finish, _)) = segment {
+            // A window can start inside of a raw line.
+            let raw = self.raw_lines(node, control)?;
+            ends_raw = raw.breaks.iter().any(|part| part.start == finish);
+            let at = finish.saturating_sub(para_text.len());
+            let lines = &raw.breaks[..raw.breaks.partition_point(|part| part.start < finish)];
+            let first = lines.partition_point(|part| part.start < at);
+            next_break = first.min(1);
+            lines[first - next_break..].to_vec()
         } else {
             self.raw_breaks(atoms)
         };
@@ -4377,7 +4462,8 @@ impl<'a> FlowBuilder<'a> {
         let block_kind = if title {
             BlockKind::Title
         } else {
-            BlockKind::Body
+            let part = next_break.checked_sub(1).map(|at| &breaks[at]);
+            part.map_or(BlockKind::Body, |part| part.kind)
         };
         // A raw line starts a new boundary context as well.
         for it in &mut items {
@@ -4450,7 +4536,8 @@ impl<'a> FlowBuilder<'a> {
                 avail_w,
                 style,
                 breaks: breaks.into(),
-                next_break: 0,
+                next_break,
+                ends_raw,
                 items,
                 ruby: Arc::new(ruby),
                 cursor: 0,
@@ -4484,6 +4571,7 @@ impl<'a> FlowBuilder<'a> {
             mut block_kind,
             breaks,
             mut next_break,
+            ends_raw,
             range: (mut block_src_start, block_src_end),
             tail,
             mode,
@@ -4529,11 +4617,7 @@ impl<'a> FlowBuilder<'a> {
             }
             let raw_line = next_break.checked_sub(1).map(|at| breaks[at]);
             if next_break > known || !context.contains(&items[cursor].glyph.cluster_start) {
-                // A raw line only shares the text of its own node.
-                let from = raw_line.map_or(0, |part| match self.source.start(part.node) {
-                    Some(start) if !part.resumes => start,
-                    _ => part.start,
-                });
+                let from = raw_line.map_or(0, |part| self.raw_context(&part));
                 (context, east_asian) = cjk::paragraph(&items, cursor, from);
                 east_asian |= mode.han;
             }
@@ -4557,7 +4641,8 @@ impl<'a> FlowBuilder<'a> {
                     let declared = block_st.text_indent_declared && part.leads;
                     2. * block_st.font_size + if declared { block_st.text_indent } else { 0. }
                 }
-                _ => block_st.text_indent,
+                Some(_) => self.styled_indent(owner_node, block_st, east_asian),
+                None => block_st.text_indent,
             };
             let max_extent = (cor_w - indent).max(1.0);
 
@@ -4666,6 +4751,9 @@ impl<'a> FlowBuilder<'a> {
                 {
                     last_break = Some(end);
                 }
+            }
+            if end == items.len() && ends_raw {
+                forced_break = true;
             }
             if end == cursor {
                 end = (cursor + 1).min(items.len());
@@ -4806,6 +4894,7 @@ impl<'a> FlowBuilder<'a> {
                         block_kind,
                         breaks,
                         next_break,
+                        ends_raw,
                         range: (block_src_start, block_src_end),
                         tail,
                         mode,
