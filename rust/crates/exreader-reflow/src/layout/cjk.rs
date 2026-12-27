@@ -55,9 +55,11 @@ pub(super) fn paragraph(
 }
 
 /// Whether the text up to the first picture or markup break contains Han.
+/// Breaks in front of all text do not end a line.
 pub(super) fn opens_paragraph(atoms: &[InlineAtom]) -> bool {
     atoms
         .iter()
+        .skip_while(|atom| matches!(atom, InlineAtom::Break { .. }))
         .map_while(|atom| match atom {
             InlineAtom::Text(run) => Some(run.text.as_str()),
             InlineAtom::Combined { text, .. } => Some(text),

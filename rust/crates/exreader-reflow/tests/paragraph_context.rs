@@ -71,3 +71,11 @@ fn a_word_broken_around_hidden_text_does_not_show_it() {
     assert!(shown.len() > 1);
     assert_eq!(widths(&shown), widths(&hidden));
 }
+
+#[test]
+fn a_leading_break_does_not_hide_han_text_from_the_indent() {
+    let rows = lines("<p><br/>中ab</p>", 200.);
+    assert_eq!(rows, [(0, 0, 5, 40., 0., 35.)]);
+    let rows = lines("<p><b> </b><br/>中</p>", 200.);
+    assert_eq!(rows, [(0, 0, 3, 40., 0., 12.)]);
+}
