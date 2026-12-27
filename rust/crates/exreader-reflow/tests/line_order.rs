@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: MIT
+//! Order, spacing and shaping of finished lines. Expected values come from
+//! the native library.
+use exreader_core::error::Format;
+use exreader_reflow::{BlockKind, FontSet, Layout, LayoutConfig, LayoutOptions};
+use std::{path::Path, sync::Arc};
+
+const NOTO: &str = "bindings/assets/NotoSans-Regular.ttf";
+
+fn layout(font: &str, format: Format, text: &str, css: &str, page: [f32; 3]) -> Layout {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let doc = exreader_formats::open_memory(format, text.as_bytes()).unwrap();
+    let [width, height, margin] = page;
+    let config = LayoutConfig {
+        page: LayoutOptions {
+            width,
+            height,
+            margin,
+            font_size: 20.,
+            line_height: 1.2,
+            paragraph_spacing: 0.,
+        },
+        user_css: Some(css.to_owned()),
+        ..LayoutConfig::default()
+    };
+    let font = Arc::new(FontSet::open(root.join(font)).unwrap());
+    Layout::create_ex(&doc, Some(font), &config, None).unwrap()
+}
+
+fn html(font: &str, text: &str, css: &str, page: [f32; 3]) -> Layout {
+    let text = format!("<html><body><p>{text}</p></body></html>");
+    layout(font, Format::Html, &text, css, page)
+}
+
+#[test]
+fn hidden_characters_do_not_interrupt_justified_gaps() {
+    let css = "p{direction:rtl;text-align:justify;margin:4px 0;text-indent:1em}";
+    let page = html(NOTO, "文。&#xad;甲カナTo19", css, [160., 300., 20.]);
+    let line = page.lines()[0];
+    let glyphs = &page.glyphs()[line.glyph_start..][..line.glyph_count];
+    let xs: Vec<_> = glyphs.iter().map(|g| g.x).collect();
+    assert_eq!(xs, [20., 52., 84., 96., 108., 120.]);
+    assert_eq!(glyphs[5].codepoint, 0xad);
+}
+
+#[test]
+fn any_white_space_at_the_end_of_a_line_has_the_paragraph_level() {
+    let css = "p{text-align:right;margin:1em 0;text-indent:2em}";
+    let page = html(NOTO, "b\u{5d1}\u{2009}1e", css, [120., 300., 20.]);
+    let order: Vec<_> = page.glyphs()[..3].iter().map(|g| g.start).collect();
+    assert_eq!(order, [0, 1, 3]);
+    assert_eq!(page.glyphs()[2].bidi_level, 0);
+}
+
+#[test]
+fn upright_text_is_shaped_again_on_both_sides_of_a_line_break() {
+    // Only Han text selects the vertical alternate of the comma.
+    let font = "tests/fixtures/fonts/vertical-hani.ttf";
+    let css = "html{writing-mode:vertical-lr}p{margin:0;text-indent:2em}";
+    for (height, ids) in [(80., [6, 4]), (300., [9, 4])] {
+        let page = html(font, "，甲", css, [400., height, 20.]);
+        let glyphs: Vec<_> = page.glyphs().iter().map(|g| g.glyph).collect();
+        assert_eq!(glyphs, ids);
+    }
+}
+
+#[test]
+fn a_mark_in_a_column_follows_the_origin_of_its_base() {
+    let css = "html{writing-mode:vertical-rl}p{margin:0;text-orientation:upright}";
+    let page = html(NOTO, "e\u{301}", css, [400., 300., 0.]);
+    let mark = &page.glyphs()[1];
+    assert!((mark.offset_x - 11.14).abs() < 0.01);
+    assert!((mark.offset_y + 7.).abs() < 0.01);
+}
+
+#[test]
+fn titles_in_neighbouring_nodes_are_separate_lines() {
+    let text = "<FictionBook xmlns='http://www.gribuser.ru/xml/fictionbook/2.0'><body><section>\
+                <p><emphasis>第一章</emphasis>第二章</p></section></body></FictionBook>";
+    let page = layout(NOTO, Format::Fb2, text, "", [120., 300., 0.]);
+    let lines: Vec<_> = page
+        .lines()
+        .iter()
+        .map(|l| (l.page, l.start, l.end))
+        .collect();
+    assert_eq!(lines, [(0, 0, 9), (1, 9, 18)]);
+    assert!(page.blocks().iter().all(|b| b.kind == BlockKind::Title));
+}

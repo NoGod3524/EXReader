@@ -10,7 +10,7 @@ use super::{
 };
 use crate::text::{
     GLYPH_BOLD, GLYPH_GENERATED, GLYPH_HIDDEN, GLYPH_ITALIC, GLYPH_MISSING, GLYPH_SHAPED,
-    GLYPH_SIDEWAYS, HyphenBreak,
+    GLYPH_SIDEWAYS, GLYPH_VERTICAL, HyphenBreak,
 };
 use std::ops::Range;
 
@@ -89,7 +89,8 @@ impl Display {
             [opts.context_before, opts.context_after] = context;
         }
         opts.control = control;
-        let shaped = line_shape::shape_for_line(font, g.font_index, &self.text, &opts, false)?;
+        let upright = g.flags & (GLYPH_VERTICAL | GLYPH_SIDEWAYS) == GLYPH_VERTICAL;
+        let shaped = line_shape::shape_for_line(font, g.font_index, &self.text, &opts, upright)?;
         let spacing = builder.source.style(g.node).letter_spacing;
         let map = super::text_analyze(&self.text)?;
         let whole = |at: &usize| map.get(*at).is_none_or(|b| b & BOUNDARY_GRAPHEME != 0);
@@ -134,7 +135,11 @@ impl Display {
             target.glyph = line_shape::painted(font, g.font_index, &self.text, &shaped, i);
             target.offset_x = sg.offset_x;
             target.offset_y = sg.offset_y;
-            target.advance = sg.advance_x.max(0.);
+            target.advance = if upright { -sg.advance_y } else { sg.advance_x }.max(0.);
+            if upright && let Some(metrics) = font.column_glyph(g.font_index, sg.glyph, g.size) {
+                target.offset_x += metrics.origin[0];
+                target.offset_y += metrics.origin[1];
+            }
             item.break_ok = target.boundaries & u32::from(BOUNDARY_LINE) != 0;
             item.is_space = ch == ' ';
             item.no_start = is_kinsoku_no_start(ch);

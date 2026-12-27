@@ -433,11 +433,15 @@ fn measure_paragraph_intrinsic(
         }
     }
     let font = builder.font.as_deref();
-    let width = |items: &[PlacedGlyphItem]| {
-        let used = items.iter().rposition(|it| !it.is_space);
-        used.map_or(0., |last| {
-            cjk::line_width(&items[..=last], font, f32::INFINITY, false)
-        })
+    let width = |items: &[PlacedGlyphItem]| -> f32 {
+        // Closing marks in front of a trailing space do not end the line.
+        let compressed = cjk::finish(items, font, f32::INFINITY, false);
+        let line = compressed.as_deref().unwrap_or(items);
+        let used = line.iter().rposition(|it| !it.is_space);
+        let line = &line[..used.map_or(0, |last| last + 1)];
+        (line.iter().enumerate())
+            .map(|(i, it)| it.glyph.advance + line_shape::kerning(font, line, i))
+            .sum()
     };
     // Unwrapped lines add up in double precision, and broken ones do not.
     let unwrapped = |line: &[PlacedGlyphItem]| -> f64 {

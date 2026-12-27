@@ -684,9 +684,8 @@ impl FlowBuilder<'_> {
 
 /// Invisible controls keep their source range, but no drawable glyph.
 pub(super) fn hide(g: &mut Glyph) {
-    // Fonts with layout tables still map them, except for the join controls.
-    let joins = matches!(g.codepoint, 0x200c | 0x200d);
-    if g.flags & GLYPH_HIDDEN != 0 && (joins || g.flags & GLYPH_SHAPED == 0) {
+    // Fonts with layout tables still map them.
+    if g.flags & (GLYPH_HIDDEN | GLYPH_SHAPED) == GLYPH_HIDDEN {
         g.glyph = 0;
         g.font_index = 0;
     }

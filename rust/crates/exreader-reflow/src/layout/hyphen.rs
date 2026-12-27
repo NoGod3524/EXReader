@@ -84,6 +84,44 @@ pub(super) fn required_width(
     width
 }
 
+/// Resolve the controls of a paragraph whose line shows another spelling. They
+/// have no place among its characters any more. The line ends in front of
+/// `end`, and the paragraph at the source offset `until` or a markup break.
+pub(super) fn settle_display(
+    items: &mut [PlacedGlyphItem],
+    end: usize,
+    start: usize,
+    until: Option<usize>,
+    dash: &str,
+) -> Result<()> {
+    let first = start.max(end.saturating_sub(64));
+    let last = items[end - 1].glyph.codepoint;
+    if last == 0xad && end < items.len() {
+        // The dash is part of the context behind it.
+        let char_at = |it: &PlacedGlyphItem| char::from_u32(it.glyph.codepoint).unwrap_or_default();
+        let mut text: String = items[first..end - 1].iter().map(char_at).collect();
+        text.push_str(dash);
+        let at = text.len();
+        text.extend(items[end..].iter().take(8).map(char_at));
+        let next = &mut items[end].glyph;
+        if next.boundaries & u32::from(crate::text::BOUNDARY_GRAPHEME) != 0 {
+            next.boundaries = u32::from(text_analyze(&text)?[at]);
+        }
+    }
+    for (at, it) in items.iter_mut().enumerate().skip(start) {
+        if it.markup_break() || until.is_some_and(|until| it.glyph.cluster_start >= until) {
+            break;
+        }
+        if it.glyph.flags & GLYPH_HIDDEN != 0 && crate::text::removed_control(it.glyph.codepoint) {
+            if at >= end && it.glyph.bidi_level == u32::MAX {
+                break;
+            }
+            it.glyph.bidi_level = u32::MAX;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn inserted_hyphen(item: &PlacedGlyphItem) -> bool {
     item.mandatory_break
         && item.glyph.flags & GLYPH_GENERATED != 0
@@ -237,14 +275,8 @@ impl FlowBuilder<'_> {
             .map(|it| char::from_u32(it.glyph.codepoint).unwrap_or_default())
             .collect();
         let resolved = BidiAnalysis::analyze(&display, style.direction)?;
-        // X9 controls survive for source mapping, but may not interrupt a
-        // run of adjacent resolved levels when lines are reordered by L2.
-        let mut level = resolved.base_level(0);
         for (g, s) in Arc::make_mut(items).iter_mut().zip(resolved.scalars()) {
-            if s.level != u32::MAX {
-                level = s.level;
-            }
-            g.glyph.bidi_level = level;
+            g.glyph.bidi_level = s.level;
         }
         Ok(Some(if resolved.base_level(0) == 1 {
             super::Direction::Rtl
@@ -280,12 +312,63 @@ impl FlowBuilder<'_> {
     }
 
     /// The hyphen which the fonts can display.
-    fn dash(&self) -> &'static str {
+    pub(super) fn dash(&self) -> &'static str {
         if (self.font.as_ref()).is_some_and(|f| f.map_fallback(0x2010).is_some()) {
             "\u{2010}"
         } else {
             "-"
         }
+    }
+
+    /// Whether a line shows another text than its source, so its paragraph is
+    /// resolved again from the displayed spelling. Strong left-to-right
+    /// letters cannot change the levels around them.
+    pub(super) fn respells(
+        &self,
+        items: &[PlacedGlyphItem],
+        line: Range<usize>,
+        wrapped: bool,
+        control: Option<&Control<'_>>,
+    ) -> bool {
+        use crate::text::left_to_right as ltr;
+        let last = &items[line.end - 1];
+        if !(self.config.hyphenator.as_ref()).is_some_and(|dict| dict.rewrites()) {
+            return false;
+        }
+        if wrapped
+            && line.end < items.len()
+            && last.glyph.codepoint == 0xad
+            && last.style_hyphens != HyphensMode::None
+        {
+            return true;
+        }
+        let generated = |it: &PlacedGlyphItem| it.glyph.flags & GLYPH_GENERATED != 0;
+        // The spelling behind the hyphen of this line belongs to its break.
+        let mut end = line.end;
+        while last.changed_spelling && items.get(end).is_some_and(generated) {
+            end += 1;
+        }
+        let neighbours = |at: usize| {
+            let left = items[..at].iter().rfind(|it| !generated(it));
+            let right = items[at..].iter().find(|it| !generated(it));
+            [left, right]
+                .into_iter()
+                .all(|it| it.is_some_and(|it| ltr(it.glyph.codepoint)))
+        };
+        (line.start..end).any(|at| {
+            let it = &items[at];
+            let g = &it.glyph;
+            if !generated(it) {
+                return false;
+            }
+            let source = self
+                .source
+                .text_slice_controlled(g.node, g.start, g.end, control);
+            let hyphen = inserted_hyphen(it) || at + 1 == line.end;
+            !(hyphen || ltr(g.codepoint))
+                || !source.chars().all(|ch| ltr(u32::from(ch)))
+                || (g.start == g.end && !neighbours(at))
+        })
     }
 
     pub(super) fn replacement(

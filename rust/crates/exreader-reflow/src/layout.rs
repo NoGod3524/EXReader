@@ -4082,7 +4082,46 @@ impl<'a> FlowBuilder<'a> {
             let next: String = para_text.graphemes(true).take(4).collect();
             boundaries[0] = text_analyze(&format!("{head}{next}"))?[head.len()];
         }
-        let bidi = BidiAnalysis::analyze(&para_text, block_st.direction)?;
+        let mut bidi = BidiAnalysis::analyze(&para_text, block_st.direction)?;
+        let title_root = self.title_root(owner_node);
+        let title = title_root.is_some();
+        let mut breaks = Vec::new();
+        if !title && segment.is_none() {
+            for atom in atoms {
+                if let InlineAtom::Text(run) = atom
+                    && let Some(raw) = self.source.raw_text(run.node)
+                {
+                    source_breaks(self.source.as_ref(), &raw, run, &mut breaks);
+                }
+            }
+        }
+        // Raw lines are paragraphs of their own, resolved from the start of
+        // their node or behind it.
+        let mut restarts = Vec::new();
+        if bidi.directional() {
+            for part in &breaks {
+                let mut texts = atom_ranges
+                    .iter()
+                    .filter_map(|(from, to, atom)| match atom {
+                        InlineAtom::Text(run) if run.node == part.node => Some((*from, *to, run)),
+                        _ => None,
+                    });
+                let Some((first, _, run)) = texts.clone().next() else {
+                    continue;
+                };
+                let (from, at) = if part.resumes {
+                    let end = texts.next_back().map_or(first, |(_, to, _)| to);
+                    (end, end)
+                } else {
+                    (first, first + part.start.saturating_sub(run.source_start))
+                };
+                if at < para_text.len() && para_text.is_char_boundary(at) {
+                    let own = BidiAnalysis::analyze(&para_text[from..], block_st.direction)?;
+                    restarts.push((part.start, bidi.restart(at, &own, from)));
+                }
+            }
+        }
+        let mut restarts = restarts.into_iter().peekable();
 
         let mut items: Vec<PlacedGlyphItem> = Vec::with_capacity(scalars);
         let mut ruby = ruby::Groups::default();
@@ -4255,6 +4294,9 @@ impl<'a> FlowBuilder<'a> {
             .map(|first| bidi.base_level(first) == 1);
         let mut rtl = paragraphs.next().unwrap_or(false);
         for it in &mut items {
+            while let Some((_, base)) = restarts.next_if(|part| part.0 <= it.glyph.start) {
+                rtl = base == 1;
+            }
             it.rtl = rtl;
             if char::from_u32(it.glyph.codepoint).is_some_and(separates) {
                 rtl = paragraphs.next().unwrap_or(rtl);
@@ -4275,18 +4317,6 @@ impl<'a> FlowBuilder<'a> {
             self.source
                 .check_workspace(self.continuation_bytes(), scratch)?;
         }
-        let title_root = self.title_root(owner_node);
-        let title = title_root.is_some();
-        let mut breaks = Vec::new();
-        if !title && segment.is_none() {
-            for atom in atoms {
-                if let InlineAtom::Text(run) = atom
-                    && let Some(raw) = self.source.raw_text(run.node)
-                {
-                    source_breaks(self.source.as_ref(), &raw, run, &mut breaks);
-                }
-            }
-        }
         let block_kind = if title {
             BlockKind::Title
         } else {
@@ -4294,9 +4324,10 @@ impl<'a> FlowBuilder<'a> {
         };
         // A raw line starts a new boundary context as well.
         for it in &mut items {
+            let start = it.glyph.cluster_start;
             if breaks
-                .iter()
-                .any(|part| part.start == it.glyph.cluster_start)
+                .binary_search_by_key(&start, |part| part.start)
+                .is_ok()
             {
                 it.glyph.boundaries &= u32::from(BOUNDARY_GRAPHEME);
             }
@@ -4425,7 +4456,7 @@ impl<'a> FlowBuilder<'a> {
             if !context.contains(&first.glyph.cluster_start) {
                 (context, east_asian) = cjk::paragraph(&items, cursor);
             }
-            if let Some(&part) = breaks.get(next_break)
+            while let Some(&part) = breaks.get(next_break)
                 && items[cursor].glyph.cluster_start >= part.start
             {
                 if part.kind == BlockKind::Title {
@@ -4721,6 +4752,14 @@ impl<'a> FlowBuilder<'a> {
             if groups.any(|it| it.glyph.advance > max_extent + 0.001) {
                 return Err(Error::limit("Ruby group exceeds the inline page extent"));
             }
+            if self.respells(&items, cursor..end, !forced_break, control) {
+                let until = breaks.get(next_break).map(|part| part.start);
+                let items = Arc::make_mut(&mut items).as_mut_slice();
+                hyphen::settle_display(items, end, cursor, until, self.dash())?;
+                if let Some(font) = &self.font {
+                    line_shape::adopt_controls(font, items, cursor);
+                }
+            }
             // A wrapping space remains part of the source range and line
             // advance, even though it has no ink.
             let adjusted = self.finish_line(&items, cursor, end, !forced_break, control)?;
@@ -4737,16 +4776,15 @@ impl<'a> FlowBuilder<'a> {
             );
             let visual_slice = compressed.as_deref().unwrap_or(visual_slice);
             // UAX #9 L1 resets trailing whitespace to the paragraph level.
+            let removed = |it: &PlacedGlyphItem| crate::text::removed_control(it.glyph.codepoint);
             let tail_at = visual_slice
                 .iter()
-                .rposition(|it| {
-                    !it.is_space && !matches!(it.glyph.codepoint, 0x0a | 0x0d | 0x202a..=0x202e | 0x2066..=0x2069)
-                })
+                .rposition(|it| !removed(it) && !crate::text::trailing_space(it.glyph.codepoint))
                 .map_or(0, |i| i + 1);
             let rtl = items[cursor].rtl;
             let line_level = |idx: usize| match visual_slice[idx].glyph.bidi_level {
                 u32::MAX => u32::MAX,
-                _ if idx >= tail_at => u32::from(rtl),
+                _ if idx >= tail_at && !removed(&visual_slice[idx]) => u32::from(rtl),
                 level => level,
             };
             let levels = cluster_levels(visual_slice, line_level);
@@ -4779,26 +4817,27 @@ impl<'a> FlowBuilder<'a> {
                 && east_asian
                 && (matches!(block_st.text_align, TextAlign::Left | TextAlign::Justify)
                     || (block_st.text_align == TextAlign::Start && !rtl));
-            let cjk_gap = if ideographic && !is_last_line && slack > 0. {
-                let gaps = visual_slice
-                    .windows(2)
-                    .filter(|w| cjk::gap(&w[0], &w[1]))
-                    .count();
-                if gaps > 0 { slack / gaps as f32 } else { 0. }
-            } else {
-                0.
+            let ends = |idx: usize, next: Option<&usize>| {
+                next.is_none_or(|&next| {
+                    visual_slice[next].glyph.cluster_start != visual_slice[idx].glyph.cluster_start
+                })
             };
-            let justify_extra = if !ideographic
-                && block_kind == BlockKind::Body
+            let mut spread = vec![false; visual_slice.len()];
+            if ideographic && !is_last_line {
+                for pair in order.windows(2) {
+                    spread[pair[0]] = cjk::gap(&visual_slice[pair[0]], &visual_slice[pair[1]]);
+                }
+            } else if block_kind == BlockKind::Body
                 && block_st.text_align == TextAlign::Justify
                 && !is_last_line
-                && slack > 0.
             {
-                let gaps = visual_slice.iter().filter(|i| i.is_space).count();
-                if gaps > 0 { slack / gaps as f32 } else { 0. }
-            } else {
-                0.
-            };
+                for (at, &idx) in order.iter().enumerate() {
+                    let space = visual_slice[idx].glyph.codepoint == u32::from(b' ');
+                    spread[idx] = space && ends(idx, order.get(at + 1));
+                }
+            }
+            let gaps = spread.iter().filter(|&&gap| gap).count() as f32;
+            let stretch = if gaps > 0. { slack / gaps } else { 0. };
 
             let line_start_glyph = self.glyphs.len();
             let first_line = self.lines.len();
@@ -4811,19 +4850,7 @@ impl<'a> FlowBuilder<'a> {
             let raw_line = raw_line.filter(|part| part.kind != BlockKind::Body);
             // Project the occupied advance, including justified gaps. The
             // available interval remains the glyph clip in both directions.
-            let occupied = if justify_extra > 0.0 {
-                line_advance
-                    + justify_extra * visual_slice.iter().filter(|i| i.is_space).count() as f32
-            } else if cjk_gap > 0. {
-                line_advance
-                    + cjk_gap
-                        * visual_slice
-                            .windows(2)
-                            .filter(|w| cjk::gap(&w[0], &w[1]))
-                            .count() as f32
-            } else {
-                line_advance
-            };
+            let occupied = line_advance + stretch * gaps;
             let half_leading = (max_lh - max_ascent - max_descent) * 0.5;
             let baseline = self.cursor_block + max_ascent + half_leading;
             let top = baseline - max_ascent - half_leading;
@@ -4847,20 +4874,7 @@ impl<'a> FlowBuilder<'a> {
                     WritingMode::VerticalLr => 2. * top + max_lh - baseline,
                 });
             }
-            let extra = |idx: usize| {
-                let it = &visual_slice[idx];
-                if it.is_space {
-                    justify_extra
-                } else if cjk_gap > 0.
-                    && visual_slice
-                        .get(idx + 1)
-                        .is_some_and(|next| cjk::gap(it, next))
-                {
-                    cjk_gap
-                } else {
-                    0.0
-                }
-            };
+            let extra = |idx: usize| if spread[idx] { stretch } else { 0. };
             if has_ruby {
                 for it in &items[cursor..end] {
                     let page = self.current_page_index();
@@ -5167,14 +5181,17 @@ impl<'a> FlowBuilder<'a> {
                     current = Some(next);
                 }
                 let next_level = bidi.line_level(scalar_base + j);
-                first_cluster &= boundaries[para_start + chars[j].0] & BOUNDARY_GRAPHEME == 0;
+                let own_cluster = boundaries[para_start + chars[j].0] & BOUNDARY_GRAPHEME != 0;
+                first_cluster &= !own_cluster;
                 // Removed controls and hidden characters of the first cluster
                 // are only context for the text around them.
                 let context = hidden(chars[j].1) && (next_level == u32::MAX || first_cluster);
-                if (!context
-                    && (faces.get(j).copied().unwrap_or(0) != face_idx
-                        || next_level != level
-                        || orientations.get(j).copied() != orientation))
+                // Shapers attach joiners and marks to a control in front.
+                if (own_cluster && crate::text::extends(chars[j].1))
+                    || (!context
+                        && (faces.get(j).copied().unwrap_or(0) != face_idx
+                            || next_level != level
+                            || orientations.get(j).copied() != orientation))
                     || (segmented
                         && boundaries[para_start + chars[j].0] & BOUNDARY_LINE != 0
                         && !(run.style.hyphens == HyphensMode::None && chars[j - 1].1 == '\u{ad}'))
@@ -5189,9 +5206,7 @@ impl<'a> FlowBuilder<'a> {
                 run.text.len()
             };
             let slice = &run.text[local_b..slice_end];
-            // Rotated text keeps its direction in a column.
-            let rotated = orientation.is_none_or(|o| o == ColumnOrientation::Rotated);
-            let is_rtl = rotated && level != u32::MAX && level & 1 == 1;
+            let is_rtl = level != u32::MAX && level & 1 == 1;
             let base_flags = (u32::from(run.style.bold) * GLYPH_BOLD)
                 | (u32::from(run.style.italic) * GLYPH_ITALIC)
                 | (u32::from(run.style.underline) * GLYPH_UNDERLINE)
@@ -5385,8 +5400,9 @@ impl<'a> FlowBuilder<'a> {
                 g.cluster_end += 1;
             }
         }
-        if self.font.is_some() {
+        if let Some(font) = &self.font {
             line_shape::track(&mut out[first_item..], run.style.letter_spacing);
+            line_shape::adopt_controls(font, out, first_item);
         }
         // Only the first glyph of a shaped cluster owns its boundaries.
         for i in first_item + 1..out.len() {

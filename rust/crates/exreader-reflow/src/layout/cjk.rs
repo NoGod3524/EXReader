@@ -67,7 +67,8 @@ pub(super) fn gap(left: &PlacedGlyphItem, right: &PlacedGlyphItem) -> bool {
         && cjk(a.codepoint)
         && cjk(b.codepoint)
         && a.bidi_level == b.bidi_level
-        && hyphen::separate(left, right)
+        // Neighbours in a right-to-left line are in reverse order.
+        && (hyphen::separate(left, right) || hyphen::separate(right, left))
         && !(punctuation(a.codepoint) && punctuation(b.codepoint))
 }
 

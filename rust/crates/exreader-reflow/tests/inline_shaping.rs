@@ -131,11 +131,12 @@ fn arabic_joiner_retains_logical_bytes_in_ligature() {
     let result =
         Layout::create_ex(&doc, Some(fonts(&["shaping/shaping.ttf"])), &config(), None).unwrap();
     let g = result.glyphs();
-    assert_eq!(g.len(), 1);
-    assert_eq!(
-        (g[0].glyph, g[0].cluster_start, g[0].cluster_end),
-        (31, 0, 7)
-    );
+    // The native library also keeps the hidden joiner behind the ligature.
+    assert_eq!(g.len(), 2);
+    for (g, id) in g.iter().zip([31, 34]) {
+        assert_eq!((g.glyph, g.cluster_start, g.cluster_end), (id, 0, 7));
+        assert_eq!(g.advance == 0., id == 34);
+    }
 }
 
 #[test]

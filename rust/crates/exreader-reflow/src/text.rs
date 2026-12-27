@@ -186,8 +186,9 @@ pub struct BidiScalar {
 pub struct BidiAnalysis {
     scalars: Vec<BidiScalar>,
     base_levels: Vec<u32>,
-    /// Layout resolves levels for such paragraphs only.
-    directional: bool,
+    /// Scalars of paragraphs whose levels layout resolves, up to each markup
+    /// break.
+    directional: Vec<bool>,
 }
 
 struct IcuBidiData {
@@ -322,15 +323,45 @@ impl BidiAnalysis {
         Ok(Self {
             scalars,
             base_levels,
-            directional: direction == Direction::Rtl || text.chars().any(directional),
+            directional: text
+                .split_inclusive('\n')
+                .flat_map(|part| {
+                    let resolved = direction == Direction::Rtl || part.chars().any(directional);
+                    part.chars().map(move |_| resolved)
+                })
+                .collect(),
         })
     }
 
     /// The level of a scalar in a line. Left-to-right paragraphs keep their
     /// removed controls in place.
     pub(crate) fn line_level(&self, scalar: usize) -> u32 {
-        let level = self.scalars.get(scalar).map_or(0, |s| s.level);
-        if self.directional { level } else { 0 }
+        let resolved = self.directional.get(scalar) == Some(&true);
+        self.scalars
+            .get(scalar)
+            .filter(|_| resolved)
+            .map_or(0, |s| s.level)
+    }
+
+    /// Whether the text needs resolved levels in a line.
+    pub(crate) fn directional(&self) -> bool {
+        self.directional.contains(&true)
+    }
+
+    /// Take the levels behind the byte `at` from an analysis of the text from
+    /// the byte `from` on. Returns the new base level.
+    pub(crate) fn restart(&mut self, at: usize, own: &Self, from: usize) -> u32 {
+        let first = self.scalars.partition_point(|s| s.start < at);
+        let skip = own.scalars.partition_point(|s| s.start + from < at);
+        let levels = own.scalars[skip..].iter().zip(&own.base_levels[skip..]);
+        let targets = self.scalars[first..]
+            .iter_mut()
+            .zip(&mut self.base_levels[first..]);
+        for ((scalar, base), (own, own_base)) in targets.zip(levels) {
+            (scalar.level, *base) = (own.level, *own_base);
+        }
+        self.directional[first..].copy_from_slice(&own.directional[skip..]);
+        own.base_level(skip)
     }
 
     /// Borrow resolved scalars.
@@ -422,6 +453,31 @@ impl BidiAnalysis {
 fn is_bidi_x9_control(data: &IcuBidiData, cp: u32) -> bool {
     use unicode_bidi::BidiClass::{BN, LRE, LRO, PDF, RLE, RLO};
     char::from_u32(cp).is_some_and(|c| matches!(data.class(c), LRE | RLE | LRO | RLO | PDF | BN))
+}
+
+/// Whether line reordering removes a scalar.
+pub(crate) fn removed_control(codepoint: u32) -> bool {
+    is_bidi_x9_control(&IcuBidiData::new(), codepoint)
+}
+
+/// Whether the end of a line resets the level of a scalar.
+pub(crate) fn trailing_space(codepoint: u32) -> bool {
+    use IcuBidiClass as Class;
+    [
+        Class::WhiteSpace,
+        Class::SegmentSeparator,
+        Class::ParagraphSeparator,
+        Class::LeftToRightIsolate,
+        Class::RightToLeftIsolate,
+        Class::FirstStrongIsolate,
+        Class::PopDirectionalIsolate,
+    ]
+    .contains(&CodePointMapData::<Class>::new().get32(codepoint))
+}
+
+/// Whether a scalar is a strong left-to-right character.
+pub(crate) fn left_to_right(codepoint: u32) -> bool {
+    CodePointMapData::<IcuBidiClass>::new().get32(codepoint) == IcuBidiClass::LeftToRight
 }
 
 /// Return the Unicode `Bidi_Mirroring_Glyph` for `codepoint` (`exr_bidi_mirror`).
@@ -2409,6 +2465,7 @@ impl FontSet {
         // Without any `vert` feature the presentation forms are used after all.
         let rotated = vertical && !substitution.all.contains(&Tag::new(b"vert"));
         let nominal = |ch: char| cmap.map(ch).map_or(0, skrifa::GlyphId::to_u32);
+        let mut column_base = [0.; 2];
         let mut glyphs = Vec::with_capacity(infos.len());
         for (i, (info, pos)) in infos.iter().zip(positions.iter()).enumerate() {
             if i.is_multiple_of(64) {
@@ -2462,14 +2519,31 @@ impl FontSet {
             } else {
                 [0.; 2]
             };
+            // An attached mark is placed from the origin of its base.
+            let mut offset = [
+                (pos.x_offset as f32 + origin[0]) * scale,
+                (pos.y_offset as f32 + origin[1]) * scale,
+            ];
+            if vertical {
+                if pos.y_advance != 0 {
+                    // The shaper has moved the mark by the advance in the font.
+                    let moved = advance_y - pos.y_advance as f32 * scale;
+                    column_base = [origin[0] * scale, origin[1] * scale - moved];
+                } else if (offset[0] != 0. || offset[1] != 0.)
+                    && (pos.x_offset, pos.y_offset) != (0, 0)
+                {
+                    offset[0] += column_base[0] - origin[0] * scale;
+                    offset[1] += column_base[1] - origin[1] * scale;
+                }
+            }
             glyphs.push(ShapedGlyph {
                 start,
                 end: utf8.len(),
                 glyph,
                 advance_x,
                 advance_y,
-                offset_x: (pos.x_offset as f32 + origin[0]) * scale,
-                offset_y: (pos.y_offset as f32 + origin[1]) * scale,
+                offset_x: offset[0],
+                offset_y: offset[1],
                 flags,
             });
         }
@@ -2522,6 +2596,23 @@ impl FontSet {
             // pen. The shaper would otherwise stack its extents.
             for g in &mut glyphs {
                 (g.offset_x, g.offset_y) = (0., 0.);
+            }
+        }
+        // Shapers paint a missing separator with the glyph of a similar one.
+        for g in &mut glyphs {
+            let ch = utf8[g.start..].chars().next().unwrap_or_default();
+            if g.flags & GLYPH_HIDDEN == 0 && substitutes(ch) && nominal(ch) == 0 {
+                g.glyph = 0;
+                g.flags |= GLYPH_MISSING;
+                if vertical {
+                    let height = self.painted_height(index, 0, options.font_size, bold);
+                    g.advance_y = -height.unwrap_or(options.font_size);
+                } else {
+                    let metrics = sk_font
+                        .glyph_metrics(Size::new(options.font_size), LocationRef::new(&coords));
+                    let advance = metrics.advance_width(GlyphId::NOTDEF);
+                    g.advance_x = advance.unwrap_or(options.font_size);
+                }
             }
         }
         // A missing mark has no advance either.
@@ -2602,6 +2693,19 @@ fn composes(cmap: &skrifa::charmap::Charmap<'_>, starter: Option<char>, mark: ch
         .and_then(|c| unicode_normalization::char::compose(c, mark))
         .and_then(|composed| cmap.map(composed))
         .is_some_and(|gid| gid.to_u32() != 0)
+}
+
+/// Separators which shapers replace in a font without them.
+fn substitutes(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{a0}' | '\u{2000}'..='\u{200a}' | '\u{2011}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+    )
+}
+
+/// Whether a shaper keeps a scalar in the cluster in front of it.
+pub(crate) fn extends(ch: char) -> bool {
+    combining(ch) || is_selector(ch) || matches!(ch, '\u{200c}' | '\u{200d}')
 }
 
 /// Whether a scalar attaches to the text in front of it.
@@ -2717,7 +2821,6 @@ fn mark_controls(
         // Mixed cluster (e.g. Arabic/Indic base + ZWJ/ZWNJ): HarfRust replaces
         // surviving default-ignorable scalars with a zero-advance space glyph
         // (or zero-advance mapped control glyph).
-        let has_literal_space = source.contains(' ');
         let mut hidden_gids = Vec::new();
         for ch in source.chars().filter(|&c| hidden(c)) {
             if let Some(gid) = cmap.map(ch) {
@@ -2730,7 +2833,7 @@ fn mark_controls(
                 && glyph.offset_x == 0.
                 && glyph.offset_y == 0.
                 && (glyph.glyph == 0
-                    || (!has_literal_space && space_glyph != 0 && glyph.glyph == space_glyph)
+                    || (space_glyph != 0 && glyph.glyph == space_glyph)
                     || hidden_gids.contains(&glyph.glyph))
             {
                 glyph.flags = (glyph.flags & !GLYPH_MISSING) | GLYPH_HIDDEN;

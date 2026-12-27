@@ -15,18 +15,19 @@ pub fn shape_run(
     options: &ShapeOptions<'_>,
     vertical: bool,
 ) -> Result<(Vec<crate::text::ShapedGlyph>, Vec<f32>)> {
+    let arabic = |c: char| matches!(c, '\u{600}'..='\u{6ff}');
     let rtl = options.direction == Direction::Rtl;
-    let mut shaped = if rtl
-        && !vertical
-        && text.contains('\u{200d}')
-        && text.chars().any(|c| matches!(c, '\u{600}'..='\u{6ff}'))
-    {
-        // Arabic joiners are transparent to ligature lookup. Keep the
-        // removed bytes in the preceding cluster's logical source range.
+    let mut shaped = if rtl && !vertical && text.contains('\u{200d}') && text.chars().any(arabic) {
+        // Joiners between Arabic letters are transparent to ligature lookup.
+        // Put them back behind the glyphs of their cluster.
+        let between = |at: usize| {
+            text[..at].chars().next_back().is_some_and(arabic)
+                && text[at..].chars().nth(1).is_some_and(arabic)
+        };
         let mut filtered = String::new();
         let mut offsets = Vec::new();
         for (i, c) in text.char_indices() {
-            if c != '\u{200d}' {
+            if c != '\u{200d}' || !between(i) {
                 offsets.extend(i..i + c.len_utf8());
                 filtered.push(c);
             }
@@ -37,6 +38,27 @@ pub fn shape_run(
         for g in &mut glyphs {
             g.start = offsets[g.start];
             g.end = offsets[g.end];
+        }
+        for (at, _) in text
+            .match_indices('\u{200d}')
+            .filter(|(at, _)| between(*at))
+        {
+            let end = glyphs.partition_point(|g| g.start <= at);
+            if let Some(left) = end.checked_sub(1).map(|left| glyphs[left]) {
+                glyphs.insert(
+                    end,
+                    crate::text::ShapedGlyph {
+                        glyph: 0,
+                        advance_x: 0.,
+                        advance_y: 0.,
+                        offset_x: 0.,
+                        offset_y: 0.,
+                        flags: (left.flags & !crate::text::GLYPH_MISSING)
+                            | crate::text::GLYPH_HIDDEN,
+                        ..left
+                    },
+                );
+            }
         }
         glyphs
     } else {
@@ -135,6 +157,14 @@ pub(super) fn shape_for_line(
     vertical: bool,
 ) -> Result<Vec<crate::text::ShapedGlyph>> {
     let layout = font.uses_layout_tables(face);
+    // Shapers do not mirror the text of a column.
+    let mirrored = (vertical && options.direction == Direction::Rtl)
+        .then(|| {
+            let mirror = |c| char::from_u32(crate::text::bidi_mirror(u32::from(c))).unwrap_or(c);
+            text.chars().map(mirror).collect::<String>()
+        })
+        .filter(|mirrored| mirrored.len() == text.len());
+    let text = mirrored.as_deref().unwrap_or(text);
     let (mut shaped, kern) = if layout {
         shape_run(font, face, text, options, vertical)?
     } else {
@@ -202,7 +232,10 @@ pub(super) fn adjacent(
     a: &PlacedGlyphItem,
     b: &PlacedGlyphItem,
 ) -> bool {
+    // Upright text is shaped across its line-breaking opportunities.
+    let upright = a.glyph.flags & (GLYPH_VERTICAL | GLYPH_SIDEWAYS) == GLYPH_VERTICAL;
     !(font.uses_layout_tables(a.glyph.font_index)
+        && !upright
         && b.glyph.boundaries & u32::from(crate::text::BOUNDARY_LINE) != 0)
         && a.glyph.codepoint != 9
         && b.glyph.codepoint != 9
@@ -210,7 +243,8 @@ pub(super) fn adjacent(
         && a.glyph.font_index == b.glyph.font_index
         && (a.glyph.flags ^ b.glyph.flags) & GLYPH_SIDEWAYS == 0
         && (a.glyph.flags & GLYPH_VERTICAL == 0
-            || alternates(a.glyph.codepoint) == alternates(b.glyph.codepoint))
+            || a.glyph.cluster_start == b.glyph.cluster_start
+            || !(alternates(a.glyph.codepoint) || alternates(b.glyph.codepoint)))
         && a.glyph.bidi_level == b.glyph.bidi_level
         && a.glyph.size.to_bits() == b.glyph.size.to_bits()
         && (a.glyph.flags | b.glyph.flags) & (GLYPH_GENERATED | super::ruby::GLYPH_RUBY) == 0
@@ -238,6 +272,39 @@ pub(super) fn runs<'a>(
         }
         joined
     })
+}
+
+/// Removed controls at the start of a styled run belong to the shaping run in
+/// front of them.
+pub(super) fn adopt_controls(
+    font: &crate::text::FontSet,
+    items: &mut [PlacedGlyphItem],
+    first: usize,
+) {
+    let style = GLYPH_BOLD | GLYPH_ITALIC | GLYPH_SIDEWAYS | GLYPH_VERTICAL;
+    let ends_run =
+        |glyph: &crate::text::Glyph| glyph.boundaries & u32::from(crate::text::BOUNDARY_LINE) != 0;
+    for at in first.max(1)..items.len() {
+        if items[at].glyph.bidi_level != u32::MAX || ends_run(&items[at].glyph) {
+            continue;
+        }
+        let adopted =
+            |it: &PlacedGlyphItem| it.glyph.bidi_level == u32::MAX && !ends_run(&it.glyph);
+        let base = items[..at].iter().rposition(|it| !adopted(it));
+        let left = &items[base.unwrap_or(0)];
+        let source = left.glyph;
+        let apart = left.mandatory_break
+            || left.image_box.is_some()
+            || source.codepoint == 9
+            || source.flags & (super::ruby::GLYPH_RUBY | crate::text::GLYPH_COMBINED) != 0
+            || !font.uses_layout_tables(source.font_index);
+        if apart {
+            continue;
+        }
+        let glyph = &mut items[at].glyph;
+        glyph.flags = (glyph.flags & !style) | (source.flags & style) | crate::text::GLYPH_SHAPED;
+        glyph.glyph = font.nominal_glyph(source.font_index, glyph.codepoint);
+    }
 }
 
 /// Letter spacing follows the last glyph of every visible cluster.
@@ -367,10 +434,10 @@ impl FlowBuilder<'_> {
         opts.control = control;
         let glyphs = shape_for_line(font, base.font_index, text, &opts, vertical)?;
         let mut replacement = Vec::new();
-        for sg in glyphs {
+        for (at, sg) in glyphs.iter().enumerate() {
             let mut item = items[start].clone();
             let g = &mut item.glyph;
-            g.glyph = sg.glyph;
+            g.glyph = painted(font, base.font_index, text, &glyphs, at);
             g.start = base.cluster_start + sg.start;
             g.end = base.cluster_start + sg.end;
             g.offset_x = sg.offset_x;
@@ -383,8 +450,11 @@ impl FlowBuilder<'_> {
                 sg.advance_x
             }
             .max(0.);
-            if !replacement.is_empty() {
+            if at > 0 {
                 item.break_ok = false;
+                if sg.flags & crate::text::GLYPH_SHAPED != 0 {
+                    item.glyph.boundaries = 0;
+                }
             }
             replacement.push(item);
         }
@@ -455,10 +525,8 @@ impl FlowBuilder<'_> {
                 || (left && low == 0)
                 || (right && high == line.len())
                 || (first.bidi_level & 1 == 1 && context != original);
-            let upright = first.flags & (GLYPH_VERTICAL | GLYPH_SIDEWAYS) == GLYPH_VERTICAL;
             let source_end = if shown { last.start } else { last.end };
             if !changed
-                || upright
                 || first.cluster_start < first.start
                 || last.cluster_end > last.end
                 || first.start >= last.end
