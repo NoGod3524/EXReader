@@ -10,8 +10,10 @@ use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 use exreader_core::bitmap::Bitmap;
-use exreader_core::document::{Document, NodeKind, Resource, local_name, parse_viewport};
-use exreader_core::error::{Control, Error, Result, check_cancelled};
+use exreader_core::document::{
+    Document, NodeKind, Resource, is_projection_space, local_name, parse_viewport,
+};
+use exreader_core::error::{Control, Error, Format, Result, check_cancelled};
 use exreader_core::text::{Direction, resolve_path};
 mod cjk;
 mod fixed;
@@ -1486,7 +1488,12 @@ pub(crate) trait FlowSource {
     fn end(&self, node: usize) -> Option<usize>;
     fn name(&self, node: usize) -> Option<String>;
     fn attr(&self, node: usize, name: &str) -> Option<String>;
+    /// Source text with its line breaks, where they matter.
     fn raw_text(&self, node: usize) -> Option<String>;
+    /// Whether the source text folds a run of this character.
+    fn folds_space(&self, ch: char) -> bool {
+        is_projection_space(ch)
+    }
     fn text_slice_controlled(
         &self,
         _node: usize,
@@ -1604,7 +1611,18 @@ impl FlowSource for DocumentFlowSource<'_> {
     }
 
     fn raw_text(&self, node: usize) -> Option<String> {
-        self.doc.get().nodes()[node].text.clone()
+        let doc = self.doc.get();
+        let text = doc.nodes()[node].text.as_deref()?;
+        // Standalone HTML has blocks instead of raw lines.
+        Some(if doc.format == Format::Html {
+            text.replace(['\r', '\n'], " ")
+        } else {
+            text.to_owned()
+        })
+    }
+
+    fn folds_space(&self, ch: char) -> bool {
+        self.doc.get().folds_space(ch)
     }
 
     fn text_slice_controlled(
@@ -1710,6 +1728,9 @@ impl FlowSource for BorrowedFlowSource<'_> {
     }
     fn raw_text(&self, node: usize) -> Option<String> {
         self.0.raw_text(node)
+    }
+    fn folds_space(&self, ch: char) -> bool {
+        self.0.folds_space(ch)
     }
     fn chapter_of(&self, node: usize) -> Option<usize> {
         self.0.chapter_of(node)
@@ -1852,17 +1873,16 @@ fn source_breaks(
     run: &InlineRun,
     breaks: &mut Vec<SourceBreak>,
 ) {
-    use exreader_core::document::is_projection_space;
     let mut projected = run
         .text
         .char_indices()
-        .filter(|(_, c)| !is_projection_space(*c));
+        .filter(|(_, c)| !source.folds_space(*c));
     let mut previous_special = false;
     for line in raw.lines() {
         let line = line.trim_start_matches([' ', '\t', '\r']);
         let mut begin = None;
         let mut end = run.source_start;
-        for ch in line.chars().filter(|c| !is_projection_space(*c)) {
+        for ch in line.chars().filter(|c| !source.folds_space(*c)) {
             let Some((offset, actual)) = projected.next() else {
                 return;
             };
@@ -1882,7 +1902,7 @@ fn source_breaks(
         {
             kind = BlockKind::Body;
         }
-        let indented = line.starts_with("　　");
+        let indented = line.starts_with("　　") && source.folds_space('\u{3000}');
         if kind != BlockKind::Body || indented || previous_special {
             breaks.push(SourceBreak {
                 leads: start == run.source_start,

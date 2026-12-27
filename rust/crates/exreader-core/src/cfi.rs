@@ -3,7 +3,7 @@
 //! W3C EPUB CFI 1.1 syntax parser, serializer, endpoint expander, DOM mapping,
 //! quoted text assertions, spine routing, and range APIs mirroring `src/cfi*.c`.
 
-use crate::document::{Document, NodeKind, XML_NS, is_projection_space, local_name};
+use crate::document::{Document, NodeKind, XML_NS, local_name};
 use crate::error::{Control, Error, Limits, Result, Stage, check_cancelled, poll_control};
 use crate::text::{find_bytes_kmp, is_utf8_boundary};
 
@@ -881,7 +881,7 @@ impl Document {
             let mut pos = nstart;
             let mut units = 0usize;
             for ch in s.chars() {
-                if !is_projection_space(ch) {
+                if !self.folds_space(ch) {
                     if pos < nend && text_bytes.get(pos) == Some(&b' ') {
                         pos += 1;
                     }
@@ -990,7 +990,7 @@ impl Document {
         let mut pos = nstart;
         let mut units = 0usize;
         for ch in s.chars() {
-            if !is_projection_space(ch) {
+            if !self.folds_space(ch) {
                 if pos < nend && text_bytes.get(pos) == Some(&b' ') {
                     pos += 1;
                 }
@@ -1007,7 +1007,7 @@ impl Document {
             if units == wanted_units {
                 return Ok(pos);
             }
-            if !is_projection_space(ch) {
+            if !self.folds_space(ch) {
                 pos += ch.len_utf8();
             } else if text_bytes.get(pos) == Some(&b' ') {
                 pos += 1;

@@ -33,7 +33,7 @@ pub fn parse_html(data: &[u8]) -> Result<Document> {
     let decoded = decode_html_bytes(data)?;
     let sanitized = strip_head_stray_text(&decoded);
     let parsed = Html::parse_document(&sanitized);
-    let mut doc = Document::new_empty(Format::Html);
+    let mut doc = Document::new_html();
     let doc_root = doc.push_node(None, None, NodeKind::Document, None, None)?;
     let ch_root = doc.push_node(Some(doc_root), Some(0), NodeKind::Chapter, None, None)?;
     doc.chapters.push(Chapter {
@@ -78,7 +78,7 @@ fn looks_like_xhtml(data: &[u8]) -> bool {
 }
 
 fn parse_strict_xhtml(data: &[u8]) -> Result<Document> {
-    let mut doc = Document::new_empty(Format::Html);
+    let mut doc = Document::new_html();
     doc.resources.push(exreader_core::document::Resource {
         id: "main".to_owned(),
         path: "index.xhtml".to_owned(),
@@ -264,11 +264,17 @@ fn strip_head_stray_text(input: &str) -> String {
             i = j;
             continue;
         }
-        let ch = input[i..].chars().next().unwrap();
+        // The SDK reads this entity as an ordinary space.
+        let (ch, len) = if bytes[i..].starts_with(b"&nbsp;") {
+            (' ', 6)
+        } else {
+            let ch = input[i..].chars().next().unwrap();
+            (ch, ch.len_utf8())
+        };
         if !in_head {
             out.push(ch);
         }
-        i += ch.len_utf8();
+        i += len;
     }
     out
 }

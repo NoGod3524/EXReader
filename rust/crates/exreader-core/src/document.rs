@@ -991,6 +991,8 @@ pub struct Document {
     part_loader: Option<Arc<dyn PartLoader>>,
     /// Optional raw source archive bytes (for EPUB validation or round-trip checks).
     archive_bytes: Option<Arc<Vec<u8>>>,
+    /// Standalone HTML folds ASCII whitespace only, also between CJK characters.
+    ascii_spaces: bool,
     /// Cached last child index while constructing the tree.
     last_children: Vec<Option<usize>>,
 }
@@ -1038,8 +1040,24 @@ impl Document {
             resource_loader: None,
             part_loader: None,
             archive_bytes: None,
+            ascii_spaces: false,
             last_children: Vec::new(),
         }
+    }
+
+    /// Create a standalone HTML document. Its text projection folds runs of
+    /// ASCII whitespace to one space, even between CJK characters, and keeps
+    /// ideographic and no-break spaces.
+    pub fn new_html() -> Self {
+        Self {
+            ascii_spaces: true,
+            ..Self::new_empty(Format::Html)
+        }
+    }
+
+    /// Whether the text projection folds a run of this character.
+    pub fn folds_space(&self, ch: char) -> bool {
+        is_projection_space(ch) && (ch.is_ascii() || !self.ascii_spaces)
     }
 
     /// Construct a validated custom structured document (`exr_document_create`).
@@ -2492,7 +2510,7 @@ fn project_text(
             proj.end_block();
             continue;
         }
-        if is_projection_space(ch) {
+        if doc.folds_space(ch) {
             if proj.current_block.is_some() {
                 proj.pending_space = true;
             }
@@ -2519,7 +2537,9 @@ fn project_text(
         if start.is_none() {
             start = Some(proj.text.len());
         }
-        if proj.pending_space && !(is_projection_cjk(proj.previous) && is_projection_cjk(ch)) {
+        if proj.pending_space
+            && (doc.ascii_spaces || !(is_projection_cjk(proj.previous) && is_projection_cjk(ch)))
+        {
             if proj.text.len() >= Limits::MAX_TEXT {
                 return Err(Error::limit("Projected text exceeds limit"));
             }
