@@ -99,9 +99,10 @@ fn linked_chapter_labels_do_not_start_chapters() {
 #[test]
 fn synthetic_titles_and_rules_survive_backward_seeks() {
     use exreader_reflow::BlockKind;
-    let html =
-        "<html><body><p>先前的段落。\n第二章　旅途\r\n______\n　　新的段落。</p></body></html>";
-    let doc = Arc::new(exreader_formats::open_memory(Format::Html, html.as_bytes()).unwrap());
+    // Books keep their source lines. Standalone HTML folds them.
+    let book = "<FictionBook xmlns='http://www.gribuser.ru/xml/fictionbook/2.0'><body><section>\
+                <p>先前的段落。\n第二章　旅途\r\n______\n　　新的段落。</p></section></body></FictionBook>";
+    let doc = Arc::new(exreader_formats::open_memory(Format::Fb2, book.as_bytes()).unwrap());
     let whole = Layout::create_ex(&doc, None, &config(), None).unwrap();
     let kinds: Vec<_> = whole.blocks().iter().map(|b| b.kind).collect();
     assert_eq!(

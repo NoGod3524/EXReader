@@ -41,7 +41,7 @@ use crate::text::{
     BOUNDARY_GRAPHEME, BOUNDARY_LINE, BOUNDARY_MANDATORY, BidiAnalysis, FontSet, GLYPH_BOLD,
     GLYPH_COMBINED, GLYPH_HIDDEN, GLYPH_ITALIC, GLYPH_MISSING, GLYPH_SHAPED, GLYPH_SIDEWAYS,
     GLYPH_STRIKE, GLYPH_UNDERLINE, GLYPH_VERTICAL, Glyph, Hyphenator, ShapeOptions,
-    TextOrientation, WritingMode, is_kinsoku_no_end, is_kinsoku_no_start, text_analyze,
+    TextOrientation, WritingMode, hidden, is_kinsoku_no_end, is_kinsoku_no_start, text_analyze,
 };
 
 /// Image placeholder flag on [`LayoutBox`] (`flags & 1`).
@@ -4084,9 +4084,6 @@ impl<'a> FlowBuilder<'a> {
             boundaries[0] = text_analyze(&format!("{head}{next}"))?[head.len()];
         }
         let bidi = BidiAnalysis::analyze(&para_text, block_st.direction)?;
-        // Left-to-right paragraphs keep controls in their place.
-        let directional =
-            block_st.direction == Direction::Rtl || para_text.chars().any(crate::text::directional);
 
         let mut items: Vec<PlacedGlyphItem> = Vec::with_capacity(scalars);
         let mut ruby = ruby::Groups::default();
@@ -4185,7 +4182,7 @@ impl<'a> FlowBuilder<'a> {
                     scalar_idx += 1;
                 }
                 InlineAtom::Ruby { .. } => {
-                    let level = bidi.scalars().get(scalar_idx).map_or(0, |s| s.level);
+                    let level = bidi.line_level(scalar_idx);
                     self.push_ruby(
                         &mut ruby,
                         &mut items,
@@ -4238,17 +4235,6 @@ impl<'a> FlowBuilder<'a> {
                                 ownership.partition_point(|(start, _)| *start <= item.glyph.start);
                             if idx > 0 {
                                 item.glyph.node = ownership[idx - 1].1;
-                            }
-                        }
-                    }
-                    if directional {
-                        let scalars = &bidi.scalars()[scalar_idx..scalar_idx + run_scalars];
-                        let first = scalars.first().map_or(0, |s| s.start);
-                        for item in &mut items[item_start..] {
-                            let at = item.glyph.start.wrapping_sub(run.source_start) + first;
-                            let scalar = scalars.partition_point(|s| s.start < at);
-                            if scalars.get(scalar).is_some_and(|s| s.level == u32::MAX) {
-                                item.glyph.bidi_level = u32::MAX;
                             }
                         }
                     }
@@ -5118,13 +5104,16 @@ impl<'a> FlowBuilder<'a> {
                 let shared = pick(cluster);
                 let base = left + offset;
                 for (at, ch) in cluster.char_indices() {
-                    if (para_start..para_start + run.text.len()).contains(&(base + at)) {
-                        faces.push(
-                            shared
-                                .or_else(|| pick(ch.encode_utf8(&mut [0; 4])))
-                                .unwrap_or(0),
-                        );
+                    if !(para_start..para_start + run.text.len()).contains(&(base + at)) {
+                        continue;
                     }
+                    // Hidden characters keep the first face.
+                    let face = if hidden(ch) {
+                        None
+                    } else {
+                        shared.or_else(|| pick(ch.encode_utf8(&mut [0; 4])))
+                    };
+                    faces.push(face.unwrap_or(0));
                 }
             }
         }
@@ -5151,9 +5140,10 @@ impl<'a> FlowBuilder<'a> {
             // opportunity. Columns of upright glyphs are shaped as a whole.
             let segmented = (self.font.as_ref()).is_some_and(|f| f.uses_layout_tables(face_idx))
                 && orientation.is_none_or(|o| o == ColumnOrientation::Rotated);
-            let level = bidi.scalars().get(scalar_base + i).map_or(0, |s| s.level);
-            let eff_level = if level == u32::MAX { 0 } else { level };
+            let level = bidi.line_level(scalar_base + i);
             let mut j = i + 1;
+            // The scalar is in the first cluster of the run.
+            let mut first_cluster = true;
             let layout_tables =
                 (self.font.as_ref()).is_some_and(|f| f.uses_layout_tables(face_idx));
             let mut current = script(i).filter(|_| layout_tables);
@@ -5164,13 +5154,15 @@ impl<'a> FlowBuilder<'a> {
                     }
                     current = Some(next);
                 }
-                let fi2 = faces.get(j).copied().unwrap_or(0);
-                let lv2 = bidi.scalars().get(scalar_base + j).map_or(0, |s| s.level);
-                // X9 controls do not start a new directional shaping run.
-                let eff_lv2 = if lv2 == u32::MAX { eff_level } else { lv2 };
-                if fi2 != face_idx
-                    || eff_lv2 != eff_level
-                    || orientations.get(j).copied() != orientation
+                let next_level = bidi.line_level(scalar_base + j);
+                first_cluster &= boundaries[para_start + chars[j].0] & BOUNDARY_GRAPHEME == 0;
+                // Removed controls and hidden characters of the first cluster
+                // are only context for the text around them.
+                let context = hidden(chars[j].1) && (next_level == u32::MAX || first_cluster);
+                if (!context
+                    && (faces.get(j).copied().unwrap_or(0) != face_idx
+                        || next_level != level
+                        || orientations.get(j).copied() != orientation))
                     || (segmented
                         && boundaries[para_start + chars[j].0] & BOUNDARY_LINE != 0
                         && !(run.style.hyphens == HyphensMode::None && chars[j - 1].1 == '\u{ad}'))
@@ -5187,7 +5179,7 @@ impl<'a> FlowBuilder<'a> {
             let slice = &run.text[local_b..slice_end];
             // Rotated text keeps its direction in a column.
             let rotated = orientation.is_none_or(|o| o == ColumnOrientation::Rotated);
-            let is_rtl = rotated && (eff_level & 1) == 1;
+            let is_rtl = rotated && level != u32::MAX && level & 1 == 1;
             let base_flags = (u32::from(run.style.bold) * GLYPH_BOLD)
                 | (u32::from(run.style.italic) * GLYPH_ITALIC)
                 | (u32::from(run.style.underline) * GLYPH_UNDERLINE)
@@ -5246,6 +5238,8 @@ impl<'a> FlowBuilder<'a> {
                     // codepoint remains the original logical scalar.
                     let cp = ch_here as u32;
                     let b_idx = para_start + byte_in_run;
+                    let scalar = i + chars[i..j].partition_point(|c| c.0 < byte_in_run);
+                    let bidi_level = bidi.line_level(scalar_base + scalar);
                     let mut b_flag = boundaries.get(b_idx).copied().unwrap_or(BOUNDARY_GRAPHEME);
                     if run.style.hyphens == HyphensMode::None
                         && paragraph[..b_idx].ends_with('\u{ad}')
@@ -5253,6 +5247,9 @@ impl<'a> FlowBuilder<'a> {
                         b_flag &= !BOUNDARY_LINE;
                     }
                     let mut flags = base_flags | sg.flags;
+                    if bidi_level == u32::MAX {
+                        flags |= GLYPH_HIDDEN;
+                    }
                     if tab {
                         flags &= !GLYPH_SHAPED;
                     }
@@ -5295,10 +5292,10 @@ impl<'a> FlowBuilder<'a> {
                             cluster_start: src_s,
                             cluster_end: src_e,
                             boundaries: u32::from(b_flag),
-                            font_index: face_idx,
+                            font_index: faces.get(scalar).copied().unwrap_or(face_idx),
                             offset_x,
                             offset_y,
-                            bidi_level: eff_level,
+                            bidi_level,
                         },
                         // Multiple substitution can yield several glyphs for
                         // one scalar. Only its first glyph owns the preceding
@@ -5316,7 +5313,7 @@ impl<'a> FlowBuilder<'a> {
                 }
             } else {
                 // No font supplied: fallback metric boxes with GLYPH_MISSING so pagination & hit-test still work.
-                for (sub_b, ch_here) in slice.char_indices() {
+                for (nth, (sub_b, ch_here)) in slice.char_indices().enumerate() {
                     let byte_in_run = local_b + sub_b;
                     let src_s = run.source_start + byte_in_run;
                     let src_e = (src_s + ch_here.len_utf8()).min(run.source_end.max(src_s));
@@ -5352,7 +5349,7 @@ impl<'a> FlowBuilder<'a> {
                             font_index: 0,
                             offset_x: 0.0,
                             offset_y: 0.0,
-                            bidi_level: eff_level,
+                            bidi_level: bidi.line_level(scalar_base + i + nth),
                         },
                         break_ok: (b_flag & BOUNDARY_LINE) != 0,
                         mandatory_break: (b_flag & BOUNDARY_MANDATORY) != 0 && ch_here == '\n',

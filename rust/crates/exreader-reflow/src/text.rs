@@ -182,6 +182,8 @@ pub struct BidiScalar {
 pub struct BidiAnalysis {
     scalars: Vec<BidiScalar>,
     base_levels: Vec<u32>,
+    /// Layout resolves levels for such paragraphs only.
+    directional: bool,
 }
 
 struct IcuBidiData {
@@ -316,7 +318,15 @@ impl BidiAnalysis {
         Ok(Self {
             scalars,
             base_levels,
+            directional: direction == Direction::Rtl || text.chars().any(directional),
         })
+    }
+
+    /// The level of a scalar in a line. Left-to-right paragraphs keep their
+    /// removed controls in place.
+    pub(crate) fn line_level(&self, scalar: usize) -> u32 {
+        let level = self.scalars.get(scalar).map_or(0, |s| s.level);
+        if self.directional { level } else { 0 }
     }
 
     /// Borrow resolved scalars.
@@ -855,6 +865,8 @@ struct FontFace {
     norm_coords: Vec<i16>,
     var_settings: Vec<(Tag, f32)>,
     metrics: FaceMetrics,
+    /// `GLYPH_BOLD` and `GLYPH_ITALIC` of the drawn design.
+    style: u32,
     decorations: DecorationMetrics,
     // Pixel sizes of embedded bitmaps. None if color strikes are used.
     strikes: Option<Arc<[u8]>>,
@@ -1158,6 +1170,16 @@ impl FontSet {
                     let flags = t.fs_selection().bits();
                     (flags & 0x0001) != 0 || (flags & 0x0200) != 0
                 });
+            let style = match os2.as_ref().filter(|_| !bitmap_only) {
+                Some(table) => {
+                    let flags = table.fs_selection().bits();
+                    (u32::from(flags & 0x20 != 0) * GLYPH_BOLD)
+                        | (u32::from(flags & 0x201 != 0) * GLYPH_ITALIC)
+                }
+                None => font_ref.head().map_or(0, |t| {
+                    u32::from(t.mac_style().bits()) & (GLYPH_BOLD | GLYPH_ITALIC)
+                }),
+            };
             let decorations = DecorationMetrics {
                 units_per_em: upem,
                 bitmap_only,
@@ -1253,6 +1275,7 @@ impl FontSet {
                 norm_coords,
                 var_settings,
                 metrics,
+                style,
                 decorations,
                 strikes,
                 family,
@@ -1434,18 +1457,20 @@ impl FontSet {
         }) && !self.has_positioning(index, *b"kern")
     }
 
-    pub(crate) fn synthetic_style(&self, index: usize, mut flags: u32) -> u32 {
+    /// The requested style which the design of a face does not have.
+    pub(crate) fn synthetic_style(&self, index: usize, flags: u32) -> u32 {
+        flags & !self.face_style(index)
+    }
+
+    /// Style of a face. Embedded ones have that of their CSS rule.
+    fn face_style(&self, index: usize) -> u32 {
         let first = self.faces.len() - self.embedded_styles.len();
         if index >= first {
             let ((_, bold, italic), _) = &self.embedded_styles[index - first];
-            if *bold {
-                flags &= !GLYPH_BOLD;
-            }
-            if *italic {
-                flags &= !GLYPH_ITALIC;
-            }
+            (u32::from(*bold) * GLYPH_BOLD) | (u32::from(*italic) * GLYPH_ITALIC)
+        } else {
+            self.faces[index].style
         }
-        flags
     }
 
     pub(crate) fn pick_scoped_face(
@@ -1456,9 +1481,10 @@ impl FontSet {
         want_italic: bool,
         chapter: Option<usize>,
     ) -> Option<usize> {
-        if cluster.is_empty() {
+        if cluster.chars().all(hidden) {
             return None;
         }
+        let want = (u32::from(want_bold) * GLYPH_BOLD) | (u32::from(want_italic) * GLYPH_ITALIC);
         let mut best = None;
         let embedded = self.faces.len() - self.embedded_styles.len();
         for (i, face) in self.faces.iter().enumerate() {
@@ -1476,9 +1502,7 @@ impl FontSet {
             let mut supported = true;
             let mut unspecified = false;
             while let Some(ch) = chars.next() {
-                if is_selector(ch)
-                    || matches!(ch as u32, 0x200c | 0x200d | 0x000e_0020..=0x000e_007f)
-                {
+                if hidden(ch) {
                     continue;
                 }
                 if let Some(&selector) = chars.peek().filter(|&&next| is_selector(next)) {
@@ -1500,33 +1524,26 @@ impl FontSet {
                     .iter()
                     .position(|p| p.eq_ignore_ascii_case(name))
             };
+            // Family names come first, then their styles. Later rules of a
+            // book replace earlier ones and the fonts of the host. All other
+            // fonts of the host keep their order.
+            let style = (self.face_style(i) ^ want) & (GLYPH_BOLD | GLYPH_ITALIC);
             let score = if i >= embedded {
-                let ((alias, bold, italic), scope) = &self.embedded_styles[i - embedded];
+                let ((alias, ..), scope) = &self.embedded_styles[i - embedded];
                 if chapter.is_some() && scope.is_some() && chapter != *scope {
                     continue;
                 }
                 let Some(rank) = requested(alias) else {
                     continue;
                 };
-                (
-                    0,
-                    rank,
-                    *italic != want_italic,
-                    u16::from(*bold != want_bold),
-                    i,
-                )
-            } else if i < self.ordered_base {
-                // The manager has already selected and ranked the base chain.
-                (1, 0, false, 0, i)
+                (rank, style, 0, self.faces.len() - i)
+            } else if i >= self.ordered_base
+                && let Some(rank) = requested(&face.family)
+            {
+                (rank, style, 1, i)
             } else {
-                let target = if want_bold { 700 } else { 400 };
-                (
-                    1,
-                    requested(&face.family).unwrap_or(usize::MAX),
-                    face.metrics.is_italic != want_italic,
-                    face.metrics.weight.abs_diff(target),
-                    i,
-                )
+                // The manager has already selected and ranked its fonts.
+                (usize::MAX, 0, 1, i)
             };
             let score = (unspecified, score);
             if best.is_none_or(|(bs, _)| score < bs) {
@@ -2625,10 +2642,14 @@ fn reorder_myanmar_prebase(text: &str, font: &SkrifaFontRef<'_>, glyphs: &mut [S
 
 /// Scalars without ink or advance of their own.
 pub(crate) fn hidden(c: char) -> bool {
-    use icu_properties::{CodePointSetData, props::DefaultIgnorableCodePoint};
-    c.is_control()
-        || CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
-        || matches!(c, '\u{2028}' | '\u{2029}')
+    use icu_properties::props::GraphemeClusterBreak as Class;
+    let class = CodePointMapData::<Class>::new().get(c);
+    (matches!(class, Class::Control | Class::CR | Class::LF) && c != '\t')
+        || is_selector(c)
+        || matches!(
+            u32::from(c),
+            0x034f | 0x200c | 0x200d | 0x000e_0020..=0x000e_007f
+        )
 }
 
 fn mark_controls(
