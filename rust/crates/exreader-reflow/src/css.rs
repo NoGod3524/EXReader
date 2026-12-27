@@ -88,6 +88,8 @@ pub struct BorderSide {
     pub style: BorderStyle,
 }
 
+const BLACK: u32 = 0x0000_00ff;
+
 /// CSS `float` side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FloatSide {
@@ -282,8 +284,9 @@ pub struct ComputedStyle {
     pub padding_pct: [Option<f32>; 4],
     /// Borders `[top, right, bottom, left]`.
     pub borders: [BorderSide; 4],
-    /// True when the corresponding border color was explicitly specified.
-    pub border_color_set: [bool; 4],
+    /// Whether a border takes the color of the text. A border without any
+    /// color is black.
+    pub border_text_color: [bool; 4],
     /// Table border collapse mode.
     pub border_collapse: BorderCollapse,
     /// Table horizontal border spacing in pixels.
@@ -373,8 +376,11 @@ impl ComputedStyle {
             margin_pct: [0.; 4],
             padding: [0.0; 4],
             padding_pct: [None; 4],
-            borders: [BorderSide::default(); 4],
-            border_color_set: [false; 4],
+            borders: [BorderSide {
+                color: BLACK,
+                ..BorderSide::default()
+            }; 4],
+            border_text_color: [false; 4],
             border_collapse: BorderCollapse::Separate,
             border_spacing: 0.0,
             border_spacing_v: 0.0,
@@ -430,8 +436,11 @@ impl ComputedStyle {
             margin_pct: [0.; 4],
             padding: [0.0; 4],
             padding_pct: [None; 4],
-            borders: [BorderSide::default(); 4],
-            border_color_set: [false; 4],
+            borders: [BorderSide {
+                color: BLACK,
+                ..BorderSide::default()
+            }; 4],
+            border_text_color: [false; 4],
             border_collapse: parent.border_collapse,
             border_spacing: parent.border_spacing,
             border_spacing_v: parent.border_spacing_v,
@@ -902,7 +911,7 @@ impl StyleSheet {
                 if !work.standalone_css && st.borders[side].style == BorderStyle::None {
                     st.borders[side].width = 0.;
                 }
-                if !st.border_color_set[side] {
+                if st.border_text_color[side] {
                     st.borders[side].color = st.color;
                 }
             }
@@ -2052,49 +2061,49 @@ fn apply_declaration(
             root_fs,
         ),
         "border" => {
-            let Some((side, has_color)) =
-                parse_border_shorthand(&low, st.font_size, root_fs, st.color, standalone_css)
+            let Some((side, text_color)) =
+                parse_border_shorthand(&low, st.font_size, root_fs, standalone_css)
             else {
                 return;
             };
             st.borders = [side; 4];
-            st.border_color_set = [has_color; 4];
+            st.border_text_color = [text_color; 4];
         }
         "border-top" => {
-            let Some((side, has_color)) =
-                parse_border_shorthand(&low, st.font_size, root_fs, st.color, standalone_css)
+            let Some((side, text_color)) =
+                parse_border_shorthand(&low, st.font_size, root_fs, standalone_css)
             else {
                 return;
             };
             st.borders[0] = side;
-            st.border_color_set[0] = has_color;
+            st.border_text_color[0] = text_color;
         }
         "border-right" => {
-            let Some((side, has_color)) =
-                parse_border_shorthand(&low, st.font_size, root_fs, st.color, standalone_css)
+            let Some((side, text_color)) =
+                parse_border_shorthand(&low, st.font_size, root_fs, standalone_css)
             else {
                 return;
             };
             st.borders[1] = side;
-            st.border_color_set[1] = has_color;
+            st.border_text_color[1] = text_color;
         }
         "border-bottom" => {
-            let Some((side, has_color)) =
-                parse_border_shorthand(&low, st.font_size, root_fs, st.color, standalone_css)
+            let Some((side, text_color)) =
+                parse_border_shorthand(&low, st.font_size, root_fs, standalone_css)
             else {
                 return;
             };
             st.borders[2] = side;
-            st.border_color_set[2] = has_color;
+            st.border_text_color[2] = text_color;
         }
         "border-left" => {
-            let Some((side, has_color)) =
-                parse_border_shorthand(&low, st.font_size, root_fs, st.color, standalone_css)
+            let Some((side, text_color)) =
+                parse_border_shorthand(&low, st.font_size, root_fs, standalone_css)
             else {
                 return;
             };
             st.borders[3] = side;
-            st.border_color_set[3] = has_color;
+            st.border_text_color[3] = text_color;
         }
         "border-width" => {
             let toks: Vec<&str> = low.split_ascii_whitespace().collect();
@@ -2123,50 +2132,17 @@ fn apply_declaration(
         "border-left-width" => set_border_w(&mut st.borders[3], &low, st.font_size, root_fs),
         "border-color" => {
             let toks = split_css_tokens(&low);
-            if !toks.is_empty() && toks.len() <= 4 {
-                let mut parsed = Vec::with_capacity(toks.len());
-                let mut ok = true;
-                for t in toks {
-                    if let Some(c) = parse_color(t) {
-                        parsed.push(c);
-                    } else {
-                        ok = false;
-                        break;
-                    }
-                }
-                if ok {
-                    let vals = expand_quad(&parsed);
-                    for (i, c) in vals.into_iter().enumerate() {
-                        st.borders[i].color = c;
-                        st.border_color_set[i] = true;
-                    }
+            let known = |tok: &&str| *tok == "currentcolor" || parse_color(tok).is_some();
+            if !toks.is_empty() && toks.len() <= 4 && toks.iter().all(known) {
+                for (side, tok) in expand_quad(&toks).into_iter().enumerate() {
+                    set_border_color(st, side, tok);
                 }
             }
         }
-        "border-top-color" => {
-            if let Some(c) = parse_color(&low) {
-                st.borders[0].color = c;
-                st.border_color_set[0] = true;
-            }
-        }
-        "border-right-color" => {
-            if let Some(c) = parse_color(&low) {
-                st.borders[1].color = c;
-                st.border_color_set[1] = true;
-            }
-        }
-        "border-bottom-color" => {
-            if let Some(c) = parse_color(&low) {
-                st.borders[2].color = c;
-                st.border_color_set[2] = true;
-            }
-        }
-        "border-left-color" => {
-            if let Some(c) = parse_color(&low) {
-                st.borders[3].color = c;
-                st.border_color_set[3] = true;
-            }
-        }
+        "border-top-color" => set_border_color(st, 0, &low),
+        "border-right-color" => set_border_color(st, 1, &low),
+        "border-bottom-color" => set_border_color(st, 2, &low),
+        "border-left-color" => set_border_color(st, 3, &low),
         "border-style" => {
             let toks: Vec<&str> = low.split_ascii_whitespace().collect();
             if !toks.is_empty() && toks.len() <= 4 {
@@ -2663,30 +2639,40 @@ fn try_parse_border_style(val: &str) -> Option<BorderStyle> {
     }
 }
 
+fn set_border_color(st: &mut ComputedStyle, side: usize, value: &str) {
+    if let Some(color) = parse_color(value) {
+        st.borders[side].color = color;
+    } else if value.trim() != "currentcolor" {
+        return;
+    }
+    st.border_text_color[side] = value.trim() == "currentcolor";
+}
+
 fn parse_border_shorthand(
     val: &str,
     em: f32,
     rem: f32,
-    default_color: u32,
     standalone_css: bool,
 ) -> Option<(BorderSide, bool)> {
     let mut out = BorderSide {
         width: 0.0,
-        color: default_color,
+        color: BLACK,
         style: BorderStyle::None,
     };
-    let mut has_color = false;
+    let mut text_color = false;
     let mut has_width = false;
     for tok in split_css_tokens(val) {
         if let Some(bs) = try_parse_border_style(tok) {
             out.style = bs;
         } else if let Some(c) = parse_color(tok) {
             out.color = c;
-            has_color = true;
+            text_color = false;
         } else if let Some(w) = parse_border_width_token(tok, em, rem) {
             out.width = w;
             has_width = true;
-        } else if tok != "currentcolor" {
+        } else if tok == "currentcolor" {
+            text_color = true;
+        } else {
             return None;
         }
     }
@@ -2695,7 +2681,7 @@ fn parse_border_shorthand(
     } else if !matches!(out.style, BorderStyle::None | BorderStyle::Hidden) && !has_width {
         out.width = 2.0;
     }
-    Some((out, has_color))
+    Some((out, text_color))
 }
 
 /// Parse a CSS color (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, named colors).

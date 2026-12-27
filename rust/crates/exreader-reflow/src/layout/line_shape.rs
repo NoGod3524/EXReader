@@ -195,6 +195,7 @@ pub(super) fn adjacent(
     mixed: bool,
 ) -> bool {
     let style = GLYPH_BOLD | GLYPH_ITALIC | GLYPH_UNDERLINE | GLYPH_STRIKE;
+    let alone = GLYPH_GENERATED | crate::text::GLYPH_COMBINED | super::ruby::GLYPH_RUBY;
     // Upright text is shaped across its line-breaking opportunities.
     let upright = a.glyph.flags & (GLYPH_VERTICAL | GLYPH_SIDEWAYS) == GLYPH_VERTICAL;
     !(font.uses_layout_tables(a.glyph.font_index)
@@ -215,7 +216,7 @@ pub(super) fn adjacent(
             || !(alternates(a.glyph.codepoint) || alternates(b.glyph.codepoint)))
         && a.glyph.bidi_level == b.glyph.bidi_level
         && a.glyph.size.to_bits() == b.glyph.size.to_bits()
-        && (a.glyph.flags | b.glyph.flags) & (GLYPH_GENERATED | super::ruby::GLYPH_RUBY) == 0
+        && (a.glyph.flags | b.glyph.flags) & alone == 0
         && !a.mandatory_break
         && !b.mandatory_break
         && a.image_box.is_none()

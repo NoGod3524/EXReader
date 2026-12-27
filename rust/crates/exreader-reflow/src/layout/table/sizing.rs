@@ -258,7 +258,8 @@ fn measure_paragraph_intrinsic(
     let mut items = Vec::with_capacity(para_text.chars().count());
     let mut scalar_idx = 0usize;
     let mut ruby = ruby::Groups::default();
-    for (p_start, p_end, atom) in atom_ranges {
+    let mut ranges = atom_ranges.into_iter().peekable();
+    while let Some((p_start, _, atom)) = ranges.next() {
         match atom {
             InlineAtom::Ruby { .. } => {
                 builder.push_ruby(&mut ruby, &mut items, atom, boundaries[p_start], 0, control)?;
@@ -393,10 +394,10 @@ fn measure_paragraph_intrinsic(
                 scalar_idx += text.chars().count();
             }
             InlineAtom::Text(run) => {
-                let run_slice = &para_text[p_start..p_end];
-                let run_scalars = run_slice.chars().count();
+                let (run, _) = crate::layout::join_runs(run, &mut ranges, vertical);
+                let run_scalars = run.text.chars().count();
                 builder.shape_inline_run(
-                    run,
+                    &run,
                     p_start,
                     &para_text,
                     &boundaries,

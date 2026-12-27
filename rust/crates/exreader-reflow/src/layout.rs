@@ -1947,24 +1947,46 @@ fn source_breaks(
 
 /// Whether two neighbouring texts are shaped as one. Block properties which
 /// an inline element passes on do not separate its letters from others.
-fn same_run(a: &InlineRun, b: &InlineRun) -> bool {
+fn same_run(a: &InlineRun, b: &InlineRun, vertical: bool) -> bool {
     let (left, right) = (&a.style, &b.style);
     let soft = |run: &InlineRun| run.text.contains('\u{ad}');
     let look = |st: &ComputedStyle| {
         (
             [st.font_size, st.letter_spacing].map(f32::to_bits),
             [st.bold, st.italic, st.underline, st.strike, st.ruby_note],
-            (
-                st.color,
-                st.text_orientation,
-                st.combine_upright,
-                st.ruby_root,
-            ),
+            (st.color, st.ruby_root),
         )
     };
-    look(left) == look(right)
+    a.source_end == b.source_start
+        && look(left) == look(right)
         && left.family == right.family
         && (left.hyphens == right.hyphens || !(soft(a) || soft(b)))
+        && (!vertical || left.text_orientation == right.text_orientation)
+}
+
+/// Adjacent runs separated only by out-of-flow content still share joining
+/// context. Returns the text of all of them and the start and node of each
+/// further run, so that glyphs keep their owner.
+fn join_runs<'a>(
+    run: &'a InlineRun,
+    ranges: &mut std::iter::Peekable<impl Iterator<Item = (usize, usize, &'a InlineAtom)>>,
+    vertical: bool,
+) -> (std::borrow::Cow<'a, InlineRun>, Vec<(usize, usize)>) {
+    let mut joined = std::borrow::Cow::Borrowed(run);
+    let mut owners = Vec::new();
+    let mut last = run;
+    while let Some((_, _, InlineAtom::Text(next))) = ranges.peek() {
+        if !same_run(last, next, vertical) {
+            break;
+        }
+        let target = joined.to_mut();
+        target.text.push_str(&next.text);
+        target.source_end = next.source_end;
+        owners.push((next.source_start, next.node));
+        last = next;
+        ranges.next();
+    }
+    (joined, owners)
 }
 
 /// Last two characters in front of a batch. A break behind a hyphen depends on
@@ -3874,18 +3896,11 @@ impl<'a> FlowBuilder<'a> {
     /// With four "none" styles the widths and colors need not agree.
     fn uniform_border(&self, node: usize) -> Option<BorderSide> {
         let st = self.source.style(node);
-        let side = |i: usize| {
-            let mut border = st.borders[i];
-            if !st.border_color_set[i] {
-                border.color = 0x0000_00ff;
-            }
-            border
-        };
-        let top = side(0);
+        let top = st.borders[0];
         let uniform = if top.style == BorderStyle::None {
             st.borders.iter().all(|s| s.style == BorderStyle::None)
         } else {
-            (1..4).all(|i| side(i) == top)
+            st.borders.iter().all(|side| *side == top)
         };
         uniform.then_some(top)
     }
@@ -4200,8 +4215,8 @@ impl<'a> FlowBuilder<'a> {
                     source_end: src_end,
                     style: st.clone(),
                 };
-                if self.writing_mode.is_vertical() && st.combine_upright == CombineUpright::Digits {
-                    vertical::digit_runs(&run, out);
+                if self.writing_mode.is_vertical() {
+                    vertical::combine(run, out);
                 } else {
                     out.push(InlineAtom::Text(run));
                 }
@@ -4212,57 +4227,10 @@ impl<'a> FlowBuilder<'a> {
             self.ruby_atoms(node_idx, out);
             return;
         }
-        // Check tate-chu-yoko combine-upright.
-        if st.combine_upright == CombineUpright::All && self.writing_mode.is_vertical() {
-            let mut combined = String::new();
-            let mut s_start = None;
-            let mut s_end = 0usize;
-            self.gather_text(node_idx, &mut combined, &mut s_start, &mut s_end, control);
-            if (1..=4).contains(&combined.chars().count()) {
-                out.push(InlineAtom::Combined {
-                    text: combined,
-                    node: node_idx,
-                    source_start: s_start.unwrap_or(self.last_offset),
-                    source_end: s_end,
-                    style: st.clone(),
-                });
-                return;
-            }
-        }
         let mut child = self.source.first_child(node_idx);
         while let Some(c) = child {
             self.collect_inline_atoms(c, out, control);
             child = self.source.next_sibling(c);
-        }
-    }
-
-    fn gather_text(
-        &self,
-        node_idx: usize,
-        buf: &mut String,
-        start: &mut Option<usize>,
-        end: &mut usize,
-        control: Option<&Control<'_>>,
-    ) {
-        let _ = self.source.prepare_node(node_idx, control);
-        if self.source.kind(node_idx) == NodeKind::Text {
-            let s = self.source.start(node_idx).unwrap_or(self.last_offset);
-            let e = self.source.end(node_idx).unwrap_or(s);
-            if start.is_none() {
-                *start = Some(s);
-            }
-            *end = (*end).max(e);
-            if e > s && e <= self.source.text_len() {
-                buf.push_str(&self.source.text_slice_controlled(node_idx, s, e, control));
-            } else if let Some(t) = self.source.raw_text(node_idx) {
-                buf.push_str(&t);
-            }
-            return;
-        }
-        let mut c = self.source.first_child(node_idx);
-        while let Some(ci) = c {
-            self.gather_text(ci, buf, start, end, control);
-            c = self.source.next_sibling(ci);
         }
     }
 
@@ -4610,28 +4578,17 @@ impl<'a> FlowBuilder<'a> {
                     scalar_idx += 1;
                 }
                 InlineAtom::Combined { text, .. } => {
-                    self.compose_upright(atom, &mut items, control)?;
-                    scalar_idx += text.chars().count();
+                    let context: Vec<_> = (text.char_indices().enumerate())
+                        .map(|(i, (at, _))| {
+                            (boundaries[p_start + at], bidi.line_level(scalar_idx + i))
+                        })
+                        .collect();
+                    self.compose_upright(atom, &context, &mut items, control)?;
+                    scalar_idx += context.len();
                 }
                 InlineAtom::Text(run) => {
-                    // Adjacent runs separated only by out-of-flow content
-                    // still share joining context. Keep source ownership for
-                    // each resulting glyph, including multi-node ligatures.
-                    let mut joined = None;
-                    let mut ownership = Vec::new();
-                    let mut last = run;
-                    while let Some((_, _, InlineAtom::Text(next))) = ranges.peek() {
-                        if last.source_end != next.source_start || !same_run(last, next) {
-                            break;
-                        }
-                        let target = joined.get_or_insert_with(|| run.clone());
-                        target.text.push_str(&next.text);
-                        target.source_end = next.source_end;
-                        ownership.push((next.source_start, next.node));
-                        last = next;
-                        ranges.next();
-                    }
-                    let run = joined.as_ref().unwrap_or(run);
+                    let (run, ownership) = join_runs(run, &mut ranges, vertical);
+                    let run = run.as_ref();
                     let run_scalars = run.text.chars().count();
                     let item_start = items.len();
                     self.shape_inline_run(
@@ -4919,7 +4876,7 @@ impl<'a> FlowBuilder<'a> {
                 // A horizontal group is indivisible. Count its advance at the
                 // leading boundary when fitting and at its tail when painting.
                 let adv = if glyph.flags & GLYPH_COMBINED != 0 {
-                    if items[end].break_ok {
+                    if end == cursor || items[end - 1].glyph.cluster_start != glyph.cluster_start {
                         items[end..]
                             .iter()
                             .take_while(|it| it.glyph.cluster_start == glyph.cluster_start)

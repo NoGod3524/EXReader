@@ -304,6 +304,38 @@ fn zero_width_frames_keep_color_without_painting() {
 }
 
 #[test]
+fn a_border_without_a_color_is_black_on_every_side() {
+    let color = |border: &str| {
+        let page = layout("<p>A</p>", &format!("p{{color:#184abc;{border}}}"));
+        let last = page.boxes()[page.boxes().len() - 1];
+        if last.border_color == 0 {
+            last.background
+        } else {
+            last.border_color
+        }
+    };
+    for (border, expected) in [
+        ("border:1px solid", 0xff),
+        ("border-top:1px solid", 0xff),
+        ("border:1px solid currentColor", 0x184a_bcff),
+        ("border-left:1px solid currentColor", 0x184a_bcff),
+        ("border:1px solid;border-color:currentColor", 0x184a_bcff),
+        (
+            "border:1px solid currentColor;border-color:red",
+            0xff00_00ff,
+        ),
+    ] {
+        assert_eq!(color(border), expected, "{border}");
+    }
+    let cells = layout(
+        "<table><tr><td>A</td><td>B</td></tr></table>",
+        "table{border-collapse:collapse}td{border:1px solid;color:#184abc}",
+    );
+    let edges = cells.boxes().iter().filter(|b| b.background != 0);
+    assert!(edges.clone().count() > 0 && edges.clone().all(|b| b.background == 0xff));
+}
+
+#[test]
 fn transparent_edges_reserve_space_and_do_not_paint() {
     use exreader_reflow::{BOX_BORDER, render_page_color};
     let paragraph = |style| layout("<p>A</p>", &format!("p{{background:#ffefaa;{style}}}"));
