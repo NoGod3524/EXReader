@@ -125,3 +125,16 @@ fn ruby_notes_keep_a_minimum_size() {
     sizes.sort_by(f32::total_cmp);
     assert_eq!(sizes, [4., 6.]);
 }
+
+#[test]
+fn a_line_without_visible_text_has_no_exact_position() {
+    let css = "p{margin:0;text-indent:0}";
+    let text = "a<br/>b&#x200b;<br/>&#x200b;<br/>c";
+    let page = html(NOTO, text, css, [200., 200., 0.]);
+    let hits = page.lines().iter().map(|line| {
+        let hit = page.hit_test_exact(7, 0, line.x, line.y + 1.);
+        hit.map(|hit| (hit.part, hit.offset))
+    });
+    let expected = [Some((7, 0)), Some((7, 2)), None, Some((7, 11))];
+    assert_eq!(hits.collect::<Vec<_>>(), expected);
+}

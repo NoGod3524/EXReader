@@ -1293,14 +1293,17 @@ impl Layout {
             }
         }
         for line in &self.lines[p.line_start..p.line_start + p.line_count] {
-            if x >= line.x - 0.01
-                && x <= line.x + line.width + 0.01
-                && y >= line.y - 0.01
-                && y <= line.y + line.height + 0.01
+            let glyphs = &self.glyphs[line.glyph_start..line.glyph_start + line.glyph_count];
+            // Lines without visible source text have no position.
+            let shown = |g: &Glyph| g.flags & (GLYPH_HIDDEN | crate::text::GLYPH_GENERATED) == 0;
+            if x >= line.x
+                && x <= line.x + line.width
+                && y >= line.y
+                && y <= line.y + line.height
+                && glyphs.iter().any(shown)
             {
-                let glyphs = &self.glyphs[line.glyph_start..line.glyph_start + line.glyph_count];
-                let off = hit_line_cluster(glyphs, line, x, y);
-                return Some(TextPosition { part, offset: off });
+                let offset = self.hit_test(page, x, y)?;
+                return Some(TextPosition { part, offset });
             }
         }
         None
