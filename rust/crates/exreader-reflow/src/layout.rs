@@ -1806,7 +1806,7 @@ struct FlowFrame {
     inline_batch: Vec<InlineAtom>,
     /// The batch starts a paragraph, or follows this character of it.
     batch_first: bool,
-    batch_before: Option<char>,
+    batch_before: Before,
     /// The paragraph contains Han text outside of this batch.
     batch_han: bool,
     /// Lines in front of a float were requested, and the last one is held.
@@ -1945,13 +1945,23 @@ fn source_breaks(
     }
 }
 
+/// Last two characters in front of a batch. A break behind a hyphen depends on
+/// both of them.
+type Before = [Option<char>; 2];
+
+fn last_two(text: &str) -> Before {
+    let mut chars = text.chars().rev();
+    let last = chars.next();
+    [chars.next(), last]
+}
+
 /// How a batch of inline content joins the text around it.
 #[derive(Clone, Copy)]
 struct InlineMode {
     /// The batch opens its paragraph and takes the first line's indent.
     first_line: bool,
-    /// Last character of the paragraph in front of this batch.
-    before: Option<char>,
+    /// Text of the paragraph in front of this batch.
+    before: Before,
     /// Report the last line instead of placing it. It can still share its
     /// height with a following float.
     hold: bool,
@@ -1964,7 +1974,7 @@ impl Default for InlineMode {
     fn default() -> Self {
         Self {
             first_line: true,
-            before: None,
+            before: [None; 2],
             hold: false,
             soft: false,
             han: false,
@@ -2113,12 +2123,12 @@ fn style_heap(style: &ComputedStyle) -> usize {
 }
 
 impl InlineAtom {
-    fn last_char(&self) -> Option<char> {
+    fn last_two(&self) -> Before {
         match self {
-            Self::Text(run) => run.text.chars().next_back(),
-            Self::Combined { text, .. } => text.chars().next_back(),
-            Self::Image { .. } | Self::Ruby { .. } => char::from_u32(0xfffc),
-            Self::Break { .. } => None,
+            Self::Text(run) => last_two(&run.text),
+            Self::Combined { text, .. } => last_two(text),
+            Self::Image { .. } | Self::Ruby { .. } => [None, Some('\u{fffc}')],
+            Self::Break { .. } => [None; 2],
         }
     }
 
@@ -3304,11 +3314,15 @@ impl<'a> FlowBuilder<'a> {
     /// Place the collected inline content of a block. `soft` breaks its last
     /// line although the paragraph continues behind a float.
     fn flush_batch(&mut self, idx: usize, soft: bool, control: Option<&Control<'_>>) -> Result<()> {
+        let atoms = std::mem::take(&mut self.frames[idx].inline_batch);
+        let last = if soft {
+            self.open_text(&atoms)
+        } else {
+            [None; 2]
+        };
         let frame = &mut self.frames[idx];
-        let atoms = std::mem::take(&mut frame.inline_batch);
         let first_line = std::mem::replace(&mut frame.batch_first, !soft);
-        let last = atoms.last().and_then(InlineAtom::last_char);
-        let before = std::mem::replace(&mut frame.batch_before, last.filter(|_| soft));
+        let before = std::mem::replace(&mut frame.batch_before, last);
         let han = frame.batch_han;
         frame.batch_han = soft && (han || cjk::opens_paragraph(&atoms));
         frame.pending = 0.;
@@ -3325,6 +3339,19 @@ impl<'a> FlowBuilder<'a> {
             han,
         };
         self.layout_inline_atoms(node, &atoms, x, width, &st, None, control)
+    }
+
+    /// End of the text which continues a paragraph. A raw title or ornament
+    /// finishes its own.
+    fn open_text(&self, atoms: &[InlineAtom]) -> Before {
+        let Some(last) = atoms.last() else {
+            return [None; 2];
+        };
+        let breaks = self.raw_breaks(std::slice::from_ref(last));
+        if breaks.last().is_some_and(|part| part.resumes) {
+            return [None; 2];
+        }
+        last.last_two()
     }
 
     /// Keep only the held line of the batch in front of a float. Returns the
@@ -3350,7 +3377,7 @@ impl<'a> FlowBuilder<'a> {
                     })
                     .unwrap_or(atoms.len());
                 if let Some(atom) = atoms.drain(..kept).next_back() {
-                    before = atom.last_char();
+                    before = atom.last_two();
                 }
                 if let Some(InlineAtom::Text(run)) = atoms.first_mut()
                     && let Some((head, rest)) = line
@@ -3358,12 +3385,16 @@ impl<'a> FlowBuilder<'a> {
                         .checked_sub(run.source_start)
                         .and_then(|at| run.text.split_at_checked(at))
                 {
-                    before = head.chars().next_back().or(before);
+                    let [first, last] = last_two(head);
+                    before = match last {
+                        Some(_) => [first.or(before[1]), last],
+                        None => before,
+                    };
                     run.text = rest.to_owned();
                     run.source_start = line.start.max(run.source_start);
                 }
             } else {
-                before = atoms.last().and_then(InlineAtom::last_char);
+                before = self.open_text(&atoms);
                 atoms.clear();
             }
             let frame = &mut self.frames[idx];
@@ -4221,7 +4252,7 @@ impl<'a> FlowBuilder<'a> {
         // A paragraph continues behind a float, and a long one is analyzed in
         // windows. The text in front of its first character still decides how
         // that may break, together with the text behind it.
-        let mut head = mode.before.map(String::from).unwrap_or_default();
+        let mut head: String = mode.before.into_iter().flatten().collect();
         if let Some((node, finish, _)) = segment {
             let at = finish.saturating_sub(para_text.len());
             let start = self.source.start(node).unwrap_or(at);

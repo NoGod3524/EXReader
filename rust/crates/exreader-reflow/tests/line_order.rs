@@ -138,3 +138,22 @@ fn a_line_without_visible_text_has_no_exact_position() {
     let expected = [Some((7, 0)), Some((7, 2)), None, Some((7, 11))];
     assert_eq!(hits.collect::<Vec<_>>(), expected);
 }
+
+#[test]
+fn text_continued_beside_a_float_breaks_as_in_its_paragraph() {
+    let css = "p{margin:0}strong{float:right}";
+    let flag = |text: &str, at: usize| {
+        let text = format!(
+            "<FictionBook xmlns='http://www.gribuser.ru/xml/fictionbook/2.0'><body><section>\
+             <p>{text}</p></section></body></FictionBook>"
+        );
+        let page = layout(NOTO, Format::Fb2, &text, css, [160., 300., 0.]);
+        let glyph = page.glyphs().iter().find(|g| g.start == at);
+        glyph.unwrap().boundaries
+    };
+    // A break behind a hyphen depends on the letter in front of it.
+    assert_eq!(flag("Vfi A19 well-knowneo<strong>x</strong>", 13), 3);
+    // A raw title does not reach the text behind it.
+    let text = "第一章<strong>x</strong><emphasis>，y</emphasis>";
+    assert_eq!(flag(text, 10), 1);
+}
