@@ -3,7 +3,8 @@
 //! contextual forms on either side of an emergency break are independent.
 use super::{Control, Direction, FlowBuilder, PlacedGlyphItem, Result, ShapeOptions};
 use crate::text::{
-    GLYPH_BOLD, GLYPH_GENERATED, GLYPH_ITALIC, GLYPH_SIDEWAYS, GLYPH_VERTICAL, script_of,
+    GLYPH_BOLD, GLYPH_GENERATED, GLYPH_ITALIC, GLYPH_SIDEWAYS, GLYPH_STRIKE, GLYPH_UNDERLINE,
+    GLYPH_VERTICAL, script_of,
 };
 
 /// Shape a single layout run. The second vector is empty or contains the
@@ -231,7 +232,9 @@ pub(super) fn adjacent(
     font: &crate::text::FontSet,
     a: &PlacedGlyphItem,
     b: &PlacedGlyphItem,
+    mixed: bool,
 ) -> bool {
+    let style = GLYPH_BOLD | GLYPH_ITALIC | GLYPH_UNDERLINE | GLYPH_STRIKE;
     // Upright text is shaped across its line-breaking opportunities.
     let upright = a.glyph.flags & (GLYPH_VERTICAL | GLYPH_SIDEWAYS) == GLYPH_VERTICAL;
     !(font.uses_layout_tables(a.glyph.font_index)
@@ -239,10 +242,13 @@ pub(super) fn adjacent(
         && b.glyph.boundaries & u32::from(crate::text::BOUNDARY_LINE) != 0)
         && a.glyph.codepoint != 9
         && b.glyph.codepoint != 9
-        && a.glyph.node == b.glyph.node
+        && (a.glyph.node == b.glyph.node
+            || (a.glyph.color == b.glyph.color && (a.glyph.flags ^ b.glyph.flags) & style == 0))
         && a.glyph.font_index == b.glyph.font_index
         && (a.glyph.flags ^ b.glyph.flags) & GLYPH_SIDEWAYS == 0
+        // Clusters which may rotate are shaped one by one.
         && (a.glyph.flags & GLYPH_VERTICAL == 0
+            || !mixed
             || a.glyph.cluster_start == b.glyph.cluster_start
             || !(alternates(a.glyph.codepoint) || alternates(b.glyph.codepoint)))
         && a.glyph.bidi_level == b.glyph.bidi_level
@@ -258,10 +264,11 @@ pub(super) fn adjacent(
 pub(super) fn runs<'a>(
     font: &'a crate::text::FontSet,
     items: &'a [PlacedGlyphItem],
+    mixed: bool,
 ) -> impl Iterator<Item = &'a [PlacedGlyphItem]> {
     let mut script = None;
     items.chunk_by(move |a, b| {
-        let mut joined = adjacent(font, a, b);
+        let mut joined = adjacent(font, a, b, mixed);
         if joined && font.uses_layout_tables(a.glyph.font_index) {
             script = script_of(a.glyph.codepoint).or(script);
             let next = script_of(b.glyph.codepoint);
@@ -338,6 +345,11 @@ pub(super) fn kerning(
 }
 
 impl FlowBuilder<'_> {
+    pub(super) fn mixed_orientation(&self, item: &PlacedGlyphItem) -> bool {
+        let style = self.source.style(item.glyph.node);
+        style.text_orientation == super::TextOrientation::Mixed
+    }
+
     /// Layout-only Chinese punctuation rules. Do not change the Unicode
     /// boundary map exposed by the standalone analyzer.
     pub(super) fn protect_spaces(&self, items: &mut [PlacedGlyphItem], head: &str) {
@@ -408,7 +420,8 @@ impl FlowBuilder<'_> {
         let next = items[split].glyph;
         if base.cluster_start != next.cluster_start
             || base.cluster_end != next.cluster_end
-            || base.font_index != next.font_index
+            || (base.font_index != next.font_index && next.flags & crate::text::GLYPH_HIDDEN == 0)
+            || !font.uses_layout_tables(base.font_index)
             || (base.size.to_bits() != next.size.to_bits()
                 && !matches!(next.codepoint,0xfe00..=0xfe0f|0xe0100..=0xe01ef))
         {
@@ -479,10 +492,11 @@ impl FlowBuilder<'_> {
         if end <= start {
             return Ok(None);
         }
+        let mixed = self.mixed_orientation(&items[start]);
         let cuts = |at: usize| {
             at > 0
                 && at < items.len()
-                && ((!items[at - 1].is_space && adjacent(font, &items[at - 1], &items[at]))
+                && ((!items[at - 1].is_space && adjacent(font, &items[at - 1], &items[at], mixed))
                     || (joining(scalars(&items[..at]).rev()) != 0
                         && joining(scalars(&items[at..])) != 0))
         };
@@ -507,7 +521,7 @@ impl FlowBuilder<'_> {
         }
         let mut result = Vec::with_capacity(line.len());
         let mut high = 0;
-        for run in runs(font, &line) {
+        for run in runs(font, &line, mixed) {
             let low = high;
             high += run.len();
             let first = run[0].glyph;

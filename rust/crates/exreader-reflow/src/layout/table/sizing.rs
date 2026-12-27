@@ -443,24 +443,17 @@ fn measure_paragraph_intrinsic(
             .map(|(i, it)| it.glyph.advance + line_shape::kerning(font, line, i))
             .sum()
     };
-    // Unwrapped lines add up in double precision, and broken ones do not.
-    let unwrapped = |line: &[PlacedGlyphItem]| -> f64 {
-        let used = line.iter().rposition(|it| !it.is_space);
-        let used = &line[..used.map_or(0, |last| last + 1)];
-        let compressed = cjk::finish(used, font, f32::INFINITY, false);
-        let line = compressed.as_deref().unwrap_or(used);
-        let glyphs = line.iter().enumerate();
-        glyphs
-            .map(|(i, it)| f64::from(it.glyph.advance + line_shape::kerning(font, line, i)))
-            .sum()
-    };
     let [x, inset] = around;
     let (mut min, mut max) = (0_f64, 0_f64);
     let mut first = indent;
     for line in items.split(|it| it.mandatory_break) {
         if !line.is_empty() {
             let indent = std::mem::take(&mut first);
-            max = max.max(f64::from(x) + (f64::from(indent) + unwrapped(line)) + f64::from(inset));
+            max = max.max(
+                f64::from(x)
+                    + (f64::from(indent) + cjk::unwrapped_width(line, font))
+                    + f64::from(inset),
+            );
         }
     }
     let mut items = std::sync::Arc::new(items);

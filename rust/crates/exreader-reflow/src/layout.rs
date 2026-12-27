@@ -4453,9 +4453,7 @@ impl<'a> FlowBuilder<'a> {
                 cursor += 1;
                 continue;
             }
-            if !context.contains(&first.glyph.cluster_start) {
-                (context, east_asian) = cjk::paragraph(&items, cursor);
-            }
+            let known = next_break;
             while let Some(&part) = breaks.get(next_break)
                 && items[cursor].glyph.cluster_start >= part.start
             {
@@ -4472,6 +4470,15 @@ impl<'a> FlowBuilder<'a> {
                 is_first_line |= !part.resumes;
                 next_break += 1;
             }
+            let raw_line = next_break.checked_sub(1).map(|at| breaks[at]);
+            if next_break > known || !context.contains(&items[cursor].glyph.cluster_start) {
+                // A raw line only shares the text of its own node.
+                let from = raw_line.map_or(0, |part| match self.source.start(part.node) {
+                    Some(start) if !part.resumes => start,
+                    _ => part.start,
+                });
+                (context, east_asian) = cjk::paragraph(&items, cursor, from);
+            }
             let block_st = &style;
             self.prune_floats();
             let beside = !self.floats.is_empty();
@@ -4486,7 +4493,6 @@ impl<'a> FlowBuilder<'a> {
                 (avail_x, line_capacity)
             };
             // Two ideographic spaces in front of a raw line indent it.
-            let raw_line = next_break.checked_sub(1).map(|at| breaks[at]);
             let indent = match raw_line {
                 _ if !is_first_line || block_kind != BlockKind::Body => 0.,
                 Some(part) if part.indented => {
@@ -5124,8 +5130,17 @@ impl<'a> FlowBuilder<'a> {
                 font.pick_scoped_face(s, &pref_fams, run.style.bold, run.style.italic, chapter)
             };
             for (offset, cluster) in paragraph[left..right].grapheme_indices(true) {
-                let shared = pick(cluster);
                 let base = left + offset;
+                // Right-to-left text shows mirrored brackets.
+                let own = base.max(para_start) - para_start;
+                let scalar = scalar_base + chars.partition_point(|c| c.0 < own);
+                let level = bidi.line_level(scalar);
+                let shown = |ch: char| {
+                    let mirrored = crate::text::bidi_mirror(u32::from(ch));
+                    let odd = level != u32::MAX && level & 1 == 1;
+                    char::from_u32(mirrored).filter(|_| odd).unwrap_or(ch)
+                };
+                let shared = pick(&cluster.chars().map(shown).collect::<String>());
                 for (at, ch) in cluster.char_indices() {
                     if !(para_start..para_start + run.text.len()).contains(&(base + at)) {
                         continue;
@@ -5134,7 +5149,7 @@ impl<'a> FlowBuilder<'a> {
                     let face = if hidden(ch) {
                         None
                     } else {
-                        shared.or_else(|| pick(ch.encode_utf8(&mut [0; 4])))
+                        shared.or_else(|| pick(shown(ch).encode_utf8(&mut [0; 4])))
                     };
                     faces.push(face.unwrap_or(0));
                 }
@@ -5285,10 +5300,11 @@ impl<'a> FlowBuilder<'a> {
                     }
                     let adv = if upright { -sg.advance_y } else { sg.advance_x }.max(0.)
                         * if tab { 4. } else { 1. };
+                    let font_index = faces.get(scalar).copied().unwrap_or(face_idx);
                     let (mut offset_x, mut offset_y) = (sg.offset_x, sg.offset_y);
                     if upright
                         && let Some(metrics) =
-                            font.column_glyph(face_idx, sg.glyph, run.style.font_size)
+                            font.column_glyph(font_index, glyph, run.style.font_size)
                     {
                         offset_x += metrics.origin[0];
                         offset_y += metrics.origin[1];
@@ -5316,7 +5332,7 @@ impl<'a> FlowBuilder<'a> {
                             cluster_start: src_s,
                             cluster_end: src_e,
                             boundaries: u32::from(b_flag),
-                            font_index: faces.get(scalar).copied().unwrap_or(face_idx),
+                            font_index,
                             offset_x,
                             offset_y,
                             bidi_level,

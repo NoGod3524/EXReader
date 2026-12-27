@@ -86,3 +86,33 @@ fn titles_in_neighbouring_nodes_are_separate_lines() {
     assert_eq!(lines, [(0, 0, 9), (1, 9, 18)]);
     assert!(page.blocks().iter().all(|b| b.kind == BlockKind::Title));
 }
+
+#[test]
+fn text_behind_a_raw_title_has_its_own_spacing() {
+    // The Han title does not select East Asian spacing for the line below.
+    let text = "<FictionBook xmlns='http://www.gribuser.ru/xml/fictionbook/2.0'><body><section>\
+                <p><emphasis>第一章</emphasis>tonaffluent AV</p></section></body></FictionBook>";
+    let css = "p{text-align:justify;margin:0;text-indent:0}";
+    let page = layout(NOTO, Format::Fb2, text, css, [150., 300., 20.]);
+    let widths: Vec<_> = page.lines()[..2].iter().map(|l| l.width).collect();
+    assert_eq!(widths, [36., 110.]);
+}
+
+#[test]
+fn a_cell_gives_the_space_of_a_leading_pair_of_marks() {
+    let font = "tests/fixtures/fonts/cjk-punctuation.ttf";
+    let text = "<html><body><table><tr><td>「」书</td></tr></table></body></html>";
+    let page = layout(font, Format::Html, text, "td{padding:0}", [400., 300., 0.]);
+    let advances: Vec<_> = page.glyphs().iter().map(|g| g.advance).collect();
+    assert_eq!(advances, [10., 10., 20.]);
+    assert_eq!(page.lines()[0].width, 40.);
+}
+
+#[test]
+fn a_bracket_without_its_mirrored_form_is_missing() {
+    let font = "tests/fixtures/fonts/vertical-hani.ttf";
+    let css = "p{direction:rtl;margin:0;text-indent:0}";
+    let page = html(font, "《甲", css, [400., 300., 0.]);
+    let ids: Vec<_> = page.glyphs().iter().map(|g| g.glyph).collect();
+    assert_eq!(ids, [4, 0]);
+}

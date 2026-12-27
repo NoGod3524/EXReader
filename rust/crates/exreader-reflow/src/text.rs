@@ -2095,8 +2095,9 @@ impl FontSet {
                 glyph.flags |= GLYPH_HIDDEN;
                 return glyph;
             }
+            // The caller has mirrored the text of a column.
             let shown = match options.direction {
-                Direction::Rtl => bidi_mirror(u32::from(ch)),
+                Direction::Rtl if !vertical => bidi_mirror(u32::from(ch)),
                 _ => u32::from(ch),
             };
             let id = cmap.map(shown).unwrap_or_default();
@@ -2598,10 +2599,20 @@ impl FontSet {
                 (g.offset_x, g.offset_y) = (0., 0.);
             }
         }
-        // Shapers paint a missing separator with the glyph of a similar one.
+        // Shapers paint a missing separator with the glyph of a similar one,
+        // and a bracket without its mirrored form as it is.
+        let mirrors = !vertical && options.direction == Direction::Rtl;
         for g in &mut glyphs {
             let ch = utf8[g.start..].chars().next().unwrap_or_default();
-            if g.flags & GLYPH_HIDDEN == 0 && substitutes(ch) && nominal(ch) == 0 {
+            let mirrored = u32::from(ch);
+            let mirrored = if mirrors {
+                bidi_mirror(mirrored)
+            } else {
+                mirrored
+            };
+            let missing = (substitutes(ch) || mirrored != u32::from(ch))
+                && char::from_u32(mirrored).is_some_and(|ch| nominal(ch) == 0);
+            if g.flags & GLYPH_HIDDEN == 0 && missing {
                 g.glyph = 0;
                 g.flags |= GLYPH_MISSING;
                 if vertical {
@@ -2813,8 +2824,8 @@ fn mark_controls(
         if source.chars().all(hidden) {
             for glyph in cluster {
                 glyph.flags = (glyph.flags & !GLYPH_MISSING) | GLYPH_HIDDEN;
-                glyph.advance_x = 0.;
-                glyph.advance_y = 0.;
+                (glyph.advance_x, glyph.advance_y) = (0., 0.);
+                (glyph.offset_x, glyph.offset_y) = (0., 0.);
             }
             continue;
         }

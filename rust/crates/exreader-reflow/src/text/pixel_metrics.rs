@@ -675,7 +675,9 @@ impl FontSet {
             fixed(bounds.max[1]),
         );
         let upem = self.metrics(index).ok()?.units_per_em.max(1.);
-        let scale = |units: i32| fixed(units as f32 * ppem / upem);
+        // The loader converts with a 16.16 scale in both directions.
+        let factor = (f64::from(ppem) * 64. * 65536. / f64::from(upem)).round() as i64;
+        let scale = |units: i32| ((i64::from(units) * factor + 0x8000) >> 16) as i32;
         let width = font
             .glyph_metrics(Size::unscaled(), LocationRef::new(&coords))
             .advance_width(gid)
@@ -723,7 +725,7 @@ impl FontSet {
             Program::Bytecode => {
                 let above = bearing.map_or_else(
                     || {
-                        let units = |v: i32| (v as f32 * upem / (ppem * 64.)).round() as i32;
+                        let units = |v: i32| (((i64::from(v) << 16) + factor / 2) / factor) as i32;
                         scale((line() - units(top - bottom)) / 2)
                     },
                     |b| scale(high + b) - top,
@@ -747,10 +749,10 @@ impl FontSet {
             }
         };
         let pixels = |v: i32| v as f32 / 64.;
-        let (above, height) = (floor(y), ceil(top) - floor(bottom));
+        let (above, end) = (floor(y), ceil(y + top - bottom));
         Some(ColumnGlyph {
             origin: [pixels(floor(x) - floor(left)), pixels(-(above + ceil(top)))],
-            ink: [pixels(above), pixels(above + height)],
+            ink: [pixels(above), pixels(end)],
         })
     }
 }

@@ -33,8 +33,13 @@ fn han(cp: u32) -> bool {
 }
 
 /// Han text selects East Asian spacing for all text around it, up to the next
-/// picture or markup break. Returns the source range it applies to.
-pub(super) fn paragraph(items: &[PlacedGlyphItem], at: usize) -> (std::ops::Range<usize>, bool) {
+/// picture or markup break and behind the source offset `from`. Returns the
+/// source range it applies to.
+pub(super) fn paragraph(
+    items: &[PlacedGlyphItem],
+    at: usize,
+    from: usize,
+) -> (std::ops::Range<usize>, bool) {
     let edge = |it: &PlacedGlyphItem| it.image_box.is_some() || it.markup_break();
     if edge(&items[at]) {
         return (0..0, false);
@@ -44,7 +49,8 @@ pub(super) fn paragraph(items: &[PlacedGlyphItem], at: usize) -> (std::ops::Rang
     let text = &items[start..end.unwrap_or(items.len())];
     (
         items[at].glyph.cluster_start..end.map_or(usize::MAX, |i| items[i].glyph.cluster_start),
-        text.iter().any(|it| han(it.glyph.codepoint)),
+        text.iter()
+            .any(|it| it.glyph.start >= from && han(it.glyph.codepoint)),
     )
 }
 
@@ -203,6 +209,46 @@ fn arrange(
         }
     }
     width
+}
+
+/// Preferred width of text without line breaks. A pair at its start gives up
+/// the space of the opening mark twice, as in the measurement of the SDK.
+pub(super) fn unwrapped_width(items: &[PlacedGlyphItem], font: Option<&FontSet>) -> f64 {
+    let (mut width, mut trailing) = (0_f64, 0_f64);
+    // Closing marks at the end share a single em.
+    let (mut marks, mut marked, mut em) = (0, 0_f64, 0_f64);
+    for (i, it) in items.iter().enumerate() {
+        let g = &it.glyph;
+        let left = i.checked_sub(1).map(|left| &items[left]);
+        let joined = left
+            .filter(|left| adjacent(left, it, font))
+            .map_or(0., |left| {
+                room(&left.glyph, left.glyph.advance, font, false)
+            });
+        let mut advance = g.advance + line_shape::kerning(font, items, i) - joined;
+        if i == 0 && opening(g.codepoint) {
+            advance -= room(g, g.advance, font, true);
+        }
+        let advance = f64::from(advance);
+        let visible = g.flags & GLYPH_HIDDEN == 0;
+        if room(g, g.advance, font, false) > 0. {
+            if joined == 0. {
+                (marks, marked) = (0, 0.);
+            }
+            marks += 1;
+            marked += advance;
+            em = f64::from(g.size);
+        } else if visible && !it.is_space {
+            (marks, marked) = (0, 0.);
+        }
+        width += advance;
+        if it.is_space {
+            trailing += advance;
+        } else if visible {
+            trailing = 0.;
+        }
+    }
+    width - trailing - if marks > 1 { marked - em } else { 0. }
 }
 
 /// Decides whether a horizontal candidate line may hold its last item.
