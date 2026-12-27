@@ -488,15 +488,10 @@ fn unescape_mobi(raw: &[u8], encoding: u32) -> Result<String> {
                         let mut val = 0u32;
                         let mut ok = !digits.is_empty();
                         for &byte in digits {
-                            let digit = match byte.to_ascii_lowercase() {
-                                b'0'..=b'9' => u32::from(byte - b'0'),
-                                b'a'..=b'f' => u32::from(byte - b'a' + 10),
-                                _ => 99,
-                            };
-                            if digit >= radix {
+                            let Some(digit) = char::from(byte).to_digit(radix) else {
                                 ok = false;
                                 break;
-                            }
+                            };
                             match val
                                 .checked_mul(radix)
                                 .and_then(|acc| acc.checked_add(digit))

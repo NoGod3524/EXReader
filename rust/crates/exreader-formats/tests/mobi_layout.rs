@@ -29,6 +29,54 @@ fn chapter(xml: &str) -> Result<(Document, Vec<(usize, usize)>)> {
     Ok((doc, starts))
 }
 
+fn classic_document(html: &[u8], version: u32, encoding: u32) -> Document {
+    let mut data = vec![0; 338];
+    data[60..68].copy_from_slice(b"BOOKMOBI");
+    data[77] = 2;
+    data[78..82].copy_from_slice(&94_u32.to_be_bytes());
+    data[86..90].copy_from_slice(&338_u32.to_be_bytes());
+    let header = &mut data[94..];
+    header[1] = 1;
+    header[9] = 1;
+    header[10] = 16;
+    header[16..20].copy_from_slice(b"MOBI");
+    for (at, value) in [
+        (4, html.len() as u32),
+        (20, 228),
+        (28, encoding),
+        (36, version),
+        (104, version),
+        (108, 2),
+    ] {
+        header[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    data.extend_from_slice(html);
+    exreader_formats::open_memory(Format::Mobi, &data).unwrap()
+}
+
+#[test]
+fn numeric_references_accept_both_cases_in_text_and_attributes() {
+    let html = br#"<html><body><p><a href="ch&#x41;&#X4a;&#x4B;">bee&#xAD;hive&#173;&#xad;&#X4E2D;&#x1f4D6;</a></p></body></html>"#;
+    for version in [6, 7] {
+        for encoding in [65001, 1252] {
+            let doc = classic_document(html, version, encoding);
+            assert_eq!(doc.text(), "bee\u{ad}hive\u{ad}\u{ad}中📖");
+            let link = doc.nodes().iter().find_map(|n| n.attribute("href"));
+            assert_eq!(link, Some("chAJK"));
+        }
+    }
+}
+
+#[test]
+fn malformed_numeric_references_remain_literal() {
+    let html = b"<p>&#x;&#x0;&#xD800;&#X110000;&#xG;&#1A;&#x+41;&#x4E2D</p>";
+    let doc = classic_document(html, 6, 65001);
+    assert_eq!(
+        doc.text(),
+        "&#x;&#x0;&#xD800;&#X110000;&#xG;&#1A;&#x+41;&#x4E2D"
+    );
+}
+
 #[test]
 fn classic_mobi_preserves_block_hints_and_authored_css() {
     let html = br#"<html><body><p width="28" height="1em">One</p>
@@ -38,28 +86,7 @@ fn classic_mobi_preserves_block_hints_and_authored_css() {
         <p width="10001" height="20%">Five</p><center>Six</center>
         <img width="32" height="16"/></body></html>"#;
     for version in [6_u32, 7] {
-        let mut data = vec![0; 338];
-        data[60..68].copy_from_slice(b"BOOKMOBI");
-        data[77] = 2;
-        data[78..82].copy_from_slice(&94_u32.to_be_bytes());
-        data[86..90].copy_from_slice(&338_u32.to_be_bytes());
-        let header = &mut data[94..];
-        header[1] = 1;
-        header[9] = 1;
-        header[10] = 16;
-        header[16..20].copy_from_slice(b"MOBI");
-        for (at, value) in [
-            (4, html.len() as u32),
-            (20, 228),
-            (28, 65001),
-            (36, version),
-            (104, version),
-            (108, 2),
-        ] {
-            header[at..at + 4].copy_from_slice(&value.to_be_bytes());
-        }
-        data.extend_from_slice(html);
-        let doc = exreader_formats::open_memory(Format::Mobi, &data).unwrap();
+        let doc = classic_document(html, version, 65001);
         let declarations: Vec<_> = doc
             .nodes()
             .iter()
