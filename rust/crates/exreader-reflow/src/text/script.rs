@@ -90,8 +90,6 @@ pub(super) struct Features {
     pub all: BTreeSet<Tag>,
     /// Those of the selected language system.
     pub selected: BTreeSet<Tag>,
-    /// The script itself is present.
-    pub own_script: bool,
 }
 
 impl Features {
@@ -110,10 +108,7 @@ impl Features {
             own.filter_map(|i| Some(records.get(i)?.feature_tag()))
                 .collect()
         });
-        let tag = Tag::new(&ot_tag_bytes(script));
-        let mut present = scripts.script_records().iter();
         Self {
-            own_script: present.any(|r| r.script_tag() == tag),
             all: records.iter().map(FeatureRecord::feature_tag).collect(),
             selected: selected.unwrap_or_default(),
         }

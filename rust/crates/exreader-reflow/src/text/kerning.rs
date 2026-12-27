@@ -52,7 +52,7 @@ impl FontSet {
         (!pairs.is_empty()).then_some(pairs)
     }
 
-    fn pair_kerning(&self, index: usize, size: f32, pair: [u32; 2]) -> f32 {
+    pub(super) fn pair_kerning(&self, index: usize, size: f32, pair: [u32; 2]) -> f32 {
         let Some(&units) = self.pairs(index).and_then(|pairs| pairs.get(&pair)) else {
             return 0.;
         };
@@ -86,17 +86,21 @@ impl FontSet {
     }
 
     /// The movement of the pen before each glyph of a horizontal run in
-    /// logical order, or nothing if there are no pairs.
+    /// logical order, or nothing if there are no pairs. Fitted
+    /// runs of the lookup engine contain them already.
     pub(crate) fn run_kerning(
         &self,
         index: usize,
         text: &str,
         options: &ShapeOptions<'_>,
         shaped: &[ShapedGlyph],
+        fitted: bool,
     ) -> Vec<f32> {
         let tag = ot_tag(b'k', b'e', b'r', b'n');
         let mut requested = options.features.iter().rev().filter(|f| f.tag == tag);
+        let run = script::requested(options.script, text);
         if shaped.len() < 2
+            || (fitted && super::opentype::supports(run, text))
             || self.pairs(index).is_none()
             || requested.next().is_some_and(|f| f.value == 0)
         {
@@ -106,7 +110,6 @@ impl FontSet {
         let Ok(font) = SkrifaFontRef::from_index(&input.data, input.collection_index()) else {
             return Vec::new();
         };
-        let run = script::requested(options.script, text);
         if (script::Features::positioning(&font, run, options.language).selected)
             .contains(&Tag::new(b"kern"))
         {

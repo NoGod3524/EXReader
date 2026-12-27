@@ -442,7 +442,11 @@ pub(super) fn shaper_origin(
     [half, vertical as f32]
 }
 
-fn vertical_units(font: &FontRef<'_>, gid: GlyphId, coords: &[NormalizedCoord]) -> Option<f32> {
+pub(super) fn vertical_units(
+    font: &FontRef<'_>,
+    gid: GlyphId,
+    coords: &[NormalizedCoord],
+) -> Option<f32> {
     let delta = font
         .vvar()
         .ok()

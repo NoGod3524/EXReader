@@ -89,7 +89,7 @@ mod tests {
 
     fn font() -> FontSet {
         let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/fonts/primary.ttf");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/indic/dev2.ttf");
         FontSet::open(path).unwrap()
     }
 
@@ -102,17 +102,13 @@ mod tests {
 
     #[test]
     fn edits_reuse_a_plan_across_run_cache_misses() {
-        // Layout only shapes text in fonts with layout tables.
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../bindings/assets/NotoSans-Regular.ttf");
-        let font = || FontSet::open(&path).unwrap();
         let face = Arc::new(font());
-        let mut doc = EditDoc::new("Draft", &["Coffee", "Trailer"]);
+        let mut doc = EditDoc::new("Draft", &["कत", "नम"]);
         let id = doc.blocks()[0].id;
         let config = LayoutConfig::default();
         let mut pager = EditPager::create(&doc, Some(Arc::clone(&face)), &config).unwrap();
         let first = newest_plan(&face);
-        for text in ["Coffees", "Coffeehouse", "Coffee shop"] {
+        for text in ["कतन", "कतनम", "कत नम"] {
             let before = face.cache_stats().shaping_misses;
             doc.update_block(id, text).unwrap();
             pager.layout_after(&doc, id).unwrap();
@@ -128,8 +124,8 @@ mod tests {
     #[test]
     fn plans_follow_resolved_properties_and_are_bounded() {
         let face = font();
-        let no_liga = [ShapeFeature {
-            tag: u32::from_be_bytes(*b"liga"),
+        let no_akhn = [ShapeFeature {
+            tag: u32::from_be_bytes(*b"akhn"),
             value: 0,
         }];
         let mut opts = ShapeOptions::default();
@@ -142,13 +138,13 @@ mod tests {
             assert!(previous.iter().all(|p| !Arc::ptr_eq(p, &plan)));
             previous.push(plan);
         };
-        check("office", &opts, false);
-        check("office", &opts, true);
-        check("سلام", &opts, false);
-        opts.language = u32::from_be_bytes(*b"TRK ");
-        check("office", &opts, false);
-        opts.features = &no_liga;
-        check("office", &opts, false);
+        check("कति", &opts, false);
+        check("कति", &opts, true);
+        check("ကတ", &opts, false);
+        opts.language = u32::from_be_bytes(*b"NEP ");
+        check("कति", &opts, false);
+        opts.features = &no_akhn;
+        check("कति", &opts, false);
     }
 
     #[test]

@@ -132,7 +132,7 @@ impl Display {
                 | sg.flags
                 | if generated { GLYPH_GENERATED } else { 0 };
             target.codepoint = u32::from(ch);
-            target.glyph = line_shape::painted(font, g.font_index, &self.text, &shaped, i);
+            target.glyph = sg.glyph;
             target.offset_x = sg.offset_x;
             target.offset_y = sg.offset_y;
             target.advance = if upright { -sg.advance_y } else { sg.advance_x }.max(0.);

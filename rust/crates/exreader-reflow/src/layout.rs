@@ -5533,7 +5533,7 @@ impl<'a> FlowBuilder<'a> {
                     if tab {
                         flags &= !GLYPH_SHAPED;
                     }
-                    let glyph = line_shape::painted(font, face_idx, slice, &shaped, gi);
+                    let glyph = sg.glyph;
                     if vertical && !upright {
                         flags |= GLYPH_SIDEWAYS;
                     }

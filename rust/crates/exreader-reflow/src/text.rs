@@ -19,10 +19,9 @@ use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::TableProvider as _;
 use skrifa::{FontRef as SkrifaFontRef, GlyphId, MetadataProvider, Tag};
 mod context;
-mod gpos_y;
 mod kerning;
 mod linebreak;
-mod rtl;
+mod opentype;
 mod script;
 use script::Features;
 pub(crate) use script::script_of;
@@ -918,6 +917,7 @@ struct FontFace {
     // Cloned faces keep the same normalized bytes and variation settings.
     shaper: Arc<OnceLock<shaping::FaceShaper>>,
     pairs: Arc<OnceLock<kerning::Pairs>>,
+    digests: Arc<OnceLock<opentype::Digests>>,
     glyph_only: bool,
     valid_shaping_tables: bool,
     has_gpos_y_advance: bool,
@@ -1296,7 +1296,7 @@ impl FontSet {
                 || font_ref.svg().is_ok();
             let valid_shaping_tables = validate_layout_tables(&font_ref)
                 && variation::validate(&font_ref, axes.len()).is_some();
-            let has_gpos_y_advance = gpos_y::table_has_y_advance(&font_ref);
+            let has_gpos_y_advance = opentype::has_vertical_advances(&font_ref);
             let uses_layout_tables = font_ref.table_data(Tag::new(b"GSUB")).is_some()
                 || font_ref.table_data(Tag::new(b"GPOS")).is_some()
                 || font_ref.table_data(Tag::new(b"cmap")).is_some_and(|table| {
@@ -1329,6 +1329,7 @@ impl FontSet {
                 shaping_data,
                 shaper: Arc::default(),
                 pairs: Arc::default(),
+                digests: Arc::default(),
                 glyph_only: !has_unicode_cmap,
                 valid_shaping_tables,
                 has_gpos_y_advance,
@@ -2095,9 +2096,8 @@ impl FontSet {
                 glyph.flags |= GLYPH_HIDDEN;
                 return glyph;
             }
-            // The caller has mirrored the text of a column.
             let shown = match options.direction {
-                Direction::Rtl if !vertical => bidi_mirror(u32::from(ch)),
+                Direction::Rtl => bidi_mirror(u32::from(ch)),
                 _ => u32::from(ch),
             };
             let id = cmap.map(shown).unwrap_or_default();
@@ -2147,7 +2147,7 @@ impl FontSet {
         }
         let mut glyphs = self.shape_with_metrics(index, utf8, options, vertical, true)?;
         if !vertical {
-            let kern = self.run_kerning(index, utf8, options, &glyphs);
+            let kern = self.run_kerning(index, utf8, options, &glyphs, true);
             for (glyph, shift) in glyphs.iter_mut().zip(kern.into_iter().skip(1)) {
                 glyph.advance_x += shift;
             }
@@ -2245,6 +2245,42 @@ impl FontSet {
                 "Damaged OpenType shaping table",
             ));
         }
+        let run_script = script::requested(options.script, utf8);
+        let glyphs = if opentype::supports(run_script, utf8) {
+            self.shape_lookups(index, utf8, options, run_script, vertical, fitted)?
+        } else {
+            self.shape_syllables(index, utf8, options, run_script, vertical, fitted)?
+        };
+        poll_control(
+            options.control,
+            Stage::Shape,
+            utf8.len() as u64,
+            utf8.len() as u64,
+        )?;
+        if let Some(key) = cache_key
+            && let Ok(mut caches) = self.caches.lock()
+        {
+            if caches.shape_cache.len() >= MAX_SHAPE_CACHE_ENTRIES {
+                caches.shape_cache.clear();
+                caches.stats.shaping_evictions += MAX_SHAPE_CACHE_ENTRIES as u64;
+            }
+            caches.shape_cache.insert(key, glyphs.clone());
+        }
+        Ok(glyphs)
+    }
+
+    /// Shape a run with a shaper which knows the syllables of each script, and
+    /// report it like the SDK.
+    fn shape_syllables(
+        &self,
+        index: usize,
+        utf8: &str,
+        options: &ShapeOptions<'_>,
+        run_script: u32,
+        vertical: bool,
+        fitted: bool,
+    ) -> Result<Vec<ShapedGlyph>> {
+        let face = &self.faces[index];
         let shaping_bytes = face.shaping_bytes();
         let hb_font = harfrust::FontRef::from_index(shaping_bytes, face.input.collection_index())
             .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
@@ -2254,16 +2290,6 @@ impl FontSet {
             .shaper
             .get_or_init(|| shaping::FaceShaper::new(&hb_font, &face.var_settings));
         let shaper = prepared.shaper(&hb_font);
-        let run_script = script::requested(options.script, utf8);
-        let hebrew = run_script == u32::from_be_bytes(*b"hebr");
-        let rtl_script = !vertical
-            && options.direction != Direction::Ltr
-            && (hebrew || run_script == u32::from_be_bytes(*b"arab"));
-        let gpos = (!vertical
-            && (face.has_gpos_y_advance || rtl_script || options.direction == Direction::Rtl))
-            .then(|| gpos_y::ActiveGpos::new(&sk_font, run_script, options, &face.norm_coords))
-            .flatten();
-
         // The SDK processes supplied combining marks as distinct scalars.
         // Preserve them through the shaper's normalization without changing
         // the source byte offsets.
@@ -2334,14 +2360,6 @@ impl FontSet {
             buffer.guess_segment_properties();
             if vertical {
                 buffer.set_direction(harfrust::Direction::TopToBottom);
-            } else if buffer.script() == harfrust::script::LATIN
-                && buffer.direction() == harfrust::Direction::RightToLeft
-            {
-                // The SDK keeps logical-order Latin pairs inside RTL runs,
-                // except when an active GPOS cursive lookup connects visually.
-                if !gpos.as_ref().is_some_and(gpos_y::ActiveGpos::has_cursive) {
-                    buffer.set_direction(harfrust::Direction::LeftToRight);
-                }
             }
 
             Ok::<_, Error>(buffer)
@@ -2359,25 +2377,6 @@ impl FontSet {
             .collect();
         let substitution = Features::substitution(&sk_font, run_script, options.language);
         let positioning = Features::positioning(&sk_font, run_script, options.language);
-        let curs = Tag::new(b"curs");
-        let cursive = rtl_script
-            && positioning.selected.contains(&curs)
-            && options
-                .features
-                .iter()
-                .rev()
-                .find(|f| f.tag == u32::from_be_bytes(*b"curs"))
-                .is_none_or(|f| f.value != 0)
-            && gpos.as_ref().is_some_and(gpos_y::ActiveGpos::has_cursive);
-        if cursive {
-            // HarfRust connects logical neighbours in the opposite order.
-            // Apply these anchors once, after measuring the glyphs below.
-            features.push(harfrust::Feature::new(
-                harfrust::Tag::new(b"curs"),
-                0,
-                0..usize::MAX,
-            ));
-        }
         // The shaper falls back to other scripts, and the SDK does not.
         for (own, other) in [(&substitution, &positioning), (&positioning, &substitution)] {
             if own.selected.is_empty() {
@@ -2620,8 +2619,7 @@ impl FontSet {
             reorder_myanmar_prebase(utf8, &sk_font, &mut glyphs);
         }
         mark_controls(utf8, &sk_font, face.space_glyph, &mut glyphs);
-        // Hebrew shapers also ignore positioning for other scripts.
-        if positioning.all.is_empty() || (hebrew && !positioning.own_script) {
+        if positioning.all.is_empty() {
             // Without anchors a mark keeps its own design position at the
             // pen. The shaper would otherwise stack its extents.
             for g in &mut glyphs {
@@ -2655,70 +2653,25 @@ impl FontSet {
                 }
             }
         }
-        // A missing mark has no advance either. Its base may be a ligature
-        // spanning more than one source grapheme.
-        let classes = gpos.as_ref().and_then(|positioning| {
-            positioning
-                .gdef
-                .as_ref()?
-                .glyph_class_def()
-                .transpose()
-                .ok()
-                .flatten()
-        });
+        // A missing mark has no advance either.
         for cluster in glyphs.chunk_by_mut(|a, b| a.start == b.start) {
-            let source = &utf8[cluster[0].start..cluster[0].end];
-            let mut scalars = source.chars();
+            let mut scalars = utf8[cluster[0].start..cluster[0].end].chars();
             let base = usize::from(scalars.next().is_some_and(|ch| !combining(ch)));
-            let ligature = rtl_script
-                && cluster.len() > 1
-                && classes
-                    .as_ref()
-                    .is_some_and(|cd| cd.get(GlyphId::new(cluster[0].glyph)) == 2)
-                && source.chars().any(combining);
-            if ligature || scalars.all(|ch| combining(ch) || hidden(ch)) {
+            if scalars.all(|ch| combining(ch) || hidden(ch)) {
                 for g in cluster.iter_mut().skip(base).filter(|g| g.glyph == 0) {
                     (g.advance_x, g.advance_y) = (0., 0.);
                     (g.offset_x, g.offset_y) = (0., 0.);
                 }
             }
         }
-        if is_rtl_out && !rtl_script {
+        if is_rtl_out {
             adjust_rtl_mark_offsets(&sk_font, &mut glyphs);
         }
         if fitted {
-            self.fit_painted_advances(index, options.font_size, bold, !rtl_script, &mut glyphs)?;
+            self.fit_painted_advances(index, options.font_size, bold, true, &mut glyphs)?;
         }
-        if face.has_gpos_y_advance
-            && let Some(gpos) = &gpos
-        {
-            gpos.apply_y_advance(scale, &mut glyphs);
-        }
-        if rtl_script && let Some(gpos) = &gpos {
-            rtl::position(
-                gpos,
-                utf8,
-                &mut glyphs,
-                scale,
-                cursive,
-                hebrew && !positioning.own_script,
-            );
-        }
-
-        poll_control(
-            options.control,
-            Stage::Shape,
-            utf8.len() as u64,
-            utf8.len() as u64,
-        )?;
-        if let Some(key) = cache_key
-            && let Ok(mut caches) = self.caches.lock()
-        {
-            if caches.shape_cache.len() >= MAX_SHAPE_CACHE_ENTRIES {
-                caches.shape_cache.clear();
-                caches.stats.shaping_evictions += MAX_SHAPE_CACHE_ENTRIES as u64;
-            }
-            caches.shape_cache.insert(key, glyphs.clone());
+        if !vertical && face.has_gpos_y_advance {
+            self.add_vertical_advances(index, run_script, options, &mut glyphs)?;
         }
         Ok(glyphs)
     }
@@ -2861,6 +2814,7 @@ pub(crate) fn hidden(c: char) -> bool {
         )
 }
 
+/// Hide the controls of a run and give them the glyphs of the font.
 fn mark_controls(
     utf8: &str,
     font: &SkrifaFontRef<'_>,
@@ -2869,42 +2823,37 @@ fn mark_controls(
 ) {
     let cmap = font.charmap();
     for cluster in glyphs.chunk_by_mut(|a, b| a.start == b.start) {
-        let first = cluster[0];
-        let source = &utf8[first.start..first.end];
+        let source = &utf8[cluster[0].start..cluster[0].end];
         if !source.chars().any(hidden) {
             continue;
         }
-        if source.chars().all(hidden) {
-            for glyph in cluster {
-                glyph.flags = (glyph.flags & !GLYPH_MISSING) | GLYPH_HIDDEN;
-                (glyph.advance_x, glyph.advance_y) = (0., 0.);
-                (glyph.offset_x, glyph.offset_y) = (0., 0.);
-            }
-            continue;
-        }
-        // Mixed cluster (e.g. Arabic/Indic base + ZWJ/ZWNJ): HarfRust replaces
+        // Mixed cluster (e.g. Indic base + ZWJ/ZWNJ): HarfRust replaces
         // surviving default-ignorable scalars with a zero-advance space glyph
         // (or zero-advance mapped control glyph).
-        let mut hidden_gids = Vec::new();
-        for ch in source.chars().filter(|&c| hidden(c)) {
-            if let Some(gid) = cmap.map(ch) {
-                hidden_gids.push(gid.to_u32());
-            }
-        }
+        let mixed = !source.chars().all(hidden);
+        let controls = source.chars().filter(|&c| hidden(c));
+        let ids: Vec<_> = controls
+            .map(|c| cmap.map(c).map_or(0, GlyphId::to_u32))
+            .collect();
+        let mut nominal = ids.iter().copied();
         for glyph in cluster {
-            if glyph.advance_x == 0.
-                && glyph.advance_y == 0.
-                && (glyph.flags & GLYPH_VERTICAL != 0
-                    || (glyph.offset_x == 0. && glyph.offset_y == 0.))
-                && (glyph.glyph == 0
-                    || (space_glyph != 0 && glyph.glyph == space_glyph)
-                    || hidden_gids.contains(&glyph.glyph))
+            if mixed
+                && !(glyph.advance_x == 0.
+                    && glyph.advance_y == 0.
+                    && (glyph.flags & GLYPH_VERTICAL != 0
+                        || (glyph.offset_x == 0. && glyph.offset_y == 0.))
+                    && (glyph.glyph == 0
+                        || (space_glyph != 0 && glyph.glyph == space_glyph)
+                        || ids.contains(&glyph.glyph)))
             {
-                // A vertical space placeholder can still carry the font's
-                // vertical origin. Hidden controls have no painted position.
-                glyph.flags = (glyph.flags & !GLYPH_MISSING) | GLYPH_HIDDEN;
-                (glyph.offset_x, glyph.offset_y) = (0., 0.);
+                continue;
             }
+            // A vertical space placeholder can still carry the font's
+            // vertical origin. Hidden controls have no painted position.
+            glyph.flags = (glyph.flags & !GLYPH_MISSING) | GLYPH_HIDDEN;
+            glyph.glyph = nominal.next().unwrap_or(0);
+            (glyph.advance_x, glyph.advance_y) = (0., 0.);
+            (glyph.offset_x, glyph.offset_y) = (0., 0.);
         }
     }
 }

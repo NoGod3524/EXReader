@@ -27,55 +27,10 @@ fn shape_run_with_metrics(
     vertical: bool,
     fitted: bool,
 ) -> Result<(Vec<crate::text::ShapedGlyph>, Vec<f32>)> {
-    let arabic = |c: char| matches!(c, '\u{600}'..='\u{6ff}');
     let rtl = options.direction == Direction::Rtl;
-    let mut shaped = if rtl && !vertical && text.contains('\u{200d}') && text.chars().any(arabic) {
-        // Joiners between Arabic letters are transparent to ligature lookup.
-        // Put them back behind the glyphs of their cluster.
-        let between = |at: usize| {
-            text[..at].chars().next_back().is_some_and(arabic)
-                && text[at..].chars().nth(1).is_some_and(arabic)
-        };
-        let mut filtered = String::new();
-        let mut offsets = Vec::new();
-        for (i, c) in text.char_indices() {
-            if c != '\u{200d}' || !between(i) {
-                offsets.extend(i..i + c.len_utf8());
-                filtered.push(c);
-            }
-        }
-        offsets.push(text.len());
-        offsets[0] = 0;
-        let mut glyphs = font.shape_with_metrics(face, &filtered, options, false, fitted)?;
-        for g in &mut glyphs {
-            g.start = offsets[g.start];
-            g.end = offsets[g.end];
-        }
-        for (at, _) in text
-            .match_indices('\u{200d}')
-            .filter(|(at, _)| between(*at))
-        {
-            let end = glyphs.partition_point(|g| g.start <= at);
-            if let Some(left) = end.checked_sub(1).map(|left| glyphs[left]) {
-                glyphs.insert(
-                    end,
-                    crate::text::ShapedGlyph {
-                        glyph: 0,
-                        advance_x: 0.,
-                        advance_y: 0.,
-                        offset_x: 0.,
-                        offset_y: 0.,
-                        flags: (left.flags & !crate::text::GLYPH_MISSING)
-                            | crate::text::GLYPH_HIDDEN,
-                        ..left
-                    },
-                );
-            }
-        }
-        glyphs
-    } else {
-        font.shape_with_metrics(face, text, options, vertical, fitted)?
-    };
+    let mirrored = crate::text::FontSet::mirrored(text, options, vertical);
+    let text = mirrored.as_deref().unwrap_or(text);
+    let mut shaped = font.shape_with_metrics(face, text, options, vertical, fitted)?;
     // Simple fonts measure each unsupported scalar separately. A cmap format
     // 14 alone enables shaping, so even an unmapped selector in such a font
     // shares the source range of the base.
@@ -129,7 +84,7 @@ fn shape_run_with_metrics(
     let kern = if vertical {
         Vec::new()
     } else {
-        font.run_kerning(face, text, options, &shaped)
+        font.run_kerning(face, text, options, &shaped, fitted)
     };
     if !layout {
         for g in &mut shaped {
@@ -172,14 +127,6 @@ pub(super) fn shape_for_line(
     vertical: bool,
 ) -> Result<Vec<crate::text::ShapedGlyph>> {
     let layout = font.uses_layout_tables(face);
-    // Shapers do not mirror the text of a column.
-    let mirrored = (vertical && options.direction == Direction::Rtl)
-        .then(|| {
-            let mirror = |c| char::from_u32(crate::text::bidi_mirror(u32::from(c))).unwrap_or(c);
-            text.chars().map(mirror).collect::<String>()
-        })
-        .filter(|mirrored| mirrored.len() == text.len());
-    let text = mirrored.as_deref().unwrap_or(text);
     let (mut shaped, kern) = if layout {
         shape_run_with_metrics(font, face, text, options, vertical, true)?
     } else {
@@ -212,29 +159,6 @@ pub(super) fn joining(mut scalars: impl Iterator<Item = u32>) -> u32 {
 
 pub(super) fn scalars(items: &[PlacedGlyphItem]) -> impl DoubleEndedIterator<Item = u32> {
     items.iter().map(|it| it.glyph.codepoint)
-}
-
-/// The shaper paints invisible controls as spaces. Layout keeps the glyphs
-/// which the font maps them to.
-pub(super) fn painted(
-    font: &crate::text::FontSet,
-    face: usize,
-    text: &str,
-    shaped: &[crate::text::ShapedGlyph],
-    at: usize,
-) -> u32 {
-    let glyph = &shaped[at];
-    let hidden = |g: &crate::text::ShapedGlyph| g.flags & crate::text::GLYPH_HIDDEN != 0;
-    if !hidden(glyph) || !font.uses_layout_tables(face) {
-        return glyph.glyph;
-    }
-    let before = shaped[..at].iter().rev();
-    let before = before.take_while(|g| g.start == glyph.start);
-    let nth = before.filter(|g| hidden(g)).count();
-    let cluster = &text[glyph.start..glyph.end];
-    let mut controls = cluster.chars().filter(|c| crate::text::hidden(*c));
-    let control = controls.nth(nth).or_else(|| cluster.chars().next());
-    font.nominal_glyph(face, control.map_or(0x20, u32::from))
 }
 
 /// Whether a column first looks for a vertical form of a scalar.
@@ -508,7 +432,7 @@ impl FlowBuilder<'_> {
         for (at, sg) in glyphs.iter().enumerate() {
             let mut item = items[start].clone();
             let g = &mut item.glyph;
-            g.glyph = painted(font, base.font_index, text, &glyphs, at);
+            g.glyph = sg.glyph;
             g.end = source_end;
             g.offset_x = sg.offset_x;
             g.offset_y = sg.offset_y;
