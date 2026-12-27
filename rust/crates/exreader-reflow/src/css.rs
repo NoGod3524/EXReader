@@ -1164,7 +1164,7 @@ fn apply_ua_defaults(
             }
             "rtc" | "rt" => {
                 if !st.ruby_note {
-                    st.font_size *= 0.5;
+                    st.font_size = (st.font_size * 0.5).max(4.);
                 }
                 st.ruby_note = true;
             }

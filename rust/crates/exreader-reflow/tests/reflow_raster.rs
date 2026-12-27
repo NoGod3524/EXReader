@@ -177,3 +177,23 @@ fn rust_html_retains_author_styles() {
     .unwrap();
     assert!((layout.glyphs()[0].size - 32.).abs() < 0.001);
 }
+
+#[test]
+fn strips_of_a_border_end_on_their_own_pixels() {
+    // The second line of the thin double border ends exactly at the next row.
+    let html = "<html><body><p style='border:1px double black;border-right:2px solid blue'>x</p>\
+                </body></html>";
+    let doc = exreader_formats::open_memory(Format::Html, html.as_bytes()).unwrap();
+    let font = fonts(&["fonts/primary.ttf"]);
+    let mut config = LayoutConfig {
+        user_css: Some("p{margin:40px 0 0}".to_owned()),
+        ..LayoutConfig::default()
+    };
+    config.page.margin = 0.;
+    let layout = Layout::create_ex(&doc, Some(Arc::clone(&font)), &config, None).unwrap();
+    let bitmap = render_page_color(&layout, Some(&font), 0).unwrap();
+    let dark: Vec<_> = (30..50)
+        .filter(|&y| bitmap.pixel_rgba(100, y) == Some([0, 0, 0, 255]))
+        .collect();
+    assert_eq!(dark, [40]);
+}

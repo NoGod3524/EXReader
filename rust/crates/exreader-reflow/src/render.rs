@@ -484,23 +484,24 @@ fn draw_border_layer(
     let mut layer = Bitmap::new(lw, lh, PixelFormat::Rgba8)?;
     // Layout already splits dashed and double lines into solid strips.
     for b in run {
-        let (x, y) = (b.x - lx as f32, b.y - ly as f32);
-        replace_rect(&mut layer, x, y, b.width, b.height, b.background);
+        replace_rect(&mut layer, [lx, ly], b);
     }
     canvas.draw_image_rect(
         &layer, lx as f32, ly as f32, lw as f32, lh as f32, 1.0, false, control,
     )
 }
 
-fn replace_rect(layer: &mut Bitmap, left: f32, top: f32, width: f32, height: f32, color: u32) {
-    let [red, green, blue, alpha] = color.to_be_bytes();
-    if alpha == 0 || width <= 0.0 || height <= 0.0 {
-        return;
-    }
-    let x0 = left.floor().max(0.0) as u32;
-    let y0 = top.floor().max(0.0) as u32;
-    let x1 = (left + width).ceil().min(layer.width as f32).max(0.0) as u32;
-    let y1 = (top + height).ceil().min(layer.height as f32).max(0.0) as u32;
+/// Replace the pixels of a strip in a layer which starts at `origin`. The edges
+/// are rounded on the page, since a strip can end exactly between two pixels.
+fn replace_rect(layer: &mut Bitmap, origin: [i32; 2], strip: &LayoutBox) {
+    let [red, green, blue, alpha] = strip.background.to_be_bytes();
+    let edges = |at: f32, size: f32, origin: i32, limit: u32| {
+        let start = (at.floor() as i32 - origin).max(0) as u32;
+        let end = ((at + size).ceil() as i32 - origin).max(0) as u32;
+        (start, end.min(limit))
+    };
+    let (x0, x1) = edges(strip.x, strip.width, origin[0], layer.width);
+    let (y0, y1) = edges(strip.y, strip.height, origin[1], layer.height);
     for yy in y0..y1 {
         let row = yy as usize * layer.stride as usize;
         for xx in x0..x1 {

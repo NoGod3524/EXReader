@@ -116,3 +116,12 @@ fn a_bracket_without_its_mirrored_form_is_missing() {
     let ids: Vec<_> = page.glyphs().iter().map(|g| g.glyph).collect();
     assert_eq!(ids, [4, 0]);
 }
+
+#[test]
+fn ruby_notes_keep_a_minimum_size() {
+    let css = "p{font-size:6px}";
+    let page = html(NOTO, "<ruby>a<rt>b</rt></ruby>", css, [200., 200., 0.]);
+    let mut sizes: Vec<_> = page.glyphs().iter().map(|g| g.size).collect();
+    sizes.sort_by(f32::total_cmp);
+    assert_eq!(sizes, [4., 6.]);
+}
