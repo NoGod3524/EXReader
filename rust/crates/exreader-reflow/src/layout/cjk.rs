@@ -5,7 +5,7 @@
 
 use super::{
     FontSet, GLYPH_COMBINED, GLYPH_HIDDEN, GLYPH_SIDEWAYS, GLYPH_VERTICAL, Glyph, InlineAtom,
-    PlacedGlyphItem, hyphen,
+    PlacedGlyphItem, hyphen, line_shape,
 };
 
 fn punctuation(cp: u32) -> bool {
@@ -111,7 +111,7 @@ fn room(g: &Glyph, advance: f32, font: Option<&FontSet>, leading: bool) -> f32 {
         return room;
     }
     let ink = font.and_then(|f| f.vertical_ink(g));
-    ink.map_or(0., |(top, bottom)| {
+    ink.map_or(0., |[top, bottom]| {
         room.min(if leading { top } else { advance - bottom }.max(0.))
     })
 }
@@ -178,7 +178,7 @@ fn arrange(
         if i >= tail && i < end && end - tail > 1 {
             advance = g.size / (end - tail) as f32;
         }
-        width += advance + it.kern;
+        width += advance + line_shape::kerning(font, items, i);
         if i > first && i < tail {
             spare += room(g, advance, font, false);
         }

@@ -85,7 +85,16 @@ struct Scaler {
 pub(super) struct Widths {
     scaler: Option<Scaler>,
     advances: HashMap<(usize, u32, u32, bool), f32>,
-    origins: HashMap<(usize, u32, u32), Option<(f32, f32)>>,
+    columns: HashMap<(usize, u32, u32), Option<ColumnGlyph>>,
+}
+
+/// Fitted metrics of an upright glyph in a column, in pixels.
+#[derive(Clone, Copy)]
+pub(crate) struct ColumnGlyph {
+    /// Offset from the column axis and pen to the horizontal origin.
+    pub origin: [f32; 2],
+    /// Start and end of the ink behind the pen.
+    pub ink: [f32; 2],
 }
 
 impl Widths {
@@ -503,63 +512,6 @@ impl FontSet {
         embedded(&font, &strike(&font, size)?, GlyphId::new(glyph))
     }
 
-    /// Remove pair adjustments of a `kern` table from a left-to-right run.
-    /// The shaper distributes them over both advances, while the SDK keeps
-    /// nominal advances and moves the pen by whole pixels. The result is
-    /// empty, or holds the movement before each glyph.
-    pub(crate) fn take_legacy_kerning(
-        &self,
-        index: usize,
-        size: f32,
-        shaped: &mut [ShapedGlyph],
-    ) -> Result<Vec<f32>> {
-        let mut kern = Vec::new();
-        if shaped.len() < 2 || !self.legacy_kerning(index) {
-            return Ok(kern);
-        }
-        let Some((font, coords)) = self.pixel_font(index) else {
-            return Ok(kern);
-        };
-        let hmtx = font.hmtx().ok().filter(|_| coords.is_empty());
-        let scale = size / self.metrics(index)?.units_per_em;
-        for i in 1..shaped.len() {
-            let shift = shaped[i].offset_x;
-            if shaped[i].advance_x <= 0. || shaped[i].offset_y != 0. {
-                continue;
-            }
-            // HarfRust puts floor(k/2) on the left advance and the
-            // remainder on the right advance and offset. At an odd
-            // design-unit pair the two halves differ by one, even for
-            // k = -1 where there is no right offset at all.
-            let left = &shaped[i - 1];
-            let odd = left.advance_x > 0.
-                && left.offset_y == 0.
-                && hmtx
-                    .as_ref()
-                    .and_then(|m| m.advance(GlyphId::new(left.glyph)))
-                    .is_some_and(|advance| {
-                        let delta = (left.advance_x - shift) / scale - f32::from(advance);
-                        delta.round() as i32 == -1
-                    });
-            if shift == 0. && !odd {
-                continue;
-            }
-            let left_shift = if odd { shift - scale } else { shift };
-            kern.resize(shaped.len(), 0.);
-            // Legacy kerning uses 26.6 pixel values. The default
-            // grid-fitted mode attenuates small sizes below 25 ppem,
-            // then rounds ties toward the positive pixel boundary.
-            let ppem = size.round().clamp(1., 25.);
-            let pair = ((left_shift + shift) * 64.).round();
-            let scaled = (pair * ppem / 25.).round();
-            kern[i] = ((scaled + 32.) / 64.).floor();
-            shaped[i - 1].advance_x -= left_shift;
-            shaped[i].advance_x -= shift;
-            shaped[i].offset_x = 0.;
-        }
-        Ok(kern)
-    }
-
     /// Replace the nominal advances of a horizontal run with the advances of
     /// the painted glyphs, including synthetic weight, and keep attached
     /// marks at their unrounded anchors relative to the fitted pen.
@@ -662,43 +614,40 @@ impl FontSet {
         })
     }
 
-    /// Offset from the column axis and pen to the horizontal origin of an
-    /// upright glyph, from its vertical and horizontal bearings.
-    pub(crate) fn vertical_origin(
-        &self,
-        index: usize,
-        glyph: u32,
-        size: f32,
-    ) -> Option<(f32, f32)> {
+    /// Metrics of an upright glyph from its vertical and horizontal bearings.
+    pub(crate) fn column_glyph(&self, index: usize, glyph: u32, size: f32) -> Option<ColumnGlyph> {
         if !self.fits_pixels(index) {
             return None;
         }
         let key = (index, size.to_bits(), glyph);
         let mut caches = self.caches.lock().ok()?;
         let cache = &mut caches.line_widths;
-        if let Some(origin) = cache.origins.get(&key) {
-            return *origin;
+        if let Some(metrics) = cache.columns.get(&key) {
+            return *metrics;
         }
-        let origin = self.measure_origin(cache, index, glyph, size);
-        if cache.origins.len() >= MAX_SHAPE_CACHE_ENTRIES {
-            cache.origins.clear();
+        let metrics = self.measure_column(cache, index, glyph, size);
+        if cache.columns.len() >= MAX_SHAPE_CACHE_ENTRIES {
+            cache.columns.clear();
         }
-        cache.origins.insert(key, origin);
-        origin
+        cache.columns.insert(key, metrics);
+        metrics
     }
 
-    fn measure_origin(
+    fn measure_column(
         &self,
         cache: &mut Widths,
         index: usize,
         glyph: u32,
         size: f32,
-    ) -> Option<(f32, f32)> {
+    ) -> Option<ColumnGlyph> {
         let (font, coords) = self.pixel_font(index)?;
         let gid = GlyphId::new(glyph);
         if let Some(image) = strike(&font, size).and_then(|s| embedded(&font, &s, gid)) {
             let [x, y, _] = image.vertical;
-            return Some(((x - image.left) as f32, -(y + image.top) as f32));
+            return Some(ColumnGlyph {
+                origin: [(x - image.left) as f32, -(y + image.top) as f32],
+                ink: [y as f32, y as f32 + image.height as f32],
+            });
         }
         let kind = program(&font);
         let ppem = scaled_size(&font, size);
@@ -797,10 +746,12 @@ impl FontSet {
                 (left - scale(width) / 2, above)
             }
         };
-        Some((
-            (floor(x) - floor(left)) as f32 / 64.,
-            -(floor(y) + ceil(top)) as f32 / 64.,
-        ))
+        let pixels = |v: i32| v as f32 / 64.;
+        let (above, height) = (floor(y), ceil(top) - floor(bottom));
+        Some(ColumnGlyph {
+            origin: [pixels(floor(x) - floor(left)), pixels(-(above + ceil(top)))],
+            ink: [pixels(above), pixels(above + height)],
+        })
     }
 }
 

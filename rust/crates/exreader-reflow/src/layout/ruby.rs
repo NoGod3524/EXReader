@@ -335,7 +335,8 @@ impl FlowBuilder<'_> {
             at += run.text.len();
             scalar += run.text.chars().count();
         }
-        let order = visual_order(&items, |i| items[i].glyph.bidi_level);
+        let levels = cluster_levels(&items, |i| items[i].glyph.bidi_level);
+        let order = visual_order(&items, &levels);
         line.range = (usize::MAX, 0);
         for index in order {
             let it = &items[index];
@@ -345,8 +346,8 @@ impl FlowBuilder<'_> {
             line.ascent = line.ascent.max(ascent);
             line.descent = line.descent.max(descent);
             line.height = line.height.max(g.line_height);
-            if !line.glyphs.is_empty() {
-                line.width += it.kern;
+            if let (Some(font), Some(left)) = (&self.font, line.glyphs.last()) {
+                line.width += font.line_kerning(left, &g);
             }
             g.x = line.width;
             line.width += g.advance;
@@ -524,7 +525,6 @@ impl FlowBuilder<'_> {
             provider_break: None,
             rtl: false,
             changed_spelling: false,
-            kern: 0.,
             glyph: Glyph {
                 start: source_start,
                 end: source_end,
@@ -594,8 +594,10 @@ impl FlowBuilder<'_> {
             if it.markup_break() {
                 continue;
             }
-            pen += it.kern;
             let mut g = it.glyph;
+            if let (Some(font), Some(left)) = (&self.font, plain.last()) {
+                pen += font.line_kerning(left, &g);
+            }
             hide(&mut g);
             g.bidi_level = level(index);
             g.x = pen;

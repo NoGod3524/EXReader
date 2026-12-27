@@ -5,7 +5,7 @@
 
 use super::{
     Arc, BidiAnalysis, ComputedStyle, Control, FlowBuilder, HyphensMode, InlineRun,
-    PlacedGlyphItem, Result, cjk, ligatures::Cut, ligatures::Sides, text_analyze,
+    PlacedGlyphItem, Result, cjk, ligatures::Cut, ligatures::Sides, line_shape, text_analyze,
 };
 use crate::text::{GLYPH_GENERATED, GLYPH_HIDDEN};
 use std::ops::Range;
@@ -66,8 +66,12 @@ pub(super) fn separate(left: &PlacedGlyphItem, right: &PlacedGlyphItem) -> bool 
 
 /// Width needed to start this unit. Unicode glue protects both sides
 /// from emergency wrapping, including the space attached to a word.
-pub(super) fn required_width(items: &[PlacedGlyphItem], at: usize) -> f32 {
-    let mut width = items[at].glyph.advance + items[at].kern;
+pub(super) fn required_width(
+    font: Option<&crate::text::FontSet>,
+    items: &[PlacedGlyphItem],
+    at: usize,
+) -> f32 {
+    let mut width = items[at].glyph.advance;
     for i in at + 1..items.len() {
         if items[i].mandatory_break
             || (separate(&items[i - 1], &items[i])
@@ -75,7 +79,7 @@ pub(super) fn required_width(items: &[PlacedGlyphItem], at: usize) -> f32 {
         {
             break;
         }
-        width += items[i].glyph.advance + items[i].kern;
+        width += items[i].glyph.advance + line_shape::kerning(font, items, i);
     }
     width
 }
@@ -182,8 +186,14 @@ impl FlowBuilder<'_> {
             let mut used = 0.;
             let mut soft = None;
             let mut end = cursor;
+            let font = self.font.as_deref();
             while end < items.len() {
                 let item = &items[end];
+                let kern = if end > cursor {
+                    line_shape::kerning(font, items, end)
+                } else {
+                    0.
+                };
                 if item.mandatory_break {
                     end += 1;
                     break;
@@ -194,7 +204,7 @@ impl FlowBuilder<'_> {
                 if end > cursor
                     && separate(&items[end - 1], item)
                     && item.glyph.boundaries & u32::from(crate::text::BOUNDARY_GLUE) == 0
-                    && used + required_width(items, end) > limit + 0.01
+                    && used + kern + required_width(font, items, end) > limit + 0.01
                 {
                     let line = Overflow {
                         start: cursor,
@@ -211,7 +221,7 @@ impl FlowBuilder<'_> {
                     }
                     break;
                 }
-                used += item.glyph.advance + item.kern;
+                used += item.glyph.advance + kern;
                 end += 1;
             }
             cursor = end;
@@ -292,7 +302,6 @@ impl FlowBuilder<'_> {
             }
             let mut hidden = template.clone();
             hidden.glyph.flags |= GLYPH_HIDDEN | GLYPH_GENERATED;
-            hidden.kern = 0.;
             hidden.glyph.advance = 0.;
             hidden.glyph.start = start;
             hidden.glyph.end = end;

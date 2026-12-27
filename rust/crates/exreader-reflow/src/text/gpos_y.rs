@@ -17,13 +17,13 @@ use skrifa::raw::tables::gpos::{
 };
 use skrifa::raw::tables::layout::{
     ChainedSequenceContext, Condition, CoverageTable, DeviceOrVariationIndex, LookupFlag,
-    ScriptList, SequenceContext, SequenceLookupRecord,
+    SequenceContext, SequenceLookupRecord,
 };
 use skrifa::raw::tables::variations::ItemVariationStore;
 use skrifa::raw::types::F2Dot14;
-use skrifa::{FontRef as SkrifaFontRef, GlyphId16, Tag};
+use skrifa::{FontRef as SkrifaFontRef, GlyphId16};
 
-use super::{ShapeFeature, ShapedGlyph, ot_tag, ot_tag_bytes};
+use super::{ShapeFeature, ShapedGlyph, ot_tag};
 
 const MAX_CONTEXT_DEPTH: usize = 8;
 
@@ -178,7 +178,7 @@ fn collect_active_lookups(
     let (Ok(script_list), Ok(feature_list)) = (gpos.script_list(), gpos.feature_list()) else {
         return out;
     };
-    let Some(lang_sys) = resolve_lang_sys(&script_list, script_tag, language_tag) else {
+    let Some(lang_sys) = super::script::lang_sys(&script_list, script_tag, language_tag) else {
         return out;
     };
     let f2dot14: Vec<F2Dot14> = norm_coords
@@ -266,48 +266,6 @@ fn collect_active_lookups(
     }
 
     out
-}
-
-fn resolve_lang_sys<'a>(
-    script_list: &ScriptList<'a>,
-    script_tag: u32,
-    language_tag: u32,
-) -> Option<skrifa::raw::tables::layout::LangSys<'a>> {
-    let mut candidates = Vec::with_capacity(3);
-    if script_tag != 0 {
-        candidates.push(Tag::new(&ot_tag_bytes(script_tag)));
-    }
-    candidates.push(Tag::new(b"DFLT"));
-    candidates.push(Tag::new(b"latn"));
-
-    let script = candidates
-        .into_iter()
-        .find_map(|tag| {
-            script_list
-                .script_records()
-                .iter()
-                .find(|r| r.script_tag() == tag)
-                .and_then(|r| r.script(script_list.offset_data()).ok())
-        })
-        .or_else(|| {
-            script_list
-                .script_records()
-                .first()
-                .and_then(|r| r.script(script_list.offset_data()).ok())
-        })?;
-
-    if language_tag != 0 {
-        let ltag = Tag::new(&ot_tag_bytes(language_tag));
-        if let Some(ls) = script
-            .lang_sys_records()
-            .iter()
-            .find(|r| r.lang_sys_tag() == ltag)
-            .and_then(|r| r.lang_sys(script.offset_data()).ok())
-        {
-            return Some(ls);
-        }
-    }
-    script.default_lang_sys().transpose().ok().flatten()
 }
 
 struct EvalCtx<'a> {

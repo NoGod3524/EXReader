@@ -103,7 +103,6 @@ impl FlowBuilder<'_> {
                 provider_break: None,
                 rtl: false,
                 changed_spelling: false,
-                kern: 0.0,
                 glyph: Glyph {
                     start: *source_start + byte,
                     end: *source_start + byte + ch.len_utf8(),

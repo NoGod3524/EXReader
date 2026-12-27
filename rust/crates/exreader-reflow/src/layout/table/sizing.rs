@@ -12,7 +12,9 @@ use crate::css::{
 };
 use crate::layout::floats::logical_sides;
 use crate::layout::orthogonal::UnitStyle;
-use crate::layout::{FlowBuilder, InlineAtom, PlacedGlyphItem, border_width, cjk, ruby};
+use crate::layout::{
+    FlowBuilder, InlineAtom, PlacedGlyphItem, border_width, cjk, line_shape, ruby,
+};
 use crate::text::{BOUNDARY_LINE, BidiAnalysis, WritingMode, text_analyze};
 
 use super::TableGrid;
@@ -267,7 +269,6 @@ fn measure_paragraph_intrinsic(
                     provider_break: None,
                     rtl: false,
                     changed_spelling: false,
-                    kern: 0.0,
                     glyph: crate::text::Glyph {
                         start: *offset,
                         end: *offset,
@@ -315,7 +316,6 @@ fn measure_paragraph_intrinsic(
                     provider_break: None,
                     rtl: false,
                     changed_spelling: false,
-                    kern: 0.0,
                     glyph: crate::text::Glyph {
                         start: 0,
                         end: 0,
@@ -357,7 +357,6 @@ fn measure_paragraph_intrinsic(
                     provider_break: None,
                     rtl: false,
                     changed_spelling: false,
-                    kern: 0.0,
                     glyph: crate::text::Glyph {
                         start: 0,
                         end: 0,
@@ -430,14 +429,14 @@ fn measure_paragraph_intrinsic(
     for it in &mut items {
         // A soft hyphen stays invisible unless the line breaks behind it.
         if it.glyph.codepoint == 0xad {
-            (it.glyph.advance, it.kern) = (0., 0.);
+            it.glyph.advance = 0.;
         }
     }
     let font = builder.font.as_deref();
     let width = |items: &[PlacedGlyphItem]| {
         let used = items.iter().rposition(|it| !it.is_space);
         used.map_or(0., |last| {
-            cjk::line_width(&items[..=last], font, f32::INFINITY, false) - items[0].kern
+            cjk::line_width(&items[..=last], font, f32::INFINITY, false)
         })
     };
     // Unwrapped lines add up in double precision, and broken ones do not.
@@ -445,9 +444,10 @@ fn measure_paragraph_intrinsic(
         let used = line.iter().rposition(|it| !it.is_space);
         let used = &line[..used.map_or(0, |last| last + 1)];
         let compressed = cjk::finish(used, font, f32::INFINITY, false);
-        let glyphs = compressed.as_deref().unwrap_or(used).iter().enumerate();
+        let line = compressed.as_deref().unwrap_or(used);
+        let glyphs = line.iter().enumerate();
         glyphs
-            .map(|(i, it)| f64::from(it.glyph.advance + if i > 0 { it.kern } else { 0. }))
+            .map(|(i, it)| f64::from(it.glyph.advance + line_shape::kerning(font, line, i)))
             .sum()
     };
     let [x, inset] = around;

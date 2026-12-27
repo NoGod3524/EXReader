@@ -2127,7 +2127,6 @@ struct PlacedGlyphItem {
     /// Base direction of the paragraph.
     rtl: bool,
     changed_spelling: bool,
-    kern: f32,
     glyph: Glyph,
     break_ok: bool,
     mandatory_break: bool,
@@ -4096,7 +4095,6 @@ impl<'a> FlowBuilder<'a> {
                         provider_break: None,
                         rtl: false,
                         changed_spelling: false,
-                        kern: 0.0,
                         glyph: Glyph {
                             start: *offset,
                             end: *offset,
@@ -4145,7 +4143,6 @@ impl<'a> FlowBuilder<'a> {
                         provider_break: None,
                         rtl: false,
                         changed_spelling: false,
-                        kern: 0.0,
                         glyph: Glyph {
                             start: s_off,
                             end: s_off,
@@ -4502,7 +4499,12 @@ impl<'a> FlowBuilder<'a> {
                         0.0
                     }
                 } else {
-                    glyph.advance + items[end].kern
+                    let kern = if end > cursor {
+                        line_shape::kerning(self.font.as_deref(), &items, end)
+                    } else {
+                        0.
+                    };
+                    glyph.advance + kern
                 };
                 // Overflow anywhere in a glued unit moves the whole unit. A
                 // later combining mark may have nonzero advance.
@@ -4747,9 +4749,13 @@ impl<'a> FlowBuilder<'a> {
                 _ if idx >= tail_at => u32::from(rtl),
                 level => level,
             };
-            // Reorder visual items using UAX #9 L2 levels.
-            let order = visual_order(visual_slice, line_level);
-            let line_advance: f32 = visual_slice.iter().map(|i| i.glyph.advance + i.kern).sum();
+            let levels = cluster_levels(visual_slice, line_level);
+            let line_level = |idx: usize| levels[idx];
+            let order = visual_order(visual_slice, &levels);
+            let font = self.font.as_deref();
+            let line_advance: f32 = (visual_slice.iter().enumerate())
+                .map(|(i, it)| it.glyph.advance + line_shape::kerning(font, visual_slice, i))
+                .sum();
             let slack = (max_extent - line_advance).max(0.0);
             let is_last_line = if hyphen::inserted_hyphen(&items[end - 1]) {
                 false
@@ -4892,6 +4898,7 @@ impl<'a> FlowBuilder<'a> {
             let mut l_start = usize::MAX;
             let mut l_end = 0usize;
 
+            let mut left: Option<Glyph> = None;
             for &idx in &order {
                 let it = &visual_slice[idx];
                 if let Some((img_node, res, iw, ih, ph, _)) = it.image_box {
@@ -4920,7 +4927,9 @@ impl<'a> FlowBuilder<'a> {
                 g.bidi_level = line_level(idx);
                 g.page = self.page;
                 ruby::hide(&mut g);
-                pen += it.kern;
+                if let (Some(font), Some(left)) = (&self.font, left.replace(g)) {
+                    pen += font.line_kerning(&left, &g);
+                }
                 if vertical {
                     g.x = if g.flags & GLYPH_SIDEWAYS != 0 {
                         sideways
@@ -5129,7 +5138,10 @@ impl<'a> FlowBuilder<'a> {
         } else {
             Vec::new()
         };
-        let script = |i: usize| line_shape::script_of(u32::from(chars[i].1));
+        let script = |i: usize| crate::text::script_of(u32::from(chars[i].1));
+        // Separators such as U+2028 end a line within the text.
+        let ends_line =
+            |at: usize| at < paragraph.len() && boundaries[at] & BOUNDARY_MANDATORY != 0;
         let mut i = 0;
         while i < chars.len() {
             let local_b = chars[i].0;
@@ -5208,16 +5220,15 @@ impl<'a> FlowBuilder<'a> {
                     orientation.is_some_and(|o| !matches!(o, ColumnOrientation::Rotated));
                 // A tab is as wide as four spaces.
                 let slice = if tab { " " } else { slice };
-                let (mut shaped, mut kern) =
-                    line_shape::shape_for_line(font, face_idx, slice, &opts, upright)?;
+                let mut shaped = line_shape::shape_for_line(font, face_idx, slice, &opts, upright)?;
                 if let Some(ColumnOrientation::Alternate(_)) = orientation {
                     let rotated = line_shape::shape_for_line(font, face_idx, slice, &opts, false)?;
                     if shaped
                         .iter()
                         .map(|g| g.glyph)
-                        .eq(rotated.0.iter().map(|g| g.glyph))
+                        .eq(rotated.iter().map(|g| g.glyph))
                     {
-                        (shaped, kern) = rotated;
+                        shaped = rotated;
                         upright = false;
                     }
                 }
@@ -5258,21 +5269,19 @@ impl<'a> FlowBuilder<'a> {
                         flags |= GLYPH_SIDEWAYS;
                     }
                     let adv = if upright { -sg.advance_y } else { sg.advance_x }.max(0.)
-                        * if tab { 4. } else { 1. }
-                        + run.style.letter_spacing;
+                        * if tab { 4. } else { 1. };
                     let (mut offset_x, mut offset_y) = (sg.offset_x, sg.offset_y);
                     if upright
-                        && let Some((x, y)) =
-                            font.vertical_origin(face_idx, sg.glyph, run.style.font_size)
+                        && let Some(metrics) =
+                            font.column_glyph(face_idx, sg.glyph, run.style.font_size)
                     {
-                        offset_x += x;
-                        offset_y += y;
+                        offset_x += metrics.origin[0];
+                        offset_y += metrics.origin[1];
                     }
                     out.push(PlacedGlyphItem {
                         provider_break: None,
                         rtl: false,
                         changed_spelling: false,
-                        kern: kern.get(gi).copied().unwrap_or_default(),
                         glyph: Glyph {
                             start: src_s,
                             end: src_e,
@@ -5280,7 +5289,7 @@ impl<'a> FlowBuilder<'a> {
                             glyph,
                             x: 0.0,
                             baseline: 0.0,
-                            advance: adv.max(0.0),
+                            advance: adv,
                             size: run.style.font_size,
                             page: self.page,
                             node: run.node,
@@ -5302,7 +5311,7 @@ impl<'a> FlowBuilder<'a> {
                         // break. Splitting here would reshape it on both lines.
                         break_ok: (b_flag & BOUNDARY_LINE) != 0
                             && (gi == 0 || shaped[gi - 1].start != sg.start),
-                        mandatory_break: (b_flag & BOUNDARY_MANDATORY) != 0 && ch_here == '\n',
+                        mandatory_break: ends_line(para_start + byte_end_in_run),
                         is_space: ch_here == ' ' || ch_here == '\t',
                         no_start: is_kinsoku_no_start(ch_here),
                         no_end: is_kinsoku_no_end(ch_here),
@@ -5326,7 +5335,6 @@ impl<'a> FlowBuilder<'a> {
                         provider_break: None,
                         rtl: false,
                         changed_spelling: false,
-                        kern: 0.0,
                         glyph: Glyph {
                             start: src_s,
                             end: src_e,
@@ -5352,7 +5360,7 @@ impl<'a> FlowBuilder<'a> {
                             bidi_level: bidi.line_level(scalar_base + i + nth),
                         },
                         break_ok: (b_flag & BOUNDARY_LINE) != 0,
-                        mandatory_break: (b_flag & BOUNDARY_MANDATORY) != 0 && ch_here == '\n',
+                        mandatory_break: ends_line(b_idx + ch_here.len_utf8()),
                         is_space: ch_here == ' ' || ch_here == '\t',
                         no_start: is_kinsoku_no_start(ch_here),
                         no_end: is_kinsoku_no_end(ch_here),
@@ -5376,6 +5384,9 @@ impl<'a> FlowBuilder<'a> {
                 end += 1;
                 g.cluster_end += 1;
             }
+        }
+        if self.font.is_some() {
+            line_shape::track(&mut out[first_item..], run.style.letter_spacing);
         }
         // Only the first glyph of a shaped cluster owns its boundaries.
         for i in first_item + 1..out.len() {
@@ -5519,67 +5530,48 @@ fn border_style_flags(style: BorderStyle) -> u32 {
     }
 }
 
-/// Items of a line from left to right. Removed controls have no place there
-/// and keep their source ranges at the end.
-fn visual_order(items: &[PlacedGlyphItem], level_of: impl Fn(usize) -> u32) -> Vec<usize> {
-    let (mut order, removed): (Vec<usize>, Vec<usize>) =
-        (0..items.len()).partition(|&i| level_of(i) != u32::MAX);
-    reorder_levels(&mut order, &level_of);
-    keep_clusters(&mut order, items, level_of);
-    order.extend(removed);
-    order
+/// Level of every item in a line. All glyphs of a cluster share the level of
+/// its first visible one.
+fn cluster_levels(items: &[PlacedGlyphItem], level_of: impl Fn(usize) -> u32) -> Vec<u32> {
+    let mut levels = Vec::with_capacity(items.len());
+    for cluster in items.chunk_by(|a, b| !hyphen::separate(a, b)) {
+        let range = levels.len()..levels.len() + cluster.len();
+        let level = range
+            .clone()
+            .map(&level_of)
+            .find(|&level| level != u32::MAX);
+        levels.resize(range.end, level.unwrap_or(u32::MAX));
+    }
+    levels
 }
 
-/// Unshaped marks follow their base in reversed text as well. Shaped runs
-/// were already arranged for the visual direction.
-fn keep_clusters(order: &mut [usize], items: &[PlacedGlyphItem], level_of: impl Fn(usize) -> u32) {
-    let glyph = |i: usize| &items[i].glyph;
-    for run in order.chunk_by_mut(|&a, &b| {
-        a.abs_diff(b) == 1
-            && !hyphen::separate(&items[a.min(b)], &items[a.max(b)])
-            && (glyph(a).flags | glyph(b).flags) & GLYPH_SHAPED == 0
-    }) {
-        if level_of(run[0]) & 1 == 1 {
-            run.reverse();
-        }
-    }
-}
-
-fn reorder_levels(order: &mut [usize], level_of: impl Fn(usize) -> u32) {
-    if order.len() <= 1 {
-        return;
-    }
-    let mut max_lv = 0u32;
-    let mut min_odd = u32::MAX;
-    for &idx in order.iter() {
-        let lv = level_of(idx);
-        if lv > max_lv {
-            max_lv = lv;
-        }
-        if (lv & 1) == 1 && lv < min_odd {
-            min_odd = lv;
-        }
-    }
-    if min_odd == u32::MAX {
-        return;
-    }
-    let mut lv = max_lv;
-    while lv >= min_odd {
-        let mut i = 0usize;
-        while i < order.len() {
-            if level_of(order[i]) >= lv {
-                let s = i;
-                while i < order.len() && level_of(order[i]) >= lv {
-                    i += 1;
+/// Items of a line from left to right by UAX #9 L2. The glyphs of a cluster
+/// keep their order. Removed controls have no place in the line and keep their
+/// source ranges at the end.
+fn visual_order(items: &[PlacedGlyphItem], levels: &[u32]) -> Vec<usize> {
+    let mut start = 0;
+    let (mut clusters, removed): (Vec<_>, Vec<_>) = items
+        .chunk_by(|a, b| !hyphen::separate(a, b))
+        .map(|cluster| {
+            let range = start..start + cluster.len();
+            start = range.end;
+            range
+        })
+        .partition(|range| levels[range.start] != u32::MAX);
+    let level = |range: &std::ops::Range<usize>| levels[range.start];
+    let odd = clusters
+        .iter()
+        .map(level)
+        .filter(|level| level & 1 == 1)
+        .min();
+    if let (Some(low), Some(high)) = (odd, clusters.iter().map(level).max()) {
+        for limit in (low..=high).rev() {
+            for run in clusters.chunk_by_mut(|a, b| (level(a) >= limit) == (level(b) >= limit)) {
+                if level(&run[0]) >= limit {
+                    run.reverse();
                 }
-                order[s..i].reverse();
-            } else {
-                i += 1;
             }
         }
-        if lv == 0 {
-            break;
-        }
-        lv -= 1;
     }
+    clusters.into_iter().chain(removed).flatten().collect()
 }

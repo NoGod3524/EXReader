@@ -89,8 +89,7 @@ impl Display {
             [opts.context_before, opts.context_after] = context;
         }
         opts.control = control;
-        let (shaped, kern) =
-            line_shape::shape_for_line(font, g.font_index, &self.text, &opts, false)?;
+        let shaped = line_shape::shape_for_line(font, g.font_index, &self.text, &opts, false)?;
         let spacing = builder.source.style(g.node).letter_spacing;
         let map = super::text_analyze(&self.text)?;
         let whole = |at: &usize| map.get(*at).is_none_or(|b| b & BOUNDARY_GRAPHEME != 0);
@@ -135,14 +134,14 @@ impl Display {
             target.glyph = line_shape::painted(font, g.font_index, &self.text, &shaped, i);
             target.offset_x = sg.offset_x;
             target.offset_y = sg.offset_y;
-            target.advance = (sg.advance_x.max(0.) + spacing).max(0.);
+            target.advance = sg.advance_x.max(0.);
             item.break_ok = target.boundaries & u32::from(BOUNDARY_LINE) != 0;
-            item.kern = kern.get(i).copied().unwrap_or_default();
             item.is_space = ch == ' ';
             item.no_start = is_kinsoku_no_start(ch);
             item.no_end = is_kinsoku_no_end(ch);
             out.push(item);
         }
+        line_shape::track(&mut out, spacing);
         builder.protect_spaces(&mut out, "");
         Ok(out)
     }
@@ -202,7 +201,7 @@ impl FlowBuilder<'_> {
         let base = run[0].glyph.start;
         let end = run[run.len() - 1].glyph.end;
         let [start, point, finish] = cut.source;
-        let script = |cp: u32| line_shape::script_of(cp);
+        let script = crate::text::script_of;
         let own = line_shape::scalars(run).find_map(script);
         let foreign = |ch: char| {
             script(u32::from(ch)).is_some_and(|s| Some(s) != own)

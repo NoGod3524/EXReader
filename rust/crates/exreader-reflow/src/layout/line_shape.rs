@@ -2,11 +2,12 @@
 //! Shaping at a line boundary. Pair positioning, cursive attachments and
 //! contextual forms on either side of an emergency break are independent.
 use super::{Control, Direction, FlowBuilder, PlacedGlyphItem, Result, ShapeOptions};
-use crate::text::{GLYPH_BOLD, GLYPH_GENERATED, GLYPH_ITALIC, GLYPH_SIDEWAYS, GLYPH_VERTICAL};
+use crate::text::{
+    GLYPH_BOLD, GLYPH_GENERATED, GLYPH_ITALIC, GLYPH_SIDEWAYS, GLYPH_VERTICAL, script_of,
+};
 
-/// Shape a single layout run. The second vector is empty or contains a
-/// horizontal pixel adjustment to apply before each glyph for legacy kerning.
-/// Ignore this adjustment on the first glyph of a new line.
+/// Shape a single layout run. The second vector is empty or contains the
+/// horizontal movement before each glyph for pairs of a `kern` table.
 pub fn shape_run(
     font: &crate::text::FontSet,
     face: usize,
@@ -88,10 +89,10 @@ pub fn shape_run(
         plain.features = &features;
         shaped = font.shape_for_layout(face, text, &plain, false)?;
     }
-    let kern = if vertical || rtl {
+    let kern = if vertical {
         Vec::new()
     } else {
-        font.take_legacy_kerning(face, options.font_size, &mut shaped)?
+        font.run_kerning(face, text, options, &shaped)
     };
     if !font.uses_layout_tables(face) {
         for g in &mut shaped {
@@ -124,32 +125,32 @@ pub fn shape_run(
 
 /// Fit both the original paragraph and reshaped line fragments on the
 /// same grid. Keep raw run shaping available to callers with their own scaler.
+/// Kerning is part of the advances of a font with layout tables. Pairs of
+/// other fonts are looked up where their glyphs meet in a line.
 pub(super) fn shape_for_line(
     font: &crate::text::FontSet,
     face: usize,
     text: &str,
     options: &ShapeOptions<'_>,
     vertical: bool,
-) -> Result<(Vec<crate::text::ShapedGlyph>, Vec<f32>)> {
-    let (mut shaped, mut kern) = shape_run(font, face, text, options, vertical)?;
+) -> Result<Vec<crate::text::ShapedGlyph>> {
+    let layout = font.uses_layout_tables(face);
+    let (mut shaped, kern) = if layout {
+        shape_run(font, face, text, options, vertical)?
+    } else {
+        (
+            font.unshaped_run(face, text, options, vertical)?,
+            Vec::new(),
+        )
+    };
     if !vertical {
         let bold = options.style_flags & GLYPH_BOLD != 0;
         font.fit_painted_advances(face, options.font_size, bold, &mut shaped)?;
-        // OpenType runs include pair adjustments in the preceding advance.
-        if font.uses_layout_tables(face) {
-            for (glyph, shift) in shaped.iter_mut().zip(kern.drain(..).skip(1)) {
-                glyph.advance_x += shift;
-            }
+        for (glyph, shift) in shaped.iter_mut().zip(kern.into_iter().skip(1)) {
+            glyph.advance_x += shift;
         }
     }
-    Ok((shaped, kern))
-}
-
-/// The script which shaping of a scalar needs, unless it adapts to others.
-pub(super) fn script_of(codepoint: u32) -> Option<icu_properties::props::Script> {
-    use icu_properties::{CodePointMapData, props::Script};
-    let script = CodePointMapData::<Script>::new().get32(codepoint);
-    (!matches!(script, Script::Common | Script::Inherited | Script::Unknown)).then_some(script)
+    Ok(shaped)
 }
 
 /// The nearest scalar which decides on the joining form of a neighbour.
@@ -237,6 +238,36 @@ pub(super) fn runs<'a>(
         }
         joined
     })
+}
+
+/// Letter spacing follows the last glyph of every visible cluster.
+pub(super) fn track(items: &mut [PlacedGlyphItem], spacing: f32) {
+    if spacing == 0. {
+        return;
+    }
+    for at in 0..items.len() {
+        let ends = (items.get(at + 1)).is_none_or(|next| super::hyphen::separate(&items[at], next));
+        let glyph = &mut items[at].glyph;
+        if ends && glyph.flags & crate::text::GLYPH_HIDDEN == 0 {
+            glyph.advance = (glyph.advance + spacing).max(0.);
+        }
+    }
+}
+
+/// Kerning in front of the item `at` if it follows its neighbour in a line.
+pub(super) fn kerning(
+    font: Option<&crate::text::FontSet>,
+    items: &[PlacedGlyphItem],
+    at: usize,
+) -> f32 {
+    let (Some(font), Some(left)) = (font, at.checked_sub(1)) else {
+        return 0.;
+    };
+    let (left, right) = (&items[left].glyph, &items[at].glyph);
+    if (left.flags | right.flags) & super::ruby::GLYPH_RUBY != 0 {
+        return 0.;
+    }
+    font.line_kerning(left, right)
 }
 
 impl FlowBuilder<'_> {
@@ -334,7 +365,7 @@ impl FlowBuilder<'_> {
         };
         opts.style_flags = base.flags & (GLYPH_BOLD | GLYPH_ITALIC);
         opts.control = control;
-        let (glyphs, _) = shape_run(font, base.font_index, text, &opts, vertical)?;
+        let glyphs = shape_for_line(font, base.font_index, text, &opts, vertical)?;
         let mut replacement = Vec::new();
         for sg in glyphs {
             let mut item = items[start].clone();
@@ -351,11 +382,9 @@ impl FlowBuilder<'_> {
             } else {
                 sg.advance_x
             }
-            .round()
             .max(0.);
             if !replacement.is_empty() {
                 item.break_ok = false;
-                item.kern = 0.;
             }
             replacement.push(item);
         }

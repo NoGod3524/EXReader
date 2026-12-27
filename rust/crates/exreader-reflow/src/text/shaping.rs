@@ -102,6 +102,10 @@ mod tests {
 
     #[test]
     fn edits_reuse_a_plan_across_run_cache_misses() {
+        // Layout only shapes text in fonts with layout tables.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../bindings/assets/NotoSans-Regular.ttf");
+        let font = || FontSet::open(&path).unwrap();
         let face = Arc::new(font());
         let mut doc = EditDoc::new("Draft", &["Coffee", "Trailer"]);
         let id = doc.blocks()[0].id;

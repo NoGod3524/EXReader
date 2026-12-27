@@ -237,7 +237,10 @@ fn in_place_multi_block_disjoint_transaction_and_anchors() {
 
 #[test]
 fn text_change_before_a_reorder_is_shaped_only_once() {
-    let f = font();
+    // Layout only shapes text in fonts with layout tables.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = path.join("../../../bindings/assets/NotoSans-Regular.ttf");
+    let f = Arc::new(FontSet::open(path).unwrap());
     let doc = model(30);
     let mut p = pager(&doc, &f);
     let old_stats = p.reflow_statistics();
