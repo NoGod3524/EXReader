@@ -86,7 +86,7 @@ impl FontSet {
     }
 
     /// The movement of the pen before each glyph of a horizontal run in
-    /// logical order, or nothing without kerning.
+    /// logical order, or nothing if there are no pairs.
     pub(crate) fn run_kerning(
         &self,
         index: usize,
@@ -120,7 +120,7 @@ impl FontSet {
             let class = classes.as_ref().map_or(0, |c| c.get(id));
             layout && (class == 3 || (class == 0 && g.advance_x == 0.))
         };
-        let mut kern = Vec::new();
+        let mut kern = vec![0.; shaped.len()];
         let mut left: Option<usize> = None;
         for (i, glyph) in shaped.iter().enumerate() {
             if glyph.flags & GLYPH_HIDDEN != 0 {
@@ -132,11 +132,7 @@ impl FontSet {
             }
             if let Some(left) = left.replace(i) {
                 let pair = [shaped[left].glyph, glyph.glyph];
-                let shift = self.pair_kerning(index, options.font_size, pair);
-                if shift != 0. {
-                    kern.resize(shaped.len(), 0.);
-                    kern[left + 1] = shift;
-                }
+                kern[left + 1] = self.pair_kerning(index, options.font_size, pair);
             }
         }
         kern
