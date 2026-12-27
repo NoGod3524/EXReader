@@ -280,7 +280,10 @@ impl FlowBuilder<'_> {
             .collect();
         let resolved = BidiAnalysis::analyze(&display, style.direction)?;
         for (g, s) in Arc::make_mut(items).iter_mut().zip(resolved.scalars()) {
-            g.glyph.bidi_level = s.level;
+            // The placeholder of a deletion follows the text around it.
+            if g.glyph.codepoint != 0 {
+                g.glyph.bidi_level = s.level;
+            }
         }
         Ok(Some(if resolved.base_level(0) == 1 {
             super::Direction::Rtl
@@ -388,7 +391,14 @@ impl FlowBuilder<'_> {
                 return Ok(Vec::new());
             }
             let mut hidden = template.clone();
-            hidden.glyph.flags |= GLYPH_HIDDEN | GLYPH_GENERATED;
+            hidden.glyph.flags =
+                (hidden.glyph.flags & !crate::text::GLYPH_MISSING) | GLYPH_HIDDEN | GLYPH_GENERATED;
+            hidden.glyph.boundaries = u32::from(crate::text::BOUNDARY_GRAPHEME);
+            let index = hidden.glyph.font_index;
+            if let Some(font) = (self.font.as_ref()).filter(|font| font.uses_layout_tables(index)) {
+                hidden.glyph.glyph = font.nominal_glyph(index, 0x200b);
+                hidden.glyph.flags |= crate::text::GLYPH_SHAPED;
+            }
             hidden.glyph.advance = 0.;
             hidden.glyph.start = start;
             hidden.glyph.end = end;
@@ -689,11 +699,15 @@ impl FlowBuilder<'_> {
             };
             let reshaped = self.reshape_break(items, cursor, &cut, dash, control)?;
             let spliced = reshaped.is_none();
-            let (range, mut before, after) = match reshaped {
+            let (range, mut before, mut after) = match reshaped {
                 Some(sides) => sides,
                 None if left.inside || mid.inside || right.inside => continue,
                 None => self.splice_break(items, &cut, dash, control)?,
             };
+            let rtl = items[anchor].rtl;
+            for item in before.iter_mut().chain(&mut after) {
+                item.rtl = rtl;
+            }
             let Some(hyphen) = before.last_mut() else {
                 continue;
             };
@@ -712,6 +726,10 @@ impl FlowBuilder<'_> {
                 continue;
             }
             let split = range.start + before.len();
+            if range.start == cursor {
+                // The line still starts at the same opportunity.
+                before[0].glyph.boundaries = items[cursor].glyph.boundaries;
+            }
             before.extend(after);
             let start = range.start;
             let items = Arc::make_mut(items);
@@ -726,7 +744,9 @@ impl FlowBuilder<'_> {
             }
             if dictionary.rewrites() {
                 let first = split - usize::from(items[split - 1].changed_spelling);
-                self.rescan_hyphen(items, cursor, first..split + 1, control)?;
+                let deleted = items.get(split).is_some_and(|it| it.glyph.codepoint == 0);
+                let last = (split + 1 + usize::from(deleted)).min(items.len());
+                self.rescan_hyphen(items, cursor, first..last, control)?;
             }
             return Ok(Some(split));
         }
@@ -742,7 +762,9 @@ impl FlowBuilder<'_> {
         control: Option<&Control<'_>>,
     ) -> Result<()> {
         let end = (range.end + 8).min(items.len());
-        let line = self.scalars(items, cursor..end, control);
+        let mut line = self.scalars(items, cursor..end, control);
+        // Deleted text has no part in the displayed spelling.
+        line.retain(|scalar| scalar.ch != '\0');
         let text: String = line.iter().map(|s| s.ch).collect();
         let map = text_analyze(&text)?;
         let mut head = text.len();

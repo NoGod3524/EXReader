@@ -254,7 +254,12 @@ impl FlowBuilder<'_> {
         right.generated(&cut.choice.after, point, finish);
         right.original(&text[finish - base..], finish);
         let context = line_shape::joining(line_shape::scalars(&items[high..]));
-        let mut after = right.shape(self, run, anchor, [0, context], control)?;
+        let mut after = Vec::new();
+        if cut.choice.after.is_empty() {
+            // Deleted text still belongs to its line.
+            after = self.replacement(anchor, "", point, finish, control)?;
+        }
+        after.extend(right.shape(self, run, anchor, [0, context], control)?);
         if point == finish {
             // An insertion shares the source cluster of the text behind it.
             let inserted = |it: &&mut PlacedGlyphItem| it.glyph.cluster_start == point;

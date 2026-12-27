@@ -4575,12 +4575,16 @@ impl<'a> FlowBuilder<'a> {
                     forced_break = true;
                     break;
                 }
-                if items[end].mandatory_break {
+                let glyph = &items[end].glyph;
+                // A hyphen which was planned for another line can be too wide.
+                let planned = end > cursor
+                    && glyph.flags & crate::text::GLYPH_GENERATED != 0
+                    && extent + glyph.advance > max_extent;
+                if items[end].mandatory_break && !planned {
                     end += 1;
                     forced_break = true;
                     break;
                 }
-                let glyph = &items[end].glyph;
                 // A horizontal group is indivisible. Count its advance at the
                 // leading boundary when fitting and at its tail when painting.
                 let adv = if glyph.flags & GLYPH_COMBINED != 0 {
@@ -4863,11 +4867,10 @@ impl<'a> FlowBuilder<'a> {
                 .map(|(i, it)| it.glyph.advance + line_shape::kerning(font, visual_slice, i))
                 .sum();
             let slack = (max_extent - line_advance).max(0.0);
-            let is_last_line = if hyphen::inserted_hyphen(&items[end - 1]) {
-                false
-            } else {
-                (end >= items.len() && !mode.soft) || forced_break
-            };
+            let last = &items[end - 1];
+            let hyphenated =
+                last.mandatory_break && last.glyph.flags & crate::text::GLYPH_GENERATED != 0;
+            let is_last_line = !hyphenated && ((end >= items.len() && !mode.soft) || forced_break);
             let leading_indent = if rtl { 0.0 } else { indent };
             let align_shift = match block_st.text_align {
                 TextAlign::Right => slack,
