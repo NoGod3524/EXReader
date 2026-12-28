@@ -646,7 +646,12 @@ static exr_status measure(flow *f, exr_table_cursor *t) {
           else if(exact) {
             exr_layout_free(c->layout);c->layout=NULL;local.measure_height=1;
             status=exr_flow_unit(&local,c->node,cell_width(t,c),&c->layout,&c->height);
-            tall=1;
+            if(status==EXR_OK && c->height<=full_room+.01f) {
+              /* Only an empty block was left. Such a row is not split, and
+                 needs the glyphs of the whole cell. */
+              exr_layout_free(c->layout);c->layout=NULL;local.measure_height=0;
+              status=exr_flow_unit(&local,c->node,cell_width(t,c),&c->layout,&c->height);
+            } else tall=1;
           } else c->height=fmaxf(c->height,full_room+1);
         }
       }
@@ -674,7 +679,7 @@ static exr_status measure(flow *f, exr_table_cursor *t) {
       c->baseline=c->layout->has_baseline ? c->layout->first_baseline : c->content_bottom;
       if(style.vertical_align==EXR_CELL_BASELINE) t->baselines[c->row]=fmaxf(t->baselines[c->row],c->baseline);
     }
-    if(probe && exact) {
+    if(probe && exact && !f->defer_tall_rows) {
       float minimum=0;
       if(c->rowspan==1) t->heights[c->row]=fmaxf(t->heights[c->row],c->height);
       for(j=t->row;j<t->end;j++) minimum+=t->heights[j];

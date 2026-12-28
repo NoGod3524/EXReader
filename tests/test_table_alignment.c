@@ -122,7 +122,31 @@ static void pages(void) {
   }
   exr_layout_free(whole); exr_document_free(d);
 }
+/* An empty heading ends the first fragment of its cell early, although the
+   complete cell fits. The row is neither split nor left without glyphs. */
+static void empty_heading(void) {
+  static const char *const align[]={"vertical-align:middle","vertical-align:bottom"};
+  for(size_t i=0;i<2;i++) {
+    const exr_attribute style={"style",align[i]};
+    const exr_node_input nodes[]={
+      {EXR_NODE_DOCUMENT,SIZE_MAX,NULL,NULL,NULL,0},
+      {EXR_NODE_CHAPTER,0,"http://www.w3.org/1999/xhtml|body",NULL,NULL,0},
+      {EXR_NODE_TABLE,1,"http://www.w3.org/1999/xhtml|table",NULL,NULL,0},
+      {EXR_NODE_ROW,2,"http://www.w3.org/1999/xhtml|tr",NULL,NULL,0},
+      {EXR_NODE_CELL,3,"http://www.w3.org/1999/xhtml|td",NULL,&style,1},
+      {EXR_NODE_TEXT,4,NULL,"A",NULL,0},
+      {EXR_NODE_HEADING,4,"http://www.w3.org/1999/xhtml|h1",NULL,NULL,0}};
+    const exr_chapter_input chapter={"cell","cell.xhtml",1,1};
+    const exr_document_input input={"cell",nodes,sizeof(nodes)/sizeof(*nodes),&chapter,1,NULL,0};
+    exr_document *d=NULL; exr_layout *l; size_t pages,glyphs,boxes; const exr_box *cell;
+    OK(exr_document_create(&input,&d,&error)); l=layout(d);
+    exr_layout_pages(l,&pages); exr_layout_glyphs(l,&glyphs); cell=exr_layout_boxes(l,&boxes);
+    CHECK(pages==1 && glyphs==1 && boxes==1);
+    CHECK(cell->kind==EXR_BOX_CELL && cell->height<40);
+    exr_layout_free(l); exr_document_free(d);
+  }
+}
 int main(int argc,char **argv) {
   char path[4096]; CHECK(argc==2); directory=argv[1]; snprintf(path,sizeof(path),"%s/fonts/primary.ttf",directory); OK(exr_font_open(path,&font,&error));
-  modes(); baseline(); inheritance(); vertical(); pages(); exr_font_free(font); printf("%u table alignment checks passed\n",checks); return 0;
+  modes(); baseline(); inheritance(); vertical(); pages(); empty_heading(); exr_font_free(font); printf("%u table alignment checks passed\n",checks); return 0;
 }
