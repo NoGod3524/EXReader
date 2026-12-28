@@ -4,7 +4,7 @@
 
 use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
 use exreader_core::fixed::FixedPage;
-use hayro_syntax::object::{Array, Dict, Name, Object, ObjectIdentifier};
+use hayro_syntax::object::{Dict, FromBytes, Number, Object};
 use hayro_syntax::xref::XRef;
 
 use crate::encoding::decode_pdf_text_string;
@@ -80,7 +80,7 @@ struct LabelTree<'a, 'c> {
     key: Option<usize>,
     remaining: usize,
     nodes: usize,
-    path: Vec<ObjectIdentifier>,
+    path: Vec<*const [u8]>,
     start: u64,
     prefix: String,
     style: Option<u8>,
@@ -92,36 +92,30 @@ impl LabelTree<'_, '_> {
             return Err(Error::limit("Invalid or oversized PDF PageLabels tree"));
         }
         self.nodes += 1;
-        if let Some(id) = dict.obj_id() {
-            if self.path.contains(&id) {
-                return Err(Error::format("Cyclic PDF PageLabels tree"));
-            }
-            self.path.push(id);
+        // Inline child dictionaries share their enclosing object's number.
+        // The backing slice identifies the individual node, even in that case.
+        let node = std::ptr::from_ref(dict.data());
+        if self.path.contains(&node) {
+            return Err(Error::format("Cyclic PDF PageLabels tree"));
         }
-
+        self.path.push(node);
         let res = self.visit_inner(dict, depth);
-        if dict.obj_id().is_some() {
-            self.path.pop();
-        }
+        self.path.pop();
         res
     }
 
     fn visit_inner(&mut self, dict: &Dict<'_>, depth: usize) -> Result<Option<usize>> {
-        let nums = dict.get::<Array<'_>>(b"Nums");
-        let kids = dict.get::<Array<'_>>(b"Kids");
-        let has_nums = dict.contains_key(b"Nums");
-        let has_kids = dict.contains_key(b"Kids");
-        if has_nums == has_kids {
+        let nums = optional_entry(dict, b"Nums")?;
+        let kids = optional_entry(dict, b"Kids")?;
+        if nums.is_some() == kids.is_some() {
             return Err(Error::format("Invalid PDF PageLabels node"));
         }
 
         let mut low: Option<usize> = None;
-        if let Some(nums) = nums {
+        if let Some(Object::Array(nums)) = nums {
             let mut iter = nums.iter::<Object<'_>>();
             let mut resolved = 0;
-            let mut saw_any = false;
             while let Some(key_obj) = iter.next() {
-                saw_any = true;
                 let index = parse_page_key(&key_obj, self.pages.len())?;
                 let val_obj = iter
                     .next()
@@ -135,12 +129,12 @@ impl LabelTree<'_, '_> {
                     low = Some(index);
                 }
             }
-            if !saw_any || resolved != nums.raw_iter().count() {
+            if resolved == 0 || nums.raw_iter().nth(resolved).is_some() {
                 return Err(Error::format(
                     "Empty or incomplete PDF PageLabels /Nums array",
                 ));
             }
-        } else if let Some(kids) = kids {
+        } else if let Some(Object::Array(kids)) = kids {
             let mut resolved = 0;
             for kid in kids.iter::<Object<'_>>() {
                 resolved += 1;
@@ -152,7 +146,7 @@ impl LabelTree<'_, '_> {
                     low = child_low;
                 }
             }
-            if resolved == 0 || resolved != kids.raw_iter().count() {
+            if resolved == 0 || kids.raw_iter().nth(resolved).is_some() {
                 return Err(Error::format(
                     "Empty or incomplete PDF PageLabels /Kids array",
                 ));
@@ -161,16 +155,19 @@ impl LabelTree<'_, '_> {
             return Err(Error::format("Malformed PDF PageLabels array"));
         }
 
-        if dict.contains_key(b"Limits") {
-            let limits = dict
-                .get::<Array<'_>>(b"Limits")
+        if let Some(value) = optional_entry(dict, b"Limits")? {
+            let limits = value
+                .into_array()
                 .ok_or_else(|| Error::format("Invalid PDF PageLabels /Limits"))?;
-            let items: Vec<Object<'_>> = limits.iter::<Object<'_>>().collect();
-            if items.len() != 2 {
+            let mut items = limits.iter::<Object<'_>>();
+            let (Some(a), Some(b)) = (items.next(), items.next()) else {
+                return Err(Error::format("PDF PageLabels /Limits must have 2 entries"));
+            };
+            if limits.raw_iter().nth(2).is_some() {
                 return Err(Error::format("PDF PageLabels /Limits must have 2 entries"));
             }
-            let a = parse_page_key(&items[0], self.pages.len())?;
-            let b = parse_page_key(&items[1], self.pages.len())?;
+            let a = parse_page_key(&a, self.pages.len())?;
+            let b = parse_page_key(&b, self.pages.len())?;
             if Some(a) != low || Some(b) != self.key {
                 return Err(Error::format("PDF PageLabels /Limits mismatch"));
             }
@@ -196,54 +193,45 @@ impl LabelTree<'_, '_> {
         self.style = None;
         self.prefix.clear();
 
-        if dict.contains_key(b"Type") {
-            let ty = dict
-                .get::<Name<'_>>(b"Type")
+        if let Some(value) = optional_entry(dict, b"Type")? {
+            let ty = value
+                .into_name()
                 .ok_or_else(|| Error::format("Invalid PageLabel /Type"))?;
             if ty.as_ref() != b"PageLabel" {
                 return Err(Error::format("Unexpected PageLabel /Type"));
             }
         }
-        if dict.contains_key(b"S") {
-            let style_obj = dict
-                .get::<Object<'_>>(b"S")
-                .ok_or_else(|| Error::format("Invalid PageLabel /S"))?;
-            if !matches!(style_obj, Object::Null(_)) {
-                let name = style_obj
-                    .into_name()
-                    .ok_or_else(|| Error::format("PageLabel /S must be a name"))?;
-                let bytes = name.as_ref();
-                if bytes.len() != 1 || !matches!(bytes[0], b'D' | b'R' | b'r' | b'A' | b'a') {
-                    return Err(Error::format("Unsupported PageLabel numbering style"));
-                }
-                self.style = Some(bytes[0]);
+        if let Some(value) = optional_entry(dict, b"S")? {
+            let name = value
+                .into_name()
+                .ok_or_else(|| Error::format("PageLabel /S must be a name"))?;
+            let bytes = name.as_ref();
+            if bytes.len() != 1 || !matches!(bytes[0], b'D' | b'R' | b'r' | b'A' | b'a') {
+                return Err(Error::format("Unsupported PageLabel numbering style"));
             }
+            self.style = Some(bytes[0]);
         }
-        if dict.contains_key(b"St") {
-            let st_obj = dict
-                .get::<Object<'_>>(b"St")
-                .ok_or_else(|| Error::format("Invalid PageLabel /St"))?;
-            if !matches!(st_obj, Object::Null(_)) {
-                let num = st_obj
-                    .into_number()
-                    .ok_or_else(|| Error::format("PageLabel /St must be integer"))?;
-                let raw = num.as_f64();
-                if !raw.is_finite() || raw.fract() != 0.0 || raw < 1.0 || raw > i64::MAX as f64 {
-                    return Err(Error::format("PageLabel /St out of range"));
-                }
-                self.start = raw as u64;
+        if let Some(value) = optional_entry(dict, b"St")? {
+            let num = value
+                .into_number()
+                .ok_or_else(|| Error::format("PageLabel /St must be integer"))?;
+            let start = num.as_i64();
+            // Number equality distinguishes PDF integers from reals. Only
+            // large starts need the parser to construct an exact i64 value.
+            let is_integer = match i32::try_from(start) {
+                Ok(small) => num == Number::from_i32(small),
+                Err(_) => Number::from_bytes(start.to_string().as_bytes()) == Some(num),
+            };
+            if start < 1 || !is_integer {
+                return Err(Error::format("PageLabel /St out of range"));
             }
+            self.start = start as u64;
         }
-        if dict.contains_key(b"P") {
-            let p_obj = dict
-                .get::<Object<'_>>(b"P")
-                .ok_or_else(|| Error::format("Invalid PageLabel /P"))?;
-            if !matches!(p_obj, Object::Null(_)) {
-                let s = p_obj
-                    .into_string()
-                    .ok_or_else(|| Error::format("PageLabel /P must be string"))?;
-                self.prefix = decode_pdf_text_string(s.as_bytes())?;
-            }
+        if let Some(value) = optional_entry(dict, b"P")? {
+            let s = value
+                .into_string()
+                .ok_or_else(|| Error::format("PageLabel /P must be string"))?;
+            self.prefix = decode_pdf_text_string(s.as_bytes())?;
         }
         Ok(())
     }
@@ -286,13 +274,21 @@ impl LabelTree<'_, '_> {
     }
 }
 
+fn optional_entry<'a>(dict: &Dict<'a>, key: &[u8]) -> Result<Option<Object<'a>>> {
+    match dict.get::<Object<'a>>(key) {
+        Some(Object::Null(_)) => Ok(None),
+        None if dict.contains_key(key) => Err(Error::format("Unresolved PDF PageLabels entry")),
+        value => Ok(value),
+    }
+}
+
 fn parse_page_key(obj: &Object<'_>, page_count: usize) -> Result<usize> {
-    let num = obj
-        .clone()
-        .into_number()
-        .ok_or_else(|| Error::format("PageLabel key is not numeric"))?;
-    let val = num.as_f64();
-    if !val.is_finite() || val.fract() != 0.0 || val < 0.0 {
+    let Object::Number(num) = obj else {
+        return Err(Error::format("PageLabel key is not numeric"));
+    };
+    let val = i32::try_from(num.as_i64())
+        .map_err(|_| Error::format("PageLabel key out of page range"))?;
+    if val < 0 || *num != Number::from_i32(val) {
         return Err(Error::format("PageLabel key is not a non-negative integer"));
     }
     let idx = val as usize;

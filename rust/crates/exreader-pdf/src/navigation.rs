@@ -12,7 +12,7 @@ use std::hash::BuildHasher;
 use exreader_core::error::{Control, Error, Limits, Result, Stage, check_cancelled, poll_control};
 use exreader_core::fixed::{LINK_PAGE, LINK_URI, McidRef, NavigationItem, PageAnnotation};
 use exreader_core::text::{MetadataEntry, is_safe_uri};
-use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, Stream};
+use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier};
 use hayro_syntax::page::Page;
 use hayro_syntax::xref::XRef;
 
@@ -52,12 +52,14 @@ pub fn read_navigation<S: BuildHasher>(
     };
 
     if let Some(outlines) = catalog.get::<Dict<'_>>(b"Outlines")
-        && let Some(first) = outlines.get::<Dict<'_>>(b"First")
+        && let Some(first) = linked_dict(xref, &outlines, b"First")
     {
         walker.walk_outlines(&first, None, 0)?;
     }
     if let Some(struct_root) = catalog.get::<Dict<'_>>(b"StructTreeRoot")
-        && let Some(k) = struct_root.get::<Object<'_>>(b"K")
+        && let Some(k) = struct_root
+            .get_raw::<Object<'_>>(b"K")
+            .and_then(|v| resolve(xref, v))
     {
         walker.walk_struct_object(&k, None, None, 0)?;
     }
@@ -86,7 +88,7 @@ pub fn read_outlines<S: BuildHasher>(
         path: Vec::new(),
     };
     if let Some(outlines) = catalog.get::<Dict<'_>>(b"Outlines")
-        && let Some(first) = outlines.get::<Dict<'_>>(b"First")
+        && let Some(first) = linked_dict(xref, &outlines, b"First")
     {
         walker.walk_outlines(&first, None, 0)?;
     }
@@ -148,6 +150,7 @@ pub(crate) fn read_page_annotations_filtered<S: BuildHasher>(
         }
         let annot = parse_annotation(
             &dict,
+            xref,
             catalog.as_ref(),
             page_index,
             &mut steps,
@@ -173,9 +176,10 @@ const ANNOT_PROPS: [(&[u8], &str); 5] = [
     (b"M", "http://ns.adobe.com/xap/1.0/ModifyDate"),
 ];
 
-fn parse_annotation<S: BuildHasher>(
-    dict: &Dict<'_>,
-    catalog: Option<&Dict<'_>>,
+fn parse_annotation<'a, S: BuildHasher>(
+    dict: &Dict<'a>,
+    xref: &'a XRef,
+    catalog: Option<&Dict<'a>>,
     page_index: &HashMap<ObjectIdentifier, usize, S>,
     steps: &mut usize,
     bytes_used: &mut usize,
@@ -237,7 +241,7 @@ fn parse_annotation<S: BuildHasher>(
     }
 
     if kind == "Link"
-        && let Some((key, value)) = resolve_link_target(dict, catalog, page_index, steps)?
+        && let Some((key, value)) = resolve_link_target(dict, xref, catalog, page_index, steps)?
     {
         charge(bytes_used, key.len() + value.len() + 2)?;
         properties.push(MetadataEntry::new(key, value));
@@ -277,9 +281,10 @@ fn read_number_array(dict: &Dict<'_>, key: &[u8], bytes_used: &mut usize) -> Res
     Ok(out)
 }
 
-fn resolve_link_target<S: BuildHasher>(
-    dict: &Dict<'_>,
-    catalog: Option<&Dict<'_>>,
+fn resolve_link_target<'a, S: BuildHasher>(
+    dict: &Dict<'a>,
+    xref: &'a XRef,
+    catalog: Option<&Dict<'a>>,
     page_index: &HashMap<ObjectIdentifier, usize, S>,
     steps: &mut usize,
 ) -> Result<Option<(&'static str, String)>> {
@@ -300,16 +305,17 @@ fn resolve_link_target<S: BuildHasher>(
         return Ok(None);
     }
     if let Some(cat) = catalog
-        && let Some(page) = resolve_destination(dict, cat, page_index, steps)?
+        && let Some(page) = resolve_destination(dict, xref, cat, page_index, steps)?
     {
         return Ok(Some((LINK_PAGE, page.to_string())));
     }
     Ok(None)
 }
 
-fn resolve_destination<S: BuildHasher>(
-    dict: &Dict<'_>,
-    catalog: &Dict<'_>,
+fn resolve_destination<'a, S: BuildHasher>(
+    dict: &Dict<'a>,
+    xref: &'a XRef,
+    catalog: &Dict<'a>,
     page_index: &HashMap<ObjectIdentifier, usize, S>,
     steps: &mut usize,
 ) -> Result<Option<usize>> {
@@ -336,12 +342,12 @@ fn resolve_destination<S: BuildHasher>(
         }
         let mut found = catalog
             .get::<Dict<'_>>(b"Dests")
-            .and_then(|d| d.get::<Object<'_>>(&name_bytes));
+            .and_then(|d| d.get::<Object<'_>>(name_bytes));
         if found.is_none()
             && let Some(names) = catalog.get::<Dict<'_>>(b"Names")
             && let Some(dests_tree) = names.get::<Dict<'_>>(b"Dests")
         {
-            found = lookup_name_tree(&dests_tree, &name_bytes, 0, steps)?;
+            found = lookup_name_tree(xref, &dests_tree, name_bytes, 0, &mut || bump_steps(steps))?;
         }
         let Some(resolved) = found else {
             return Ok(None);
@@ -371,39 +377,55 @@ fn resolve_destination<S: BuildHasher>(
     }
 }
 
-fn target_name_bytes(obj: &Object<'_>) -> Option<Vec<u8>> {
+fn target_name_bytes<'a>(obj: &'a Object<'_>) -> Option<&'a [u8]> {
     match obj {
-        Object::String(s) => Some(s.as_bytes().to_vec()),
-        Object::Name(n) => Some(n.as_ref().to_vec()),
+        Object::String(s) => Some(s.as_bytes()),
+        Object::Name(n) => Some(n.as_ref()),
         _ => None,
     }
 }
 
+// The generic object accessor suppresses references back to ancestors.
+// Resolve raw links so each traversal can enforce its own cycle and depth limits.
+fn resolve<'a>(xref: &'a XRef, value: MaybeRef<Object<'a>>) -> Option<Object<'a>> {
+    match value {
+        MaybeRef::Ref(reference) => xref.get::<Object<'a>>(reference.into()),
+        MaybeRef::NotRef(value) => Some(value),
+    }
+}
+
+fn linked_dict<'a>(xref: &'a XRef, dict: &Dict<'a>, key: &[u8]) -> Option<Dict<'a>> {
+    resolve(xref, dict.get_raw::<Object<'a>>(key)?)?.into_dict()
+}
+
 fn lookup_name_tree<'a>(
+    xref: &'a XRef,
     tree: &Dict<'a>,
     name: &[u8],
     depth: usize,
-    steps: &mut usize,
+    charge: &mut impl FnMut() -> Result<()>,
 ) -> Result<Option<Object<'a>>> {
     if depth >= 32 {
         return Err(Error::limit("PDF destination tree depth"));
     }
-    bump_steps(steps)?;
+    charge()?;
     if let Some(names) = tree.get::<Array<'a>>(b"Names") {
-        let mut iter = names.iter::<Object<'a>>();
-        while let Some(key_obj) = iter.next() {
-            let val_obj = iter.next();
-            bump_steps(steps)?;
-            if let Some(k) = key_obj.into_string()
-                && k.as_bytes() == name
-            {
-                return Ok(val_obj);
+        let mut entries = names.raw_iter();
+        while let Some(key) = entries.next() {
+            charge()?;
+            let value = entries.next();
+            if resolve(xref, key).as_ref().and_then(target_name_bytes) == Some(name) {
+                return Ok(value.and_then(|v| resolve(xref, v)));
             }
         }
     }
     if let Some(kids) = tree.get::<Array<'a>>(b"Kids") {
-        for kid in kids.iter::<Dict<'a>>() {
-            if let Some(found) = lookup_name_tree(&kid, name, depth + 1, steps)? {
+        for child in kids.raw_iter() {
+            let Some(kid) = resolve(xref, child).and_then(Object::into_dict) else {
+                charge()?;
+                continue;
+            };
+            if let Some(found) = lookup_name_tree(xref, &kid, name, depth + 1, charge)? {
                 return Ok(Some(found));
             }
         }
@@ -452,19 +474,14 @@ impl<'a, S: BuildHasher> NavWalker<'a, '_, S> {
                 return Err(Error::limit("PDF navigation entry limit"));
             }
 
-            let title = match dict.get::<Object<'_>>(b"Title") {
-                Some(o) if !matches!(o, Object::Null(_)) => {
-                    if let Some(s) = o.into_string() {
-                        let text = decode_pdf_text_string(s.as_bytes())?;
-                        self.charge_text(text.len() + 1)?;
-                        Some(text)
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            };
-            let page = resolve_destination(&dict, &self.catalog, self.page_index, &mut self.steps)?;
+            let title = self.label(&dict, b"Title")?;
+            let page = resolve_destination(
+                &dict,
+                self.xref,
+                &self.catalog,
+                self.page_index,
+                &mut self.steps,
+            )?;
             let index = self.items.len();
             self.items.push(NavigationItem {
                 parent,
@@ -475,12 +492,12 @@ impl<'a, S: BuildHasher> NavWalker<'a, '_, S> {
                 tagged: false,
             });
 
-            if let Some(child) = dict.get::<Dict<'a>>(b"First") {
+            if let Some(child) = linked_dict(self.xref, &dict, b"First") {
                 self.walk_outlines(&child, Some(index), depth + 1)?;
             }
 
             self.path.pop();
-            current = dict.get::<Dict<'a>>(b"Next");
+            current = linked_dict(self.xref, &dict, b"Next");
         }
         Ok(())
     }
@@ -510,14 +527,8 @@ impl<'a, S: BuildHasher> NavWalker<'a, '_, S> {
             // cyclic /K array. Resolve each reference independently so the
             // ancestor guard below sees the cycle and reports the limit.
             for elem in arr.raw_iter() {
-                let child = match elem {
-                    MaybeRef::NotRef(value) => value,
-                    MaybeRef::Ref(reference) => {
-                        let Some(value) = self.xref.get::<Object<'a>>(reference.into()) else {
-                            continue;
-                        };
-                        value
-                    }
+                let Some(child) = resolve(self.xref, elem) else {
+                    continue;
                 };
                 self.walk_struct_object(&child, parent, inherited_page, depth + 1)?;
             }
@@ -550,16 +561,15 @@ impl<'a, S: BuildHasher> NavWalker<'a, '_, S> {
         }
         if ty.as_ref().is_some_and(|n| n.as_ref() == b"MCR") || dict.contains_key(b"MCID") {
             let page = self.resolve_page_ref(dict, inherited_page);
-            let stream = match dict.get_ref(b"Stm") {
-                Some(r) => {
-                    let oid = ObjectIdentifier::from(r);
-                    if self.xref.get::<Stream<'_>>(oid).is_some() {
-                        oid.obj_number
-                    } else {
-                        0
-                    }
-                }
-                None => 0,
+            // An invalid stream reference must not match the page's own MCID.
+            let stream = match dict.get_raw::<Object<'_>>(b"Stm") {
+                None | Some(MaybeRef::NotRef(Object::Null(_))) => 0,
+                Some(MaybeRef::Ref(r)) => match self.xref.get::<Object<'_>>(r.into()) {
+                    Some(Object::Stream(_)) => r.obj_number,
+                    Some(Object::Null(_)) => 0,
+                    _ => return Ok(()),
+                },
+                Some(MaybeRef::NotRef(_)) => return Ok(()),
             };
             if let Some(mcid_num) = dict.get::<f64>(b"MCID")
                 && mcid_num.is_finite()
@@ -580,24 +590,14 @@ impl<'a, S: BuildHasher> NavWalker<'a, '_, S> {
             .get::<Name<'_>>(b"S")
             .and_then(|n| std::str::from_utf8(n.as_ref()).ok().map(str::to_owned))
             .unwrap_or_default();
-        let alt = match dict.get::<Object<'_>>(b"Alt") {
-            Some(o) if !matches!(o, Object::Null(_)) => {
-                if let Some(s) = o.into_string() {
-                    let text = decode_pdf_text_string(s.as_bytes())?;
-                    self.charge_text(text.len() + 1)?;
-                    Some(text)
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
+        let title = self.label(dict, b"T")?;
+        let alt = self.label(dict, b"Alt")?;
         let page = self.resolve_page_ref(dict, inherited_page);
         let index = self.items.len();
         self.items.push(NavigationItem {
             parent,
             page,
-            title: None,
+            title,
             alt,
             role,
             tagged: true,
@@ -605,23 +605,27 @@ impl<'a, S: BuildHasher> NavWalker<'a, '_, S> {
 
         // The ordinary dictionary resolver silently drops ancestor
         // references. Preserve these so walk_struct_object detects cycles.
-        let child = match dict.get_raw::<Object<'a>>(b"K") {
-            Some(MaybeRef::Ref(id)) => self.xref.get::<Object<'a>>(id.into()),
-            Some(MaybeRef::NotRef(item)) => Some(item),
-            None => None,
-        };
-        if let Some(k) = child {
+        if let Some(k) = dict
+            .get_raw::<Object<'a>>(b"K")
+            .and_then(|v| resolve(self.xref, v))
+        {
             self.walk_struct_object(&k, Some(index), page, depth + 1)?;
         }
         Ok(())
     }
 
     fn resolve_page_ref(&self, dict: &Dict<'_>, inherited: Option<usize>) -> Option<usize> {
-        if let Some(pg_ref) = dict.get_ref(b"Pg") {
-            let oid = ObjectIdentifier::from(pg_ref);
-            self.page_index.get(&oid).copied()
-        } else {
-            inherited
+        let Some(raw) = dict.get_raw::<Object<'_>>(b"Pg") else {
+            return inherited;
+        };
+        if let Some(reference) = raw.as_obj_ref()
+            && let Some(&page) = self.page_index.get(&reference.into())
+        {
+            return Some(page);
+        }
+        match resolve(self.xref, raw) {
+            None | Some(Object::Null(_)) => inherited,
+            _ => None,
         }
     }
 
@@ -647,12 +651,16 @@ impl<'a, S: BuildHasher> NavWalker<'a, '_, S> {
         Ok(())
     }
 
-    fn charge_text(&mut self, amount: usize) -> Result<()> {
-        self.bytes = self.bytes.saturating_add(amount);
+    fn label(&mut self, dict: &Dict<'_>, key: &[u8]) -> Result<Option<String>> {
+        let Some(text) = dict.get::<Object<'_>>(key).and_then(Object::into_string) else {
+            return Ok(None);
+        };
+        let text = decode_pdf_text_string(text.as_bytes())?;
+        self.bytes = self.bytes.saturating_add(text.len() + 1);
         if self.bytes > Limits::MAX_METADATA_BYTES {
             return Err(Error::limit("PDF navigation text budget"));
         }
-        Ok(())
+        Ok(Some(text))
     }
 }
 

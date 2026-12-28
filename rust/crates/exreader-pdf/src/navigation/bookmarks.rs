@@ -2,7 +2,7 @@
 //! Streaming outline profile used by the private Python library. Its limits
 //! and destination namespaces differ from the public tagged-navigation API.
 
-use super::{build_page_index, decode_pdf_text_string};
+use super::{build_page_index, decode_pdf_text_string, lookup_name_tree, resolve};
 use crate::PdfDocument;
 use exreader_core::error::{Error, Result, Status};
 use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier};
@@ -19,54 +19,6 @@ fn invalid() -> Error {
 }
 fn work_limit() -> Error {
     Error::limit("PDF destination tree work limit exceeded")
-}
-
-// The generic object accessor suppresses references back to ancestors.
-// Resolve raw references here so visited-node and tree-depth checks see them.
-fn resolve<'a>(xref: &'a XRef, value: MaybeRef<Object<'a>>) -> Option<Object<'a>> {
-    match value {
-        MaybeRef::Ref(reference) => xref.get::<Object<'a>>(reference.into()),
-        MaybeRef::NotRef(value) => Some(value),
-    }
-}
-
-fn named<'a>(
-    xref: &'a XRef,
-    tree: &Dict<'a>,
-    key: &[u8],
-    depth: usize,
-    remaining: &mut usize,
-) -> Result<Option<Object<'a>>> {
-    if depth >= 32 {
-        return Err(work_limit());
-    }
-    *remaining = remaining.checked_sub(1).ok_or_else(work_limit)?;
-    if let Some(names) = tree.get::<Array<'a>>(b"Names") {
-        let mut entries = names.iter::<Object<'a>>();
-        while let Some(name) = entries.next() {
-            *remaining = remaining.checked_sub(1).ok_or_else(work_limit)?;
-            let value = entries.next();
-            let matches = match name {
-                Object::String(s) => s.as_bytes() == key,
-                Object::Name(n) => n.as_ref() == key,
-                _ => false,
-            };
-            if matches {
-                return Ok(value);
-            }
-        }
-    }
-    if let Some(kids) = tree.get::<Array<'a>>(b"Kids") {
-        for child in kids
-            .raw_iter()
-            .filter_map(|v| resolve(xref, v)?.into_dict())
-        {
-            if let Some(value) = named(xref, &child, key, depth + 1, remaining)? {
-                return Ok(Some(value));
-            }
-        }
-    }
-    Ok(None)
 }
 
 fn destination<'a>(
@@ -96,7 +48,10 @@ fn destination<'a>(
             else {
                 return Ok(None);
             };
-            named(xref, &tree, s.as_bytes(), 0, remaining)?
+            lookup_name_tree(xref, &tree, s.as_bytes(), 0, &mut || {
+                *remaining = remaining.checked_sub(1).ok_or_else(work_limit)?;
+                Ok(())
+            })?
         }
         other => other,
     };
