@@ -186,7 +186,7 @@ impl FlowBuilder<'_> {
         }) else {
             return Ok(None);
         };
-        let mixed = self.mixed_orientation(anchor);
+        let mixed = |it: &PlacedGlyphItem| self.mixed_orientation(it);
         let joined = |i: usize| line_shape::adjacent(font, &items[i - 1], &items[i], mixed);
         let (mut low, mut high) = (cut.anchor, cut.anchor + 1);
         while low > cursor && joined(low) {

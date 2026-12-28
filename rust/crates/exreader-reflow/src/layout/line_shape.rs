@@ -215,7 +215,7 @@ pub(super) fn adjacent(
     font: &crate::text::FontSet,
     a: &PlacedGlyphItem,
     b: &PlacedGlyphItem,
-    mixed: bool,
+    mixed: impl Fn(&PlacedGlyphItem) -> bool,
 ) -> bool {
     let style = GLYPH_BOLD | GLYPH_ITALIC | GLYPH_UNDERLINE | GLYPH_STRIKE;
     let alone = GLYPH_GENERATED | crate::text::GLYPH_COMBINED | super::ruby::GLYPH_RUBY;
@@ -234,9 +234,8 @@ pub(super) fn adjacent(
         && (a.glyph.flags ^ b.glyph.flags) & GLYPH_SIDEWAYS == 0
         // Clusters which may rotate are shaped one by one.
         && (a.glyph.flags & GLYPH_VERTICAL == 0
-            || !mixed
             || a.glyph.cluster_start == b.glyph.cluster_start
-            || !(alternates(a.glyph.codepoint) || alternates(b.glyph.codepoint)))
+            || ![a, b].iter().any(|&it| alternates(it.glyph.codepoint) && mixed(it)))
         && a.glyph.bidi_level == b.glyph.bidi_level
         && a.glyph.size.to_bits() == b.glyph.size.to_bits()
         && (a.glyph.flags | b.glyph.flags) & alone == 0
@@ -250,11 +249,11 @@ pub(super) fn adjacent(
 pub(super) fn runs<'a>(
     font: &'a crate::text::FontSet,
     items: &'a [PlacedGlyphItem],
-    mixed: bool,
+    mixed: impl Fn(&PlacedGlyphItem) -> bool + 'a,
 ) -> impl Iterator<Item = &'a [PlacedGlyphItem]> {
     let mut script = None;
     items.chunk_by(move |a, b| {
-        let mut joined = adjacent(font, a, b, mixed);
+        let mut joined = adjacent(font, a, b, &mixed);
         if joined && font.uses_layout_tables(a.glyph.font_index) {
             script = script_of(a.glyph.codepoint).or(script);
             let next = script_of(b.glyph.codepoint);
@@ -434,7 +433,7 @@ impl FlowBuilder<'_> {
         }
         // Only controls in the first cluster can cross a change in style.
         // Later clusters continue the run that started before their base.
-        let mixed = self.mixed_orientation(&items[start]);
+        let mixed = |it: &PlacedGlyphItem| self.mixed_orientation(it);
         if start > 0
             && next.bidi_level != u32::MAX
             && !adjacent(font, &items[start], &items[split], mixed)
@@ -522,7 +521,7 @@ impl FlowBuilder<'_> {
         if end <= start {
             return Ok(None);
         }
-        let mixed = self.mixed_orientation(&items[start]);
+        let mixed = |it: &PlacedGlyphItem| self.mixed_orientation(it);
         let cuts = |at: usize| {
             at > 0
                 && at < items.len()

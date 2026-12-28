@@ -472,7 +472,7 @@ fn measure_paragraph_intrinsic(
     };
     let width = |items: &[PlacedGlyphItem]| -> f32 {
         // Closing marks in front of a trailing space do not end the line.
-        let compressed = cjk::finish(items, font, f32::INFINITY, false);
+        let compressed = cjk::segment(items, font);
         let line = compressed.as_deref().unwrap_or(items);
         let used = line.iter().rposition(|it| !it.is_space);
         let line = &line[..used.map_or(0, |last| last + 1)];

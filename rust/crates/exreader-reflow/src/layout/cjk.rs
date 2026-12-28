@@ -365,6 +365,20 @@ impl Fit {
     }
 }
 
+/// The compression of a segment between two break opportunities, where marks
+/// can give up only what they can give up alone.
+pub(super) fn segment(
+    items: &[PlacedGlyphItem],
+    font: Option<&FontSet>,
+) -> Option<Vec<PlacedGlyphItem>> {
+    if !items.iter().any(|it| punctuation(it.glyph.codepoint)) {
+        return None;
+    }
+    let mut result = items.to_vec();
+    arrange(items, font, None, Some(&mut result), true);
+    Some(result)
+}
+
 /// Width of a finished line whose marks may be compressed to `limit`.
 pub(super) fn line_width(
     items: &[PlacedGlyphItem],

@@ -2,13 +2,16 @@
 
 //! Vertical typography, ruby hit regions and mixed writing-mode replay.
 
+use exreader_core::document::Document;
 use exreader_core::error::Format;
 use exreader_reflow::{
     BOUNDARY_LINE, FontInput, FontSet, GLYPH_COMBINED, GLYPH_VERTICAL, Layout, LayoutConfig,
     LayoutOptions, Pager,
 };
+use std::io::{Cursor, Write};
 use std::path::Path;
 use std::sync::Arc;
+use zip::{ZipWriter, write::SimpleFileOptions};
 
 fn compose(body: &str, css: &str, w: f32, h: f32) -> (Layout, Pager) {
     let font = Arc::new(
@@ -103,7 +106,17 @@ fn han_commas(bearings: [i16; 2]) -> FontSet {
 /// Source range and length of every column of one paragraph.
 fn columns(font: &Arc<FontSet>, text: &str, height: f32) -> Vec<(usize, usize, f32)> {
     let html = format!("<html><body><p>{text}</p></body></html>");
-    let doc = exreader_formats::open_memory(Format::Html, html.as_bytes()).unwrap();
+    let doc = Arc::new(exreader_formats::open_memory(Format::Html, html.as_bytes()).unwrap());
+    let css = "*{writing-mode:vertical-rl;margin:0;text-indent:0}";
+    columns_of(font, &doc, height, css)
+}
+
+fn columns_of(
+    font: &Arc<FontSet>,
+    doc: &Arc<Document>,
+    height: f32,
+    css: &str,
+) -> Vec<(usize, usize, f32)> {
     let config = LayoutConfig {
         page: LayoutOptions {
             width: 300.,
@@ -113,12 +126,68 @@ fn columns(font: &Arc<FontSet>, text: &str, height: f32) -> Vec<(usize, usize, f
             line_height: 1.2,
             paragraph_spacing: 0.,
         },
-        user_css: Some("*{writing-mode:vertical-rl;margin:0;text-indent:0}".into()),
+        user_css: Some(css.into()),
         ..LayoutConfig::default()
     };
-    let layout = Layout::create_ex(&doc, Some(Arc::clone(font)), &config, None).unwrap();
+    let layout = Layout::create_ex(doc, Some(Arc::clone(font)), &config, None).unwrap();
     let lines = layout.lines().iter();
     lines.map(|l| (l.start, l.end, l.height)).collect()
+}
+
+/// A book of one chapter. The HTML reader does not keep tables like this one.
+fn epub(body: &str) -> Arc<Document> {
+    let page = format!(
+        "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>t</title></head>\
+         <body>{body}</body></html>"
+    );
+    let mut book = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, text) in [
+        ("mimetype", "application/epub+zip"),
+        (
+            "META-INF/container.xml",
+            r#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="a.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        ),
+        (
+            "a.opf",
+            r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata/><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>"#,
+        ),
+        ("a.xhtml", page.as_str()),
+    ] {
+        book.start_file(name, SimpleFileOptions::default()).unwrap();
+        book.write_all(text.as_bytes()).unwrap();
+    }
+    let data = book.finish().unwrap().into_inner();
+    Arc::new(exreader_formats::open_memory(Format::Epub, &data).unwrap())
+}
+
+#[test]
+fn a_narrow_column_counts_marks_as_they_are_alone() {
+    // The second cell takes the rest of the height, so the first one shows
+    // how narrow its marks were measured.
+    let font = Arc::new(han_commas([900, 0]));
+    let text = format!(
+        "<table style=\"height:45px\"><tr>\
+         <td>A<span style=\"text-orientation:upright\">甲〈、、</span></td>\
+         <td>{}</td></tr></table>",
+        "甲".repeat(20)
+    );
+    let css = "html{writing-mode:vertical-rl}";
+    let lines = columns_of(&font, &epub(&text), 200., css);
+    let first = lines.iter().take(2).map(|&(start, end, h)| (start, end, h));
+    assert_eq!(
+        first.collect::<Vec<_>>(),
+        [(0, 4, 32.), (4, 13, 56.)],
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn an_upright_span_keeps_its_marks_together_behind_a_mixed_letter() {
+    let font = Arc::new(han_commas([900, 0]));
+    let text = "<div style=\"height:75px\">A<span style=\"text-orientation:upright\">\
+                〈、，甲</span></div>";
+    let lines = columns(&font, text, 200.);
+    assert_eq!(lines, [(0, 10, 70.), (10, 13, 20.)]);
 }
 
 #[test]
