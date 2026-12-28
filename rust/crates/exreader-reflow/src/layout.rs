@@ -4914,6 +4914,22 @@ impl<'a> FlowBuilder<'a> {
                 let from = raw_line.map_or(0, |part| self.raw_context(&part));
                 (context, east_asian) = cjk::paragraph(&items, cursor, from, mode.han);
             }
+            // A line which starts within a joined word shows other forms than
+            // the whole word has, which can also be narrower. Fit those.
+            if cursor > 0
+                && !items[cursor].break_ok
+                && line_shape::joining(line_shape::scalars(&items[..cursor]).rev()) != 0
+                && line_shape::joining(line_shape::scalars(&items[cursor..])) != 0
+            {
+                // Bounded, as every line of an endless word comes here.
+                let most = items.len().min(cursor + 256);
+                let end = (cursor + 1..most)
+                    .find(|&at| items[at].break_ok)
+                    .unwrap_or(most);
+                if let Some(edges) = self.finish_line(&items, cursor, end, false, control)? {
+                    Arc::make_mut(&mut items).splice(cursor..end, edges);
+                }
+            }
             let block_st = &style;
             let opens = prose.is_some()
                 && !block_st.text_indent_declared
