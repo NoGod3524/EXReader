@@ -78,7 +78,7 @@ fn a_float_takes_its_share_of_the_page_in_a_padded_cell() {
 
 /// The font has vertical forms for Han text only. They move the ink of a comma
 /// from the end of its cell to the start. Pairs are not kerned.
-fn han_commas() -> FontSet {
+fn han_commas(bearings: [i16; 2]) -> FontSet {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../tests/fixtures/fonts/vertical-hani.ttf");
     let mut data = std::fs::read(path).unwrap();
@@ -92,16 +92,37 @@ fn han_commas() -> FontSet {
     let table = entry(&data, b"vmtx") + 8;
     let table = u32::from_be_bytes(data[table..table + 4].try_into().unwrap()) as usize;
     // One advance precedes the bearings.
-    for (glyph, bearing) in [(6, 900_i16), (9, 0)] {
+    for (glyph, bearing) in [(6, bearings[0]), (9, bearings[1])] {
         let at = table + 2 + 2 * glyph;
         data[at..at + 2].copy_from_slice(&bearing.to_be_bytes());
     }
     FontSet::create(&[FontInput::from_vec(data, 0)]).unwrap()
 }
 
+/// Source range and length of every column of one paragraph.
+fn columns(font: &Arc<FontSet>, text: &str, height: f32) -> Vec<(usize, usize, f32)> {
+    let html = format!("<html><body><p>{text}</p></body></html>");
+    let doc = exreader_formats::open_memory(Format::Html, html.as_bytes()).unwrap();
+    let config = LayoutConfig {
+        page: LayoutOptions {
+            width: 300.,
+            height,
+            margin: 0.,
+            font_size: 20.,
+            line_height: 1.2,
+            paragraph_spacing: 0.,
+        },
+        user_css: Some("*{writing-mode:vertical-rl;margin:0;text-indent:0}".into()),
+        ..LayoutConfig::default()
+    };
+    let layout = Layout::create_ex(&doc, Some(Arc::clone(font)), &config, None).unwrap();
+    let lines = layout.lines().iter();
+    lines.map(|l| (l.start, l.end, l.height)).collect()
+}
+
 #[test]
 fn a_mark_gives_up_space_for_a_line_as_it_is_shaped_between_breaks() {
-    let font = Arc::new(han_commas());
+    let font = Arc::new(han_commas([900, 0]));
     for (text, height, expected) in [
         // The comma shares its segment with an ideograph.
         ("甲、甲甲甲甲", 76., [(0, 12), (12, 18)]),
@@ -109,23 +130,22 @@ fn a_mark_gives_up_space_for_a_line_as_it_is_shaped_between_breaks() {
         ("甲甲〈、甲甲甲", 86., [(0, 12), (12, 21)]),
         ("甲甲〈、甲甲甲", 90., [(0, 15), (15, 21)]),
     ] {
-        let html = format!("<html><body><p>{text}</p></body></html>");
-        let doc = exreader_formats::open_memory(Format::Html, html.as_bytes()).unwrap();
-        let config = LayoutConfig {
-            page: LayoutOptions {
-                width: 300.,
-                height,
-                margin: 0.,
-                font_size: 20.,
-                line_height: 1.2,
-                paragraph_spacing: 0.,
-            },
-            user_css: Some("*{writing-mode:vertical-rl;margin:0;text-indent:0}".into()),
-            ..LayoutConfig::default()
-        };
-        let layout = Layout::create_ex(&doc, Some(Arc::clone(&font)), &config, None).unwrap();
-        let lines: Vec<_> = layout.lines().iter().map(|l| (l.start, l.end)).collect();
+        let lines: Vec<_> = columns(&font, text, height)
+            .iter()
+            .map(|&(start, end, _)| (start, end))
+            .collect();
         assert_eq!(lines, expected, "{text} {height}");
+    }
+}
+
+#[test]
+fn a_column_is_broken_earlier_if_its_shown_marks_keep_their_space() {
+    // A comma alone could give up space for the line, but the one shown cannot.
+    let font = Arc::new(han_commas([0, 900]));
+    for height in [106., 109.] {
+        for (_, _, length) in columns(&font, "甲《，甲甲甲", height) {
+            assert!(length <= height + 0.01, "{length} in {height}");
+        }
     }
 }
 

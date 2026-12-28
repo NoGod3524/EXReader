@@ -152,6 +152,13 @@ fn room(g: &Glyph, advance: f32, font: Option<&FontSet>, leading: bool, alone: b
     })
 }
 
+/// A punctuation mark which stands upright in a column.
+pub(super) fn upright_mark(item: &PlacedGlyphItem) -> bool {
+    let glyph = &item.glyph;
+    glyph.flags & (GLYPH_VERTICAL | GLYPH_SIDEWAYS) == GLYPH_VERTICAL
+        && punctuation(glyph.codepoint)
+}
+
 /// Lines are fitted to text which is shaped between two break opportunities.
 /// Whether nothing there gives a script to the mark at `at`.
 fn alone(items: &[PlacedGlyphItem], at: usize) -> bool {

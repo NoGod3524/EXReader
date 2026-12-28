@@ -5018,13 +5018,23 @@ impl<'a> FlowBuilder<'a> {
             let wrapped = |at: usize, forced: bool| !forced && (at < batch_end || soft_end);
             // A cut within a word removes the kerning at its edge, and a soft
             // one adds a hyphen. Either can make the line too wide again.
-            while !forced_break
-                && let Some(edges) =
-                    self.finish_line(&items, cursor, end, wrapped(end, false), control)?
-                && cjk::line_width(&edges, self.font.as_deref(), max_extent, east_asian)
-                    > max_extent + 0.001
-                && let Some(at) = earlier_break(&items, cursor, end)
-            {
+            while !forced_break {
+                let edges = self.finish_line(&items, cursor, end, wrapped(end, false), control)?;
+                // A column is fitted with the forms which its marks have alone,
+                // and can be too long with the ones which it shows.
+                let line = match &edges {
+                    Some(edges) => edges.as_slice(),
+                    None if items[cursor..end].iter().any(cjk::upright_mark) => &items[cursor..end],
+                    None => break,
+                };
+                if cjk::line_width(line, self.font.as_deref(), max_extent, east_asian)
+                    <= max_extent + 0.001
+                {
+                    break;
+                }
+                let Some(at) = earlier_break(&items, cursor, end) else {
+                    break;
+                };
                 end = at;
             }
 
