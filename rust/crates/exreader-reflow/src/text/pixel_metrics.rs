@@ -558,17 +558,20 @@ fn scale_units(units: i64, factor: i64) -> i64 {
     ((units.abs() * factor + 0x8000) >> 16) * units.signum()
 }
 
+/// The highest point of a glyph as its header declares it.
+fn header_top(font: &FontRef<'_>, gid: GlyphId) -> Option<i32> {
+    let glyph = (font.loca(None).ok()?).get_glyf(gid, &font.glyf().ok()?);
+    Some(i32::from(glyph.ok()??.y_max()))
+}
+
 /// The hinted origins above and below a glyph in 26.6 pixels. There are none
 /// if they stay where the font has them.
 fn hinted_origins(font: &FontRef<'_>, gid: GlyphId, factor: i64) -> Option<[i64; 2]> {
     let (owner, true) = metrics_owner(font, gid)? else {
         return None;
     };
-    let glyph = (font.loca(None).ok()?)
-        .get_glyf(owner, &font.glyf().ok()?)
-        .ok()??;
     let vmtx = font.vmtx().ok()?;
-    let top = i64::from(glyph.y_max()) + i64::from(vmtx.side_bearing(owner)?);
+    let top = i64::from(header_top(font, owner)?) + i64::from(vmtx.side_bearing(owner)?);
     let bottom = top - i64::from(vmtx.advance(owner)?);
     Some([top, bottom].map(|y| (scale_units(y, factor) + 32) & !63))
 }
@@ -863,8 +866,12 @@ impl FontSet {
             .vhea()
             .and_then(|_| font.vmtx())
             .ok()
-            .and_then(|t| t.side_bearing(gid))
+            .and_then(|t| t.side_bearing(owner))
             .map(i32::from);
+        // The origin lies above the declared box, however far the ink reaches.
+        // A composite glyph can use that of a component.
+        let declared = (coords.is_empty()).then(|| header_top(font, owner));
+        let bearing = bearing.map(|b| b + declared.flatten().unwrap_or(high) - high);
         let line = || {
             font.os2()
                 .map(|t| i32::from(t.s_typo_ascender()) - i32::from(t.s_typo_descender()))

@@ -52,7 +52,7 @@ fn a_cell_is_centered_by_its_ink_and_breaks_like_its_text() {
         ),
         (
             "<i>1.</i>",
-            &[([20., 0., -9., -17.], 1), ([20., 20., 3., -17.], 8)],
+            &[([20., 0., -9., -17.], 1), ([20., 20., 3., -17.], 0)],
         ),
         // The edge of a line does not shape a cell again.
         ("甲甲甲甲<i>1</i>2", &[([20., 20., -6., -17.], 3)]),

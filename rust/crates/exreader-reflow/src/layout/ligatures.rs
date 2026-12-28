@@ -6,7 +6,7 @@
 
 use super::{
     BOUNDARY_GRAPHEME, BOUNDARY_LINE, Control, FlowBuilder, PlacedGlyphItem, Result, ShapeOptions,
-    is_kinsoku_no_end, is_kinsoku_no_start, line_shape,
+    line_shape,
 };
 use crate::text::{
     GLYPH_BOLD, GLYPH_GENERATED, GLYPH_HIDDEN, GLYPH_ITALIC, GLYPH_MISSING, GLYPH_SHAPED,
@@ -143,8 +143,6 @@ impl Display {
             }
             item.break_ok = target.boundaries & u32::from(BOUNDARY_LINE) != 0;
             item.is_space = ch == ' ';
-            item.no_start = is_kinsoku_no_start(ch);
-            item.no_end = is_kinsoku_no_end(ch);
             out.push(item);
         }
         line_shape::track(&mut out, spacing);

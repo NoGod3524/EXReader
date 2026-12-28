@@ -166,7 +166,7 @@ impl FlowBuilder<'_> {
             let scalar = starts.partition_point(|&at| at < glyph.start);
             let (mut boundary, level) = context.get(scalar).copied().unwrap_or_default();
             if i > 0 {
-                boundary &= !(BOUNDARY_GRAPHEME | BOUNDARY_LINE);
+                boundary = 0;
             }
             items.push(PlacedGlyphItem {
                 provider_break: None,
@@ -199,11 +199,6 @@ impl FlowBuilder<'_> {
                 break_ok: boundary & BOUNDARY_LINE != 0,
                 mandatory_break: false,
                 is_space: false,
-                // Keep the original edge prohibitions when several
-                // scalars become a single upright typographic unit.
-                no_start: i == 0
-                    && (super::is_kinsoku_no_start(ch) || matches!(ch, '\u{2025}' | '\u{2026}')),
-                no_end: i + 1 == count && super::is_kinsoku_no_end(ch),
                 style_lang: style.lang.clone(),
                 style_hyphens: HyphensMode::None,
                 image_box: None,

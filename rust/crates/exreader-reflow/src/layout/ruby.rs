@@ -557,8 +557,6 @@ impl FlowBuilder<'_> {
             break_ok: boundaries & BOUNDARY_LINE != 0,
             mandatory_break: false,
             is_space: false,
-            no_start: false,
-            no_end: false,
             style_lang: String::new(),
             style_hyphens: HyphensMode::None,
             image_box: None,

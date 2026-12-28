@@ -55,6 +55,29 @@ fn assert_hits(layout: &Layout) {
 }
 
 #[test]
+fn a_space_allows_a_break_in_front_of_small_kana() {
+    // Only sentence marks and brackets hold on across a space.
+    for (body, expected) in [
+        ("<p>甲甲甲 ャ甲</p>", [(0, 10), (10, 16)]),
+        ("<p>甲甲甲 ー甲</p>", [(0, 10), (10, 16)]),
+        ("<p>甲甲甲 。甲</p>", [(0, 6), (6, 16)]),
+    ] {
+        let (layout, _) = compose(body, "p{margin:0;text-indent:0}", 74., 200.);
+        let lines: Vec<_> = layout.lines().iter().map(|l| (l.start, l.end)).collect();
+        assert_eq!(lines, expected, "{body}");
+    }
+}
+
+#[test]
+fn a_line_aligned_to_the_left_end_of_rtl_text_fills_its_width() {
+    for (css, width) in [("end", 86.), ("left", 86.), ("right", 84.), ("start", 84.)] {
+        let css = format!("p{{margin:0;text-indent:0;direction:rtl;text-align:{css}}}");
+        let (layout, _) = compose("<p>甲甲甲甲甲甲甲甲</p>", &css, 106., 200.);
+        assert!((layout.lines()[0].width - width).abs() < 0.01, "{css}");
+    }
+}
+
+#[test]
 fn combined_digits_stay_on_one_column_and_share_a_cell() {
     let (layout, _) = compose(
         "<p>甲甲甲甲甲12甲</p>",

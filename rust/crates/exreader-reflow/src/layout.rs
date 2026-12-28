@@ -41,7 +41,7 @@ use crate::text::{
     BOUNDARY_GRAPHEME, BOUNDARY_LINE, BOUNDARY_MANDATORY, BidiAnalysis, FontSet, GLYPH_BOLD,
     GLYPH_COMBINED, GLYPH_HIDDEN, GLYPH_ITALIC, GLYPH_MISSING, GLYPH_SHAPED, GLYPH_SIDEWAYS,
     GLYPH_STRIKE, GLYPH_UNDERLINE, GLYPH_VERTICAL, Glyph, Hyphenator, ShapeOptions,
-    TextOrientation, WritingMode, hidden, is_kinsoku_no_end, is_kinsoku_no_start, text_analyze,
+    TextOrientation, WritingMode, hidden, text_analyze,
 };
 
 /// Image placeholder flag on [`LayoutBox`] (`flags & 1`).
@@ -2207,8 +2207,6 @@ struct PlacedGlyphItem {
     break_ok: bool,
     mandatory_break: bool,
     is_space: bool,
-    no_start: bool,
-    no_end: bool,
     style_lang: String,
     style_hyphens: HyphensMode,
     image_box: Option<(usize, Option<usize>, f32, f32, bool, u32)>,
@@ -4522,8 +4520,6 @@ impl<'a> FlowBuilder<'a> {
                         break_ok: true,
                         mandatory_break: true,
                         is_space: false,
-                        no_start: false,
-                        no_end: false,
                         style_lang: block_st.lang.clone(),
                         style_hyphens: block_st.hyphens,
                         image_box: None,
@@ -4570,8 +4566,6 @@ impl<'a> FlowBuilder<'a> {
                         break_ok: true,
                         mandatory_break: false,
                         is_space: false,
-                        no_start: false,
-                        no_end: false,
                         style_lang: String::new(),
                         style_hyphens: HyphensMode::None,
                         image_box: Some((*node, *resource, *width, *height, *placeholder, 0)),
@@ -4960,8 +4954,6 @@ impl<'a> FlowBuilder<'a> {
                 end += 1;
                 if end < items.len()
                     && items[end].break_ok
-                    && !items[end].no_start
-                    && !items[end - 1].no_end
                     && !(items[end - 1].glyph.codepoint == 0xad
                         && items[end - 1].style_hyphens == HyphensMode::None)
                 {
@@ -5191,8 +5183,12 @@ impl<'a> FlowBuilder<'a> {
             // eligible CJK boundaries, never over inter-word space.
             let ideographic = block_kind == BlockKind::Body
                 && east_asian
-                && (matches!(block_st.text_align, TextAlign::Left | TextAlign::Justify)
-                    || (block_st.text_align == TextAlign::Start && !rtl));
+                && match block_st.text_align {
+                    TextAlign::Left | TextAlign::Justify => true,
+                    TextAlign::Start => !rtl,
+                    TextAlign::End => rtl,
+                    TextAlign::Right | TextAlign::Center => false,
+                };
             let ends = |idx: usize, next: Option<&usize>| {
                 next.is_none_or(|&next| {
                     visual_slice[next].glyph.cluster_start != visual_slice[idx].glyph.cluster_start
@@ -5766,8 +5762,6 @@ impl<'a> FlowBuilder<'a> {
                             && (gi == 0 || shaped[gi - 1].start != sg.start),
                         mandatory_break: ends_line(para_start + byte_end_in_run),
                         is_space: ch_here == ' ' || ch_here == '\t',
-                        no_start: is_kinsoku_no_start(ch_here),
-                        no_end: is_kinsoku_no_end(ch_here),
                         style_lang: run.style.lang.clone(),
                         style_hyphens: run.style.hyphens,
                         image_box: None,
@@ -5815,8 +5809,6 @@ impl<'a> FlowBuilder<'a> {
                         break_ok: (b_flag & BOUNDARY_LINE) != 0,
                         mandatory_break: ends_line(b_idx + ch_here.len_utf8()),
                         is_space: ch_here == ' ' || ch_here == '\t',
-                        no_start: is_kinsoku_no_start(ch_here),
-                        no_end: is_kinsoku_no_end(ch_here),
                         style_lang: run.style.lang.clone(),
                         style_hyphens: run.style.hyphens,
                         image_box: None,

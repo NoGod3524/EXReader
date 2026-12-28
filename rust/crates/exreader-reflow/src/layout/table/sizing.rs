@@ -297,8 +297,6 @@ fn measure_paragraph_intrinsic(
                     break_ok: true,
                     mandatory_break: true,
                     is_space: false,
-                    no_start: false,
-                    no_end: false,
                     style_lang: String::new(),
                     style_hyphens: crate::css::HyphensMode::None,
                     image_box: None,
@@ -344,8 +342,6 @@ fn measure_paragraph_intrinsic(
                     break_ok: true,
                     mandatory_break: false,
                     is_space: false,
-                    no_start: false,
-                    no_end: false,
                     style_lang: String::new(),
                     style_hyphens: crate::css::HyphensMode::None,
                     image_box: None,
@@ -385,8 +381,6 @@ fn measure_paragraph_intrinsic(
                     break_ok: true,
                     mandatory_break: false,
                     is_space: false,
-                    no_start: false,
-                    no_end: false,
                     style_lang: String::new(),
                     style_hyphens: crate::css::HyphensMode::None,
                     image_box: None,
@@ -505,8 +499,7 @@ fn measure_paragraph_intrinsic(
         }
         let ends = |end: &usize| {
             let next = &items[*end];
-            next.mandatory_break
-                || (next.break_ok && !next.no_start && !next.is_space && !items[end - 1].no_end)
+            next.mandatory_break || (next.break_ok && !next.is_space)
         };
         let mut end = (start + 1..items.len()).find(ends).unwrap_or(items.len());
         let mut indent = indent_at(&items, start);

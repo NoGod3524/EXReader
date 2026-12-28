@@ -240,7 +240,7 @@ impl FlowBuilder<'_> {
                     end += 1;
                     break;
                 }
-                if end > cursor && item.break_ok && !item.no_start && !items[end - 1].no_end {
+                if end > cursor && item.break_ok {
                     soft = Some(end);
                 }
                 if end > cursor

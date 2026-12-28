@@ -99,6 +99,20 @@ fn a_composite_glyph_can_take_the_metrics_of_a_component() {
 }
 
 #[test]
+fn a_composite_glyph_can_take_the_column_origin_of_a_component() {
+    for (flags, offset) in [(0x0202_u16, [-5., -11.]), (2, [-5., -13.])] {
+        let mut data = programmed([0; 4]);
+        // The ideograph consists of the lower letter A.
+        let ideograph = start(&data, b"glyf") + 76;
+        data[ideograph..ideograph + 2].fill(0xff);
+        data[ideograph + 10..ideograph + 12].copy_from_slice(&flags.to_be_bytes());
+        data[ideograph + 12..ideograph + 16].copy_from_slice(&[0, 2, 0, 0]);
+        let glyph = layout(data, "甲", 16., true).glyphs()[0];
+        assert_eq!([glyph.offset_x, glyph.offset_y], offset, "{flags:#x}");
+    }
+}
+
+#[test]
 fn outlines_measure_color_fonts_and_ligatures_are_not_fitted() {
     for (font, text, glyph, advance) in [
         ("fonts/bitmap.ttf", "A", 2, 14.),

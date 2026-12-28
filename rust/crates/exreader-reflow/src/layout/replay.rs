@@ -55,8 +55,6 @@ impl PackedLine {
                     && other.break_ok == it.break_ok
                     && other.mandatory_break == it.mandatory_break
                     && other.is_space == it.is_space
-                    && other.no_start == it.no_start
-                    && other.no_end == it.no_end
                     && other.style_lang == it.style_lang
                     && other.style_hyphens == it.style_hyphens
                     && other.image_box == it.image_box
