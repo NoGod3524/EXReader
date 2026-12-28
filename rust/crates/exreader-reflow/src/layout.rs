@@ -4472,8 +4472,12 @@ impl<'a> FlowBuilder<'a> {
             }
         }
         if !head.is_empty() {
-            let next: String = para_text.graphemes(true).take(4).collect();
-            boundaries[0] = text_analyze(&format!("{head}{next}"))?[head.len()];
+            // Some marks hold on across spaces to what follows them.
+            let spaces = para_text.len() - para_text.trim_start_matches(' ').len();
+            let next: String = para_text[spaces..].graphemes(true).take(4).collect();
+            let whole = text_analyze(&format!("{head}{}{next}", &para_text[..spaces]))?;
+            let known = (spaces + 1).min(para_text.len());
+            boundaries[..known].copy_from_slice(&whole[head.len()..head.len() + known]);
         }
         let mut bidi = if before.is_empty() && after.is_empty() {
             BidiAnalysis::analyze(&para_text, block_st.direction)?

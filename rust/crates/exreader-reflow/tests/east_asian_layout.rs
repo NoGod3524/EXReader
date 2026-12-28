@@ -4,7 +4,8 @@
 
 use exreader_core::error::Format;
 use exreader_reflow::{
-    FontInput, FontSet, GLYPH_COMBINED, GLYPH_VERTICAL, Layout, LayoutConfig, LayoutOptions, Pager,
+    BOUNDARY_LINE, FontInput, FontSet, GLYPH_COMBINED, GLYPH_VERTICAL, Layout, LayoutConfig,
+    LayoutOptions, Pager,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -147,6 +148,15 @@ fn a_column_is_broken_earlier_if_its_shown_marks_keep_their_space() {
             assert!(length <= height + 0.01, "{length} in {height}");
         }
     }
+}
+
+#[test]
+fn a_bracket_holds_small_kana_across_a_space_behind_a_float() {
+    let css = "p{margin:0;text-indent:0}span{float:right;width:100%}";
+    let (layout, _) = compose("<p>」<span>甲</span> ャ</p>", css, 120., 200.);
+    let kana = layout.glyphs().iter().find(|g| g.codepoint == 0x30e3);
+    let boundaries = kana.expect("kana").boundaries;
+    assert_eq!(boundaries & u32::from(BOUNDARY_LINE), 0, "{boundaries}");
 }
 
 #[test]
