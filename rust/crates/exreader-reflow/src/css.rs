@@ -3,6 +3,8 @@
 //! CSS parsing, selector matching, cascade, inheritance, `@font-face` discovery,
 //! and computed node styles mirroring `src/style.c`.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use exreader_core::document::{Document, NodeKind, local_name};
@@ -520,6 +522,74 @@ struct Rule {
     order: usize,
 }
 
+/// A name which the subject of a selector requires.
+#[derive(PartialEq, Eq, Hash)]
+enum RuleKey<'a> {
+    Any,
+    Tag(Cow<'a, str>),
+    Class(&'a str),
+    Id(&'a str),
+}
+
+/// Rules by chapter and subject, so that a node is not tested against the
+/// rules which cannot match it. Every chapter repeats its linked stylesheets.
+struct RuleIndex<'a>(HashMap<(Option<usize>, RuleKey<'a>), Vec<usize>>);
+impl<'a> RuleIndex<'a> {
+    fn new(rules: &'a [Rule]) -> Self {
+        let mut index: HashMap<_, Vec<usize>> = HashMap::new();
+        for (at, rule) in rules.iter().enumerate() {
+            let Some((_, subject)) = rule.selector.parts.last() else {
+                continue;
+            };
+            let key = if let Some(id) = &subject.id {
+                RuleKey::Id(id)
+            } else if let Some(class) = subject.classes.first() {
+                RuleKey::Class(class)
+            } else if let Some(tag) = &subject.tag {
+                RuleKey::Tag(Cow::Owned(tag.to_ascii_lowercase()))
+            } else {
+                RuleKey::Any
+            };
+            index.entry((rule.chapter, key)).or_default().push(at);
+        }
+        Self(index)
+    }
+
+    /// Positions of the rules which may match a node, in cascade order.
+    fn candidates(&self, doc: &'a Document, node: usize, out: &mut Vec<usize>) {
+        out.clear();
+        let node = &doc.nodes()[node];
+        let tag = node.name.as_deref().map_or("", local_name);
+        let tag = if tag.bytes().any(|b| b.is_ascii_uppercase()) {
+            Cow::Owned(tag.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(tag)
+        };
+        let id = node
+            .attribute("id")
+            .or_else(|| node.attribute("http://www.w3.org/XML/1998/namespace|id"));
+        let classes = node.attribute("class").unwrap_or("");
+        // Rules without a chapter apply everywhere.
+        for chapter in [None, node.chapter] {
+            let mut add = |key| out.extend(self.0.get(&(chapter, key)).into_iter().flatten());
+            add(RuleKey::Any);
+            add(RuleKey::Tag(tag.clone()));
+            if let Some(id) = id {
+                add(RuleKey::Id(id));
+            }
+            for class in classes.split_ascii_whitespace() {
+                add(RuleKey::Class(class));
+            }
+            if node.chapter.is_none() {
+                break;
+            }
+        }
+        // A repeated class name finds its rules twice.
+        out.sort_unstable();
+        out.dedup();
+    }
+}
+
 /// Scratch space for the cascade, excluding the returned style table.
 pub(crate) struct CssWorkspace {
     limit: usize,
@@ -746,6 +816,9 @@ impl StyleSheet {
             ctrl.poll(exreader_core::error::Stage::Style, 0, total_nodes)?;
         }
         let mut dynamic = 0;
+        work.scratch(rules.len() * 4 * size_of::<usize>())?;
+        let index = RuleIndex::new(&rules);
+        let mut candidates = Vec::new();
         for i in 0..doc.nodes().len() {
             if i.trailing_zeros() >= 8
                 && let Some(ctrl) = control
@@ -794,10 +867,8 @@ impl StyleSheet {
 
             // Collect matching author + user declarations sorted by cascade rank.
             let mut matched: Vec<(u64, &Decl)> = Vec::new();
-            for rule in &rules {
-                if rule.chapter.is_some() && rule.chapter != doc.nodes()[i].chapter {
-                    continue;
-                }
+            index.candidates(doc, i, &mut candidates);
+            for rule in candidates.iter().map(|&at| &rules[at]) {
                 if selector_matches(doc, i, &rule.selector) {
                     for decl in rule.decls.iter() {
                         let rank = cascade_rank(
