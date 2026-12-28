@@ -61,3 +61,21 @@ fn native_bold_fallback_keeps_its_own_advance() {
     assert_eq!(layout.lines()[0].width, 20.);
     assert_eq!(layout.lines()[0].x, 150.);
 }
+
+#[test]
+fn pairs_are_kerned_at_the_size_which_the_glyphs_are_fitted_to() {
+    // At 11.48 pixels the glyphs have 735 / 64 pixels per em.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tests/fixtures/fonts/primary.ttf");
+    let font = Arc::new(FontSet::open(path).unwrap());
+    let doc = exreader_formats::open_memory(Format::Html, b"<p>AV</p>").unwrap();
+    for (size, x) in [(11.47, 6.), (11.48, 5.)] {
+        let mut config = LayoutConfig {
+            user_css: Some("p{margin:0;text-indent:0}".to_owned()),
+            ..LayoutConfig::default()
+        };
+        (config.page.margin, config.page.font_size) = (0., size);
+        let layout = Layout::create_ex(&doc, Some(Arc::clone(&font)), &config, None).unwrap();
+        assert!((layout.glyphs()[1].x - x).abs() < 0.01, "{size}");
+    }
+}

@@ -7,7 +7,8 @@ use skrifa::{GlyphId16, raw::TableProvider as _};
 
 use super::{
     FontSet, GLYPH_BOLD, GLYPH_HIDDEN, GLYPH_ITALIC, GLYPH_SHAPED, GLYPH_SIDEWAYS, GLYPH_VERTICAL,
-    Glyph, ShapeOptions, ShapedGlyph, SkrifaFontRef, Tag, ot_tag, read_be_u16, script,
+    Glyph, ShapeOptions, ShapedGlyph, SkrifaFontRef, Tag, ot_tag, pixel_metrics::quantized,
+    read_be_u16, script,
 };
 
 /// Glyph pairs and their adjustments in design units.
@@ -60,8 +61,10 @@ impl FontSet {
             return 0.;
         }
         let face = &self.faces[index];
+        let bitmap = face.decorations.bitmap_only;
+        let size = if bitmap { size } else { quantized(size) };
         let kern = units as f32 * size / face.metrics.units_per_em.max(1.);
-        if face.decorations.bitmap_only {
+        if bitmap {
             return kern;
         }
         // The 26.6 value is attenuated below 25 pixels per em. Ties round

@@ -262,7 +262,7 @@ fn length(font: &FontRef<'_>, tag: [u8; 4]) -> usize {
 }
 
 /// Character sizes first enter the scaler in 26.6 format.
-fn quantized(size: f32) -> f32 {
+pub(super) fn quantized(size: f32) -> f32 {
     (size * 64.).round() / 64.
 }
 

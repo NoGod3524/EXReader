@@ -54,6 +54,15 @@ fn assert_hits(layout: &Layout) {
     }
 }
 
+#[test]
+fn a_float_takes_its_share_of_the_page_in_a_padded_cell() {
+    let css = "html{writing-mode:vertical-rl}td{padding:10px}span{float:right;width:25%}";
+    let body = "<table><tr><td><span></span></td></tr><tr><td>甲</td></tr></table>";
+    let (layout, _) = compose(body, css, 200., 120.);
+    // A quarter of 180 pixels between two paddings.
+    assert!((layout.boxes()[0].width - 65.).abs() < 0.01);
+}
+
 /// The font has vertical forms for Han text only. They move the ink of a comma
 /// from the end of its cell to the start. Pairs are not kerned.
 fn han_commas() -> FontSet {

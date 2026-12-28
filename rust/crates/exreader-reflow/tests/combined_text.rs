@@ -103,3 +103,11 @@ fn letters_kern_across_elements_when_a_float_is_measured() {
     let float = |text: &str| width(&format!("<div style='float:left'>{text}</div>"));
     assert_eq!(float("A<span>V</span>A"), float("AVA"));
 }
+
+#[test]
+fn a_column_keeps_a_cell_with_the_text_it_cannot_leave() {
+    let body = "<table><tr><td>1.<i>2</i></td><td>甲甲甲甲甲甲甲甲甲甲甲甲</td></tr></table>";
+    let page = layout(body);
+    let line = page.lines()[0];
+    assert_eq!((line.start, line.end, line.height), (0, 3, 38.));
+}

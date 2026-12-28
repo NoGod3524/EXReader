@@ -155,6 +155,15 @@ impl FlowBuilder<'_> {
         self.used_inline = self.used_inline.max(end + self.inline_end);
     }
 
+    /// Block extent of the page around all local contexts.
+    fn block_reference(&self) -> f32 {
+        if self.page_reference > 0. {
+            self.page_reference
+        } else {
+            self.flow_room()
+        }
+    }
+
     fn root_frame(&self, unit: Unit) -> (FlowFrame, Root) {
         let vertical = self.writing_mode.is_vertical();
         let mut st = self.source.style(unit.node).clone();
@@ -178,7 +187,7 @@ impl FlowBuilder<'_> {
             .sum();
         let block = match if vertical { st.width } else { st.height } {
             CssLength::Px(v) => Some(v.max(0.)),
-            CssLength::Percent(p) => Some(share(p, self.flow_room())),
+            CssLength::Percent(p) => Some(share(p, self.block_reference())),
             CssLength::Auto => None,
         };
         let declared = block
@@ -252,11 +261,7 @@ impl FlowBuilder<'_> {
             sub.stream_started = true;
             sub.allow_breaks = self.allow_breaks;
             sub.defer_tall_rows = defer_tall_rows;
-            sub.page_reference = if self.page_reference > 0. {
-                self.page_reference
-            } else {
-                self.flow_room()
-            };
+            sub.page_reference = self.block_reference();
             if let Some(source) = source {
                 let assets = sub.page_images.take();
                 sub.restore_checkpoint(FlowCheckpoint::clone(source));
@@ -266,6 +271,7 @@ impl FlowBuilder<'_> {
                 sub.root = Some(root);
                 sub.frames.push(frame);
             }
+            sub.postponable = self.allow_breaks && self.cursor_block > self.margin + 0.01;
             let page = match sub.advance_page(control) {
                 Ok(page) => page,
                 Err(_) if sub.unfit => return Ok(None),

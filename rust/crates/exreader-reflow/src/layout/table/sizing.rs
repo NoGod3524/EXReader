@@ -15,7 +15,9 @@ use crate::layout::orthogonal::UnitStyle;
 use crate::layout::{
     BlockKind, FlowBuilder, InlineAtom, PlacedGlyphItem, border_width, cjk, line_shape, ruby,
 };
-use crate::text::{BOUNDARY_LINE, BidiAnalysis, GLYPH_HIDDEN, WritingMode, text_analyze};
+use crate::text::{
+    BOUNDARY_LINE, BidiAnalysis, GLYPH_COMBINED, GLYPH_HIDDEN, WritingMode, text_analyze,
+};
 
 use super::TableGrid;
 use super::borders::CollapsedGrid;
@@ -350,6 +352,8 @@ fn measure_paragraph_intrinsic(
             }
             InlineAtom::Combined { text, style, .. } => {
                 let em = style.font_size;
+                // It breaks like its first character.
+                let boundary = boundaries[p_start];
                 items.push(crate::layout::PlacedGlyphItem {
                     provider_break: None,
                     rtl: false,
@@ -357,7 +361,7 @@ fn measure_paragraph_intrinsic(
                     glyph: crate::text::Glyph {
                         start: 0,
                         end: 0,
-                        codepoint: 0,
+                        codepoint: text.chars().next().map_or(0, u32::from),
                         glyph: 0,
                         x: 0.0,
                         baseline: 0.0,
@@ -366,19 +370,19 @@ fn measure_paragraph_intrinsic(
                         page: 0,
                         node: 0,
                         color: 0,
-                        flags: 0,
+                        flags: GLYPH_COMBINED,
                         clip_left: 0.0,
                         clip_right: 0.0,
                         line_height: 0.0,
                         cluster_start: 0,
                         cluster_end: 0,
-                        boundaries: u32::from(BOUNDARY_LINE),
+                        boundaries: u32::from(boundary),
                         font_index: 0,
                         offset_x: 0.0,
                         offset_y: 0.0,
                         bidi_level: 0,
                     },
-                    break_ok: true,
+                    break_ok: boundary & BOUNDARY_LINE != 0,
                     mandatory_break: false,
                     is_space: false,
                     style_lang: String::new(),

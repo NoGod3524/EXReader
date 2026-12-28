@@ -2258,6 +2258,8 @@ pub(crate) struct FlowBuilder<'a> {
     unfit: bool,
     /// Reject rows taller than a page instead of splitting their cells.
     defer_tall_rows: bool,
+    /// This context can wait for the next page if it does not fit here.
+    postponable: bool,
     /// Inline extent used on this page, and the insets after the current block.
     used_inline: f32,
     inline_end: f32,
@@ -2342,6 +2344,7 @@ impl<'a> FlowBuilder<'a> {
             root: None,
             unfit: false,
             defer_tall_rows: false,
+            postponable: false,
             used_inline: 0.,
             inline_end: 0.,
             ready_extents: VecDeque::new(),
@@ -3222,6 +3225,12 @@ impl<'a> FlowBuilder<'a> {
         } = self.inline_box(&st, avail_x, avail_w)?;
         if mt > 0.0 {
             self.cursor_block += mt;
+        }
+        // Padding taller than the rest of a page moves with its content. On a
+        // page of its own it may continue on the next one.
+        if self.postponable && pad_blk_start + pad_blk_end > self.flow_room() + 0.01 {
+            self.unfit = true;
+            return Err(fragment::too_small());
         }
         if self.block_needs_break(min_block_size, pad_blk_start + pad_blk_end) {
             self.break_above_frame(idx, control)?;

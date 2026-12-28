@@ -171,7 +171,11 @@ pub(super) fn shape_for_line(
 /// without text around it, and a font may offer vertical forms for one only.
 pub(super) fn lone_glyph(font: &crate::text::FontSet, g: &crate::text::Glyph) -> u32 {
     let mut options = ShapeOptions::new(g.size);
-    options.direction = Direction::Ltr;
+    options.direction = if g.bidi_level & 1 == 1 {
+        Direction::Rtl
+    } else {
+        Direction::Ltr
+    };
     let text = char::from_u32(g.codepoint).map(String::from);
     let shaped = shape_for_line(
         font,

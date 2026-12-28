@@ -69,3 +69,34 @@ fn staggered_cell_lines_fill_the_page_without_repeating_body_text() {
         assert!(pager.next(None).unwrap().is_none());
     }
 }
+
+#[test]
+fn a_cell_whose_padding_does_not_fit_starts_on_the_next_page() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tests/fixtures/fonts/primary.ttf");
+    let config = LayoutConfig {
+        page: LayoutOptions {
+            width: 60.,
+            height: 154.,
+            margin: 0.,
+            font_size: 16.,
+            line_height: 2.,
+            paragraph_spacing: 0.,
+        },
+        user_css: Some("p{margin:0;text-indent:0}table{border-spacing:0}".into()),
+        ..LayoutConfig::default()
+    };
+    // The first row leaves 26 pixels, less than the padding of the second.
+    let html = format!(
+        "<table><tr><td>A<br/>A<br/>A<br/>A</td></tr>         <tr><td style='padding:20px'><p>{}</p></td></tr></table>",
+        ["A"; 16].join(" ")
+    );
+    let doc = exreader_formats::open_memory(Format::Html, html.as_bytes()).unwrap();
+    let font = Arc::new(FontSet::open(path).unwrap());
+    let layout = Layout::create_ex(&doc, Some(font), &config, None).unwrap();
+    let second: Vec<_> = (layout.lines().iter())
+        .filter(|line| line.page == 1)
+        .map(|line| line.y)
+        .collect();
+    assert_eq!(second, [20., 52., 84.]);
+}
