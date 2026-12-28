@@ -60,3 +60,42 @@ fn column_bounds_include_the_first_indent_once() {
     // The second paragraph remains Latin, with no automatic indent.
     assert!(auto > reset);
 }
+
+#[test]
+fn a_space_before_a_float_does_not_use_up_its_indent() {
+    let font = Arc::new(
+        FontSet::open(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../bindings/assets/NotoSans-Regular.ttf"),
+        )
+        .unwrap(),
+    );
+    let second_column = |before: &str| {
+        let fill = "ABCDEFG ".repeat(40);
+        let html = format!(
+            "<html><body><table><tbody><tr><td><p>{before}<span>WWWWWWWWWW</span></p></td><td><p>{fill}</p></td></tr></tbody></table></body></html>"
+        );
+        let doc = Arc::new(exreader_formats::open_memory(Format::Html, html.as_bytes()).unwrap());
+        let cfg = LayoutConfig {
+            page: LayoutOptions {
+                width: 720.,
+                height: 1040.,
+                margin: 36.,
+                font_size: 24.,
+                line_height: 1.3,
+                paragraph_spacing: 10.,
+            },
+            user_css: Some(
+                "table{width:100%;border-spacing:0}td{padding:0}p{margin:0;text-indent:48px}span{float:left}"
+                    .into(),
+            ),
+            ..LayoutConfig::default()
+        };
+        let layout = Layout::create_ex(&doc, Some(font.clone()), &cfg, None).unwrap();
+        let start = before.len() + 10;
+        let line = layout.lines().iter().find(|line| line.start >= start);
+        line.unwrap().x
+    };
+    // The preferred widths differ by the letter, the minimum widths do not.
+    assert!((second_column("i ") - second_column("")).abs() < 1.);
+}

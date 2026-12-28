@@ -456,7 +456,10 @@ fn measure_paragraph_intrinsic(
                 let (_, han) = cjk::paragraph(items, start, 0, [false; 2]);
                 return builder.styled_indent(owner, block_st, han).max(0.);
             }
-            let first = items[..start].iter().all(PlacedGlyphItem::markup_break);
+            // Collapsible spaces in front of the first word do not use up its indent.
+            let first = items[..start]
+                .iter()
+                .all(|it| it.is_space || it.markup_break());
             return if first { declared } else { 0. };
         };
         let opens = start == 0 || !part.resumes && items[start - 1].glyph.start < part.start;

@@ -432,7 +432,9 @@ def main():
             continue
         print(f"{seed}: {found[0]}, {found[1]}")
         if args.shrink:
-            small = shrink(chapter, lambda t: (compare(t, page) or [None])[0] == found[0])
+            # A status keeps both errors, or one rejection could turn into another.
+            size = 2 if found[0] == "status" else 1
+            small = shrink(chapter, lambda t: (compare(t, page) or ())[:size] == found[:size])
             print(f"  {page}\n  {small}")
     print(f"{args.count} documents, {sum(kinds.values())} differences", dict(kinds.most_common()))
     return int(bool(kinds))
