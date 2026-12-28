@@ -1082,7 +1082,8 @@ impl<'a> Painted<'a> {
                 .flatten();
             fitted.unwrap_or_else(|| {
                 let units = self.shared_units(glyph).unwrap_or(units);
-                quantized(units * self.ppem / self.upem).round()
+                (self.phantom_advance(glyph, units))
+                    .unwrap_or_else(|| quantized(units * self.ppem / self.upem).round())
             })
         };
         if self.bold && width > 0. {
@@ -1114,6 +1115,23 @@ impl<'a> Painted<'a> {
             .ok()?
             .h_advance
             .filter(|v| v.is_finite() && *v >= 0.)
+    }
+
+    /// TrueType scales the two ends of an advance on their own, starting at
+    /// `xMin - lsb`, and rounds their difference to a pixel.
+    fn phantom_advance(&self, glyph: GlyphId, units: f32) -> Option<f32> {
+        if self.kind != Program::Bytecode || !self.face.coords.is_empty() {
+            return None;
+        }
+        let font = &self.face.font;
+        let owner = metrics_owner(font, glyph).map_or(glyph, |owner| owner.0);
+        let header = font.loca(None).ok()?.get_glyf(owner, &font.glyf().ok()?);
+        let x_min = header.ok()?.map_or(0, |g| g.x_min());
+        let start = i64::from(x_min) - i64::from(font.hmtx().ok()?.side_bearing(owner)?);
+        let upem = self.upem as i64;
+        let factor = ((((self.ppem * 64.).round() as i64) << 16) + upem / 2) / upem;
+        let advance = scale_units(start + units as i64, factor) - scale_units(start, factor);
+        Some(((advance + 32) >> 6) as f32)
     }
 
     /// The advance of a component, if a glyph takes its metrics.
