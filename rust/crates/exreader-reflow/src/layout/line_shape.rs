@@ -342,8 +342,8 @@ impl FlowBuilder<'_> {
             && self.font.as_ref().is_some_and(|font| {
                 font.has_glyph(face, codepoint) && font.has_glyph(face, 0x3002)
             });
-        let opens = matches!(codepoint, 0xff08 | 0x300c | 0x300e)
-            || (chinese_quote && codepoint == 0x201c);
+        let opens =
+            matches!(codepoint, 0xff08 | 0x300c | 0x300e) || (chinese_quote && codepoint == 0x201c);
         let closes = matches!(
             codepoint,
             0x3002
