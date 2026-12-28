@@ -1045,12 +1045,36 @@ impl ClipRect {
         // Solid path rectangles use exact pixel overlap for either closing verb.
         self.sampled = false;
         let mut mask = vec![0; region.area()];
-        for y in region.rows() {
-            for x in region.columns() {
-                mask[region.index(x, y)] = self.at(x, y);
-            }
-        }
+        self.fill(&mut mask, region, region);
         mask
+    }
+    /// Write the coverage of the pixels in `active` into a mask of `region`.
+    fn fill(self, mask: &mut [u8], region: Bounds, active: Bounds) {
+        let (stride, width) = (region.width() as usize, active.width() as usize);
+        let mut above = None;
+        for y in active.rows() {
+            // Rows which the rectangle covers alike are equal.
+            let height = Some(self.height(y).to_bits());
+            let at = region.index(active.l, y);
+            if above == height {
+                mask.copy_within(at - stride..at - stride + width, at);
+            } else {
+                for (x, value) in active.columns().zip(&mut mask[at..at + width]) {
+                    *value = self.at(x, y);
+                }
+            }
+            above = height;
+        }
+    }
+    /// Covered share of a row, in quarters for a sampled rectangle.
+    fn height(self, y: u32) -> f64 {
+        let y = f64::from(y);
+        if !self.sampled {
+            return (self.bottom.min(y + 1.0) - self.top.max(y)).max(0.0);
+        }
+        let lo = ((self.top - y) * 4.0 - 0.5).ceil().clamp(0.0, 4.0);
+        let hi = ((self.bottom - y) * 4.0 - 0.5).ceil().clamp(0.0, 4.0);
+        hi - lo
     }
     fn spans(self, width: u32) -> bool {
         self.left <= 0.5 / 255.0 && self.right >= f64::from(width) - 0.5 / 255.0
@@ -1063,14 +1087,8 @@ impl ClipRect {
     fn at(self, x: u32, y: u32) -> u8 {
         let x = f64::from(x);
         let width = (self.right.min(x + 1.0) - self.left.max(x)).max(0.0);
-        let y = f64::from(y);
-        if !self.sampled {
-            let height = (self.bottom.min(y + 1.0) - self.top.max(y)).max(0.0);
-            return (width * height * 255.0).round() as u8;
-        }
-        let lo = ((self.top - y) * 4.0 - 0.5).ceil().clamp(0.0, 4.0);
-        let hi = ((self.bottom - y) * 4.0 - 0.5).ceil().clamp(0.0, 4.0);
-        (width * (hi - lo) * 63.75).round() as u8
+        let full = if self.sampled { 63.75 } else { 255.0 };
+        (width * self.height(y) * full).round() as u8
     }
 }
 
@@ -1653,10 +1671,6 @@ impl<'a> PdfCanvas<'a> {
         self.layers
             .last()
             .is_none_or(|l| matches!(l.data, Buffer::Isolated(..)))
-    }
-
-    fn put(&mut self, x: u32, y: u32, p: Element, opacity: f64, mode: PdfBlendMode) {
-        self.composite(x, y, p, opacity, mode, Source::Paint);
     }
 
     fn composite(
@@ -2353,11 +2367,7 @@ impl PdfDevice for PdfCanvas<'_> {
                     rect.bottom.ceil() as u32,
                 );
                 let mut data = vec![0; bounds.area()];
-                for y in active.rows() {
-                    for x in active.columns() {
-                        data[bounds.index(x, y)] = rect.at(x, y);
-                    }
-                }
+                rect.fill(&mut data, bounds, active);
                 (data, active)
             } else {
                 // Coverage is only rasterized where the path can reach.
@@ -2534,16 +2544,13 @@ impl PdfDevice for PdfCanvas<'_> {
                     )
                 });
             let [fa, sa] = colors.map(|v| unit(v[3]));
-            // Opaque fills on the page itself need no compositing where they
-            // cover whole pixels.
+            // Opaque fills replace what lies below them without compositing
+            // where they and the clip cover whole pixels.
             if let (Some(cov), None) = (&fill, &stroke)
-                && c.layers.is_empty()
                 && c.bitmap.channels == 4
                 && colors[0][3] == 255
                 && c.state.blend == PdfBlendMode::Normal
                 && c.state.soft.is_none()
-                && c.state.clip.is_none()
-                && c.state.span.is_none()
             {
                 let solid = Element {
                     color: fc,
@@ -2551,24 +2558,33 @@ impl PdfDevice for PdfCanvas<'_> {
                     shape: 1.0,
                 };
                 let rgba = solid.rgba(GROUP_RGB);
+                let region = c.region();
+                let clipped = c.state.clip.is_some() || c.state.span.is_some();
                 for y in r.rows() {
                     c.check()?;
                     for x in r.columns() {
-                        match cov[r.index(x, y)] {
-                            0 => {}
-                            255 => {
-                                let at = (y as usize * c.width() as usize + x as usize) * 4;
-                                c.bitmap.pixels[at..at + 4].copy_from_slice(&rgba);
-                            }
-                            v => {
-                                let p = Element {
-                                    alpha: unit(v),
-                                    shape: unit(v),
-                                    ..solid
-                                };
-                                c.put(x, y, p, 1.0, PdfBlendMode::Normal);
-                            }
+                        let v = cov[r.index(x, y)];
+                        if v == 0 {
+                            continue;
                         }
+                        let pi = y as usize * c.width() as usize + x as usize;
+                        if v == 255 && (!clipped || c.clip_value(x, y, pi) == 255) {
+                            match c.layers.last_mut() {
+                                Some(layer) => layer.set(region.index(x, y), solid),
+                                None => c.bitmap.pixels[pi * 4..pi * 4 + 4].copy_from_slice(&rgba),
+                            }
+                            continue;
+                        }
+                        let p = Element {
+                            alpha: unit(v),
+                            shape: unit(v),
+                            ..solid
+                        };
+                        let source = Source::Path {
+                            alpha: 255,
+                            coverage: v,
+                        };
+                        c.composite(x, y, p, 1.0, PdfBlendMode::Normal, source);
                     }
                 }
                 return Ok(());
