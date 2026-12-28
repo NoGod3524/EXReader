@@ -5734,6 +5734,7 @@ impl<'a> FlowBuilder<'a> {
                             || orientations.get(j).copied() != orientation))
                     || (segmented
                         && boundaries[para_start + chars[j].0] & BOUNDARY_LINE != 0
+                        && !self.keeps_space(paragraph, para_start + chars[j].0, face_idx)
                         && !(run.style.hyphens == HyphensMode::None && chars[j - 1].1 == '\u{ad}'))
                 {
                     break;

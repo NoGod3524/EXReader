@@ -335,6 +335,44 @@ impl FlowBuilder<'_> {
         style.text_orientation == super::TextOrientation::Mixed
     }
 
+    /// Whether a mark is Chinese opening or closing punctuation for the space
+    /// rules.
+    fn spaced_mark(&self, codepoint: u32, face: usize) -> (bool, bool) {
+        let chinese_quote = matches!(codepoint, 0x201c | 0x201d)
+            && self.font.as_ref().is_some_and(|font| {
+                font.has_glyph(face, codepoint) && font.has_glyph(face, 0x3002)
+            });
+        let opens = matches!(codepoint, 0xff08 | 0x300c | 0x300e)
+            || (chinese_quote && codepoint == 0x201c);
+        let closes = matches!(
+            codepoint,
+            0x3002
+                | 0x3001
+                | 0xff0c
+                | 0xff0e
+                | 0xff09
+                | 0x300d
+                | 0x300f
+                | 0xff01
+                | 0xff1f
+                | 0xff1a
+                | 0xff1b
+        ) || (chinese_quote && codepoint == 0x201d);
+        (opens, closes)
+    }
+
+    /// Whether `protect_spaces` removes the line opportunity in front of the
+    /// character at `at`, so that shaping does not end there either.
+    pub(super) fn keeps_space(&self, text: &str, at: usize, face: usize) -> bool {
+        let (before, rest) = text.split_at(at);
+        let Some(next) = rest.chars().next().filter(|_| before.ends_with(' ')) else {
+            return false;
+        };
+        let (opens, closes) = self.spaced_mark(u32::from(next), face);
+        let last = before.trim_end_matches(' ').chars().next_back();
+        opens || closes || last.is_some_and(|c| self.spaced_mark(u32::from(c), face).0)
+    }
+
     /// Layout-only Chinese punctuation rules. Do not change the Unicode
     /// boundary map exposed by the standalone analyzer.
     pub(super) fn protect_spaces(&self, items: &mut [PlacedGlyphItem], head: &str) {
@@ -353,27 +391,7 @@ impl FlowBuilder<'_> {
                 spaced = true;
                 continue;
             }
-            let chinese_quote = matches!(g.codepoint, 0x201c | 0x201d)
-                && self.font.as_ref().is_some_and(|font| {
-                    font.has_glyph(g.font_index, g.codepoint)
-                        && font.has_glyph(g.font_index, 0x3002)
-                });
-            let opens = matches!(g.codepoint, 0xff08 | 0x300c | 0x300e)
-                || (chinese_quote && g.codepoint == 0x201c);
-            let closes = matches!(
-                g.codepoint,
-                0x3002
-                    | 0x3001
-                    | 0xff0c
-                    | 0xff0e
-                    | 0xff09
-                    | 0x300d
-                    | 0x300f
-                    | 0xff01
-                    | 0xff1f
-                    | 0xff1a
-                    | 0xff1b
-            ) || (chinese_quote && g.codepoint == 0x201d);
+            let (opens, closes) = self.spaced_mark(g.codepoint, g.font_index);
             if spaced
                 && (opens || closes || opening)
                 && !it.mandatory_break
