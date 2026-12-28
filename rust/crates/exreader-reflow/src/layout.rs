@@ -1833,6 +1833,8 @@ enum FramePhase {
         node: usize,
         at: usize,
         end: usize,
+        /// Whether the paragraph which continues here runs right to left.
+        rtl: Option<bool>,
     },
     Exit,
 }
@@ -1943,6 +1945,11 @@ fn source_breaks(
             resumes: true,
         });
     }
+}
+
+/// Characters which end a bidi paragraph.
+fn separates(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}')
 }
 
 /// Whether two neighbouring texts are shaped as one. Block properties which
@@ -2845,8 +2852,8 @@ impl<'a> FlowBuilder<'a> {
             FramePhase::Enter => self.stream_frame_enter(idx, control),
             FramePhase::Image => self.stream_frame_image(idx, control),
             FramePhase::Children(_) => self.stream_frame_children(idx, control),
-            FramePhase::LongRun { node, at, end } => {
-                self.stream_long_run(idx, node, at, end, control)
+            FramePhase::LongRun { node, at, end, rtl } => {
+                self.stream_long_run(idx, (node, at, end), rtl, control)
             }
             FramePhase::Exit => {
                 self.stream_frame_exit(idx, control)?;
@@ -2910,9 +2917,8 @@ impl<'a> FlowBuilder<'a> {
     fn stream_long_run(
         &mut self,
         idx: usize,
-        node: usize,
-        at: usize,
-        end: usize,
+        (node, at, end): (usize, usize, usize),
+        rtl: Option<bool>,
         control: Option<&Control<'_>>,
     ) -> Result<()> {
         self.source.prepare_node(node, control)?;
@@ -2989,6 +2995,20 @@ impl<'a> FlowBuilder<'a> {
             style: self.source.style(node).clone(),
         });
         self.frames[idx].phase = FramePhase::Exit;
+        // The first strong character of a paragraph decides the direction of
+        // all of its windows, not only of the one which holds it.
+        if let Some(rtl) = rtl
+            && style.direction == Direction::Auto
+        {
+            let start = self.source.start(node).unwrap_or(at);
+            let head = (0..4)
+                .map(|shift| at.saturating_sub(64 + shift).max(start))
+                .map(|from| self.source.text_slice_controlled(node, from, at, control))
+                .find(|head| !head.is_empty())
+                .unwrap_or_default();
+            let mark = if rtl { '\u{200f}' } else { '\u{200e}' };
+            self.bidi_around[0] = format!("{mark}{head}");
+        }
         self.layout_inline_atoms(
             owner,
             &[atom],
@@ -3288,7 +3308,12 @@ impl<'a> FlowBuilder<'a> {
             frame.inline_batch.clear();
             frame.phase = FramePhase::Children(child);
         } else if let Some((node, at, end)) = self.long_leaf(node_idx) {
-            self.frames[idx].phase = FramePhase::LongRun { node, at, end };
+            self.frames[idx].phase = FramePhase::LongRun {
+                node,
+                at,
+                end,
+                rtl: None,
+            };
         } else {
             self.frames[idx].phase = FramePhase::Exit;
             self.layout_inline_or_children(node_idx, inner_x, inner_w, &st, control)?;
@@ -3360,7 +3385,12 @@ impl<'a> FlowBuilder<'a> {
             {
                 // A preceding float is out of flow. Its following text can
                 // still be shaped incrementally without a paragraph-sized checkpoint.
-                self.frames[idx].phase = FramePhase::LongRun { node, at, end };
+                self.frames[idx].phase = FramePhase::LongRun {
+                    node,
+                    at,
+                    end,
+                    rtl: None,
+                };
             } else {
                 let mut batch = std::mem::take(&mut self.frames[idx].inline_batch);
                 self.collect_inline_atoms(c, &mut batch, control);
@@ -4648,8 +4678,6 @@ impl<'a> FlowBuilder<'a> {
         }
 
         // Every paragraph resolves its own base direction.
-        let separates =
-            |c: char| matches!(c, '\n' | '\r' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}');
         let mut paragraphs = std::iter::once(0)
             .chain(
                 (para_text.chars().enumerate())
@@ -5421,6 +5449,10 @@ impl<'a> FlowBuilder<'a> {
             }
         }
         if let (Some((node, _)), Some(at)) = (tail, continuation) {
+            let rtl = (items.iter().rev())
+                .find(|item| item.glyph.cluster_start < at)
+                .filter(|item| !char::from_u32(item.glyph.codepoint).is_some_and(separates))
+                .map(|item| item.rtl);
             let frame = self
                 .frames
                 .last_mut()
@@ -5429,6 +5461,7 @@ impl<'a> FlowBuilder<'a> {
                 node,
                 at,
                 end: block_src_end,
+                rtl,
             };
         }
         Ok(())

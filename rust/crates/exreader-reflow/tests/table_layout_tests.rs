@@ -248,6 +248,30 @@ fn right_to_left_tables_break_column_ties_in_every_writing_mode() {
 }
 
 #[test]
+fn a_paragraph_keeps_its_direction_in_every_window() {
+    // Cells and paragraphs over 4096 bytes are shaped a window at a time, and
+    // the later windows start with letters of the other direction.
+    let (latin, hebrew) = ("abc ", "\u{5e9}\u{5dc}\u{5d5}\u{5dd} ");
+    let cfg = config(200.0, 200.0, 0.0, RESET);
+    for (first, then, rtl) in [(latin, hebrew, false), (hebrew, latin, true)] {
+        for (open, close, repeat) in [
+            ("<table><tr><td>", "</td></tr></table>", 60),
+            ("<p>", "</p>", 900),
+        ] {
+            let body = format!("{open}{}{}{close}", first.repeat(repeat), then.repeat(repeat));
+            let (_, layout) = layout_html(&body, &cfg);
+            let edge = |line: &exreader_reflow::Line| {
+                if rtl { line.x + line.width } else { line.x }
+            };
+            let start = edge(&layout.lines()[0]);
+            for line in layout.lines() {
+                assert!((edge(line) - start).abs() < 0.05, "{open} rtl={rtl}");
+            }
+        }
+    }
+}
+
+#[test]
 fn table_repeated_thead_and_pager_checkpoint_equivalence() {
     let mut rows = String::new();
     for i in 0..10 {
