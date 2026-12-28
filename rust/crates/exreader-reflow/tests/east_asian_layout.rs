@@ -212,9 +212,12 @@ fn a_mark_gives_up_space_for_a_line_as_it_is_shaped_between_breaks() {
 fn a_column_is_broken_earlier_if_its_shown_marks_keep_their_space() {
     // A comma alone could give up space for the line, but the one shown cannot.
     let font = Arc::new(han_commas([0, 900]));
-    for height in [106., 109.] {
-        for (_, _, length) in columns(&font, "甲《，甲甲甲", height) {
-            assert!(length <= height + 0.01, "{length} in {height}");
+    // A forced break behind the text does not excuse its length.
+    for text in ["甲《，甲甲甲", "甲《，甲甲甲<br/>"] {
+        for height in [106., 109.] {
+            for (_, _, length) in columns(&font, text, height) {
+                assert!(length <= height + 0.01, "{length} in {height} {text}");
+            }
         }
     }
 }
