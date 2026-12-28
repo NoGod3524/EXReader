@@ -211,6 +211,10 @@ fn alternates(codepoint: u32) -> bool {
         == VerticalOrientation::TransformedRotated
 }
 
+fn upright(item: &PlacedGlyphItem) -> bool {
+    item.glyph.flags & (GLYPH_VERTICAL | GLYPH_SIDEWAYS) == GLYPH_VERTICAL
+}
+
 pub(super) fn adjacent(
     font: &crate::text::FontSet,
     a: &PlacedGlyphItem,
@@ -220,9 +224,8 @@ pub(super) fn adjacent(
     let style = GLYPH_BOLD | GLYPH_ITALIC | GLYPH_UNDERLINE | GLYPH_STRIKE;
     let alone = GLYPH_GENERATED | crate::text::GLYPH_COMBINED | super::ruby::GLYPH_RUBY;
     // Upright text is shaped across its line-breaking opportunities.
-    let upright = a.glyph.flags & (GLYPH_VERTICAL | GLYPH_SIDEWAYS) == GLYPH_VERTICAL;
     !(font.uses_layout_tables(a.glyph.font_index)
-        && !upright
+        && !upright(a)
         && b.glyph.boundaries & u32::from(crate::text::BOUNDARY_LINE) != 0)
         && a.glyph.codepoint != 9
         && b.glyph.codepoint != 9
@@ -543,7 +546,10 @@ impl FlowBuilder<'_> {
         let cuts = |at: usize| {
             at > 0
                 && at < items.len()
-                && ((!items[at - 1].is_space && adjacent(font, &items[at - 1], &items[at], mixed))
+                // An upright space ends a line inside a shaped run, whose
+                // script the text behind it can decide.
+                && (((!items[at - 1].is_space || upright(&items[at - 1]))
+                    && adjacent(font, &items[at - 1], &items[at], mixed))
                     || (joining(scalars(&items[..at]).rev()) != 0
                         && joining(scalars(&items[at..])) != 0))
         };

@@ -90,7 +90,9 @@ class Engine:
         self.sdk.exr_layout_free(layout)
         # Equal keys of one border layer have no defined order.
         borders = [box for box in result["boxes"] if box[-1] & BORDER]
-        borders.sort(key=lambda b: (b[2], b[1], min(b[8:10]), b[7], b[6], b[11], b[8], b[9]))
+        # The libraries round coordinates differently in their last bits.
+        borders.sort(key=lambda b: [b[2], b[1], b[11]] +
+                     [round(v, 2) for v in (min(b[8:10]), b[7], b[6], b[8], b[9])])
         ordered = iter(borders)
         result["boxes"] = [next(ordered) if box[-1] & BORDER else box for box in result["boxes"]]
         return result

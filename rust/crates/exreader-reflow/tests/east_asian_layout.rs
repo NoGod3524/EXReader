@@ -406,3 +406,35 @@ fn leading_table_inherits_vertical_viewport() {
     assert!((a.x - b.x).abs() < 0.01);
     assert!((b.baseline - a.baseline - 60.).abs() < 0.01);
 }
+
+#[test]
+fn a_wrapped_upright_line_takes_the_forms_of_its_own_text() {
+    // This font has vertical forms for Han text only. The digit loses its
+    // form once the ideograph behind the space moves to the next column.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tests/fixtures/fonts/vertical-hani.ttf");
+    let font = Arc::new(FontSet::open(path).unwrap());
+    let digit = |height| {
+        let html = "<html><body><p><span>9 甲</span></p></body></html>";
+        let doc = exreader_formats::open_memory(Format::Html, html.as_bytes()).unwrap();
+        let config = LayoutConfig {
+            page: LayoutOptions {
+                width: 300.,
+                height,
+                margin: 0.,
+                font_size: 20.,
+                line_height: 1.2,
+                paragraph_spacing: 0.,
+            },
+            user_css: Some(
+                "*{writing-mode:vertical-rl;margin:0;text-indent:0;text-orientation:upright}"
+                    .into(),
+            ),
+            ..LayoutConfig::default()
+        };
+        let layout = Layout::create_ex(&Arc::new(doc), Some(font.clone()), &config, None).unwrap();
+        (layout.lines().len(), layout.glyphs()[0].glyph)
+    };
+    assert_eq!(digit(200.), (1, 8));
+    assert_eq!(digit(45.), (2, 5));
+}
