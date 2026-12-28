@@ -329,6 +329,7 @@ impl FlowBuilder<'_> {
                 &bidi,
                 scalar,
                 vertical,
+                &[],
                 &mut items,
                 control,
             )?;

@@ -1947,7 +1947,7 @@ fn source_breaks(
 
 /// Whether two neighbouring texts are shaped as one. Block properties which
 /// an inline element passes on do not separate its letters from others.
-fn same_run(a: &InlineRun, b: &InlineRun, vertical: bool) -> bool {
+fn same_run(a: &InlineRun, b: &InlineRun) -> bool {
     let (left, right) = (&a.style, &b.style);
     let soft = |run: &InlineRun| run.text.contains('\u{ad}');
     let look = |st: &ComputedStyle| {
@@ -1961,7 +1961,6 @@ fn same_run(a: &InlineRun, b: &InlineRun, vertical: bool) -> bool {
         && look(left) == look(right)
         && left.family == right.family
         && (left.hyphens == right.hyphens || !(soft(a) || soft(b)))
-        && (!vertical || left.text_orientation == right.text_orientation)
 }
 
 /// Adjacent runs separated only by out-of-flow content still share joining
@@ -1970,13 +1969,12 @@ fn same_run(a: &InlineRun, b: &InlineRun, vertical: bool) -> bool {
 fn join_runs<'a>(
     run: &'a InlineRun,
     ranges: &mut std::iter::Peekable<impl Iterator<Item = (usize, usize, &'a InlineAtom)>>,
-    vertical: bool,
 ) -> (std::borrow::Cow<'a, InlineRun>, Vec<(usize, usize)>) {
     let mut joined = std::borrow::Cow::Borrowed(run);
     let mut owners = Vec::new();
     let mut last = run;
     while let Some((_, _, InlineAtom::Text(next))) = ranges.peek() {
-        if !same_run(last, next, vertical) {
+        if !same_run(last, next) {
             break;
         }
         let target = joined.to_mut();
@@ -4612,7 +4610,7 @@ impl<'a> FlowBuilder<'a> {
                     scalar_idx += context.len();
                 }
                 InlineAtom::Text(run) => {
-                    let (run, ownership) = join_runs(run, &mut ranges, vertical);
+                    let (run, ownership) = join_runs(run, &mut ranges);
                     let run = run.as_ref();
                     let run_scalars = run.text.chars().count();
                     let item_start = items.len();
@@ -4624,6 +4622,7 @@ impl<'a> FlowBuilder<'a> {
                         &bidi,
                         scalar_idx,
                         vertical,
+                        &ownership,
                         &mut items,
                         control,
                     )?;
@@ -5514,6 +5513,7 @@ impl<'a> FlowBuilder<'a> {
         bidi: &BidiAnalysis,
         scalar_base: usize,
         vertical: bool,
+        owners: &[(usize, usize)],
         out: &mut Vec<PlacedGlyphItem>,
         control: Option<&Control<'_>>,
     ) -> Result<()> {
@@ -5595,11 +5595,13 @@ impl<'a> FlowBuilder<'a> {
         // Rotated text keeps its horizontal shape in a column. Clusters which
         // rotate only without a vertical alternate are resolved separately.
         let orientations = if vertical {
-            column_orientations(
-                &chars,
-                &boundaries[para_start..],
-                run.style.text_orientation,
-            )
+            column_orientations(&chars, &boundaries[para_start..], |at| {
+                let source = run.source_start + at;
+                match owners.partition_point(|(start, _)| *start <= source) {
+                    0 => run.style.text_orientation,
+                    next => self.source.style(owners[next - 1].1).text_orientation,
+                }
+            })
         } else {
             Vec::new()
         };
@@ -5898,7 +5900,7 @@ enum ColumnOrientation {
 fn column_orientations(
     chars: &[(usize, char)],
     boundaries: &[u8],
-    orientation: TextOrientation,
+    orientation: impl Fn(usize) -> TextOrientation,
 ) -> Vec<ColumnOrientation> {
     use icu_properties::{CodePointMapData, props::VerticalOrientation as Class};
     let classes = CodePointMapData::<Class>::new();
@@ -5913,7 +5915,7 @@ fn column_orientations(
                     .get(at)
                     .is_none_or(|b| b & BOUNDARY_GRAPHEME != 0)
             {
-                current = match orientation {
+                current = match orientation(at) {
                     TextOrientation::Upright => ColumnOrientation::Upright,
                     TextOrientation::Sideways => ColumnOrientation::Rotated,
                     TextOrientation::Mixed => match classes.get(ch) {

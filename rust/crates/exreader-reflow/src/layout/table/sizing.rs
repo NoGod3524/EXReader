@@ -392,7 +392,7 @@ fn measure_paragraph_intrinsic(
                 scalar_idx += text.chars().count();
             }
             InlineAtom::Text(run) => {
-                let (run, _) = crate::layout::join_runs(run, &mut ranges, vertical);
+                let (run, owners) = crate::layout::join_runs(run, &mut ranges);
                 let run_scalars = run.text.chars().count();
                 builder.shape_inline_run(
                     &run,
@@ -402,6 +402,7 @@ fn measure_paragraph_intrinsic(
                     &bidi,
                     scalar_idx,
                     vertical,
+                    &owners,
                     &mut items,
                     control,
                 )?;

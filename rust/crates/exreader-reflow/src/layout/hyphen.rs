@@ -445,6 +445,7 @@ impl FlowBuilder<'_> {
             &bidi,
             0,
             self.writing_mode.is_vertical(),
+            &[],
             &mut out,
             control,
         )?;

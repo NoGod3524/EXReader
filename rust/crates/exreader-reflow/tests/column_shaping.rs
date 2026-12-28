@@ -92,6 +92,33 @@ fn punctuation_tracks_the_script_of_its_vertical_run() {
 }
 
 #[test]
+fn an_orientation_change_that_turns_nothing_keeps_the_run_together() {
+    let face = font("tests/fixtures/fonts/vertical-hani.ttf");
+    for (body, ids) in [
+        (
+            "，<span style=\"text-orientation:upright\">甲</span>",
+            [9, 4],
+        ),
+        (
+            "甲<span style=\"text-orientation:upright\">，</span>",
+            [4, 9],
+        ),
+        // A turned glyph ends the run and leaves the comma without a script.
+        (
+            "，<span style=\"text-orientation:sideways\">甲</span>",
+            [6, 4],
+        ),
+    ] {
+        let page = layout(&face, &format!("<p>{body}</p>"), "");
+        assert_eq!(
+            page.glyphs().iter().map(|g| g.glyph).collect::<Vec<_>>(),
+            ids,
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn neutral_pairs_use_the_default_scripts_kerning() {
     use exreader_reflow::text::ShapeFeature;
     // The fixture has GPOS kern for latn and a different classic kern pair.
