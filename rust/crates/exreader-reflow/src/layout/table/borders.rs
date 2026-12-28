@@ -96,7 +96,7 @@ impl CollapsedGrid {
         let nrows = grid.rows.len();
         let ncols = grid.ncols;
         let (p_rs, p_re, p_cs, p_ce) = Self::physical_sides(vertical, rl);
-        let rtl_cols = !vertical && table_st.direction == Direction::Rtl;
+        let rtl_cols = table_st.direction == Direction::Rtl;
 
         let mut row_edges = vec![vec![BorderSide::default(); ncols]; nrows + 1];
         let mut col_edges = vec![vec![BorderSide::default(); ncols + 1]; nrows];

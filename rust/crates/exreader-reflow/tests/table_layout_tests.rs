@@ -205,6 +205,49 @@ fn table_collapsed_borders_and_conflict_resolution() {
 }
 
 #[test]
+fn right_to_left_tables_break_column_ties_in_every_writing_mode() {
+    for mode in ["horizontal-tb", "vertical-rl", "vertical-lr"] {
+        for (direction, winner) in [("ltr", RED), ("rtl", BLUE)] {
+            let css = format!(
+                "{RESET} html {{writing-mode:{mode}}} \
+                 table {{border-collapse:collapse;direction:{direction}}} \
+                 td {{border:6px solid red;background:white}} #b {{border-color:blue}}"
+            );
+            let cfg = config(200.0, 200.0, 0.0, &css);
+            let (_, layout) = layout_html(
+                "<table><tr><td>A</td><td id=\"b\">A</td></tr></table>",
+                &cfg,
+            );
+            // The edge both cells share is the only border between their centres.
+            let bmp = render_page_color(&layout, None, 0).expect("render");
+            let shared = layout
+                .boxes()
+                .iter()
+                .filter(|b| (b.flags & BOX_BORDER) != 0)
+                .filter(|b| {
+                    let (near, far) = if mode == "horizontal-tb" {
+                        (b.width, b.height)
+                    } else {
+                        (b.height, b.width)
+                    };
+                    near < far
+                })
+                .collect::<Vec<_>>();
+            let along = |b: &&&exreader_reflow::LayoutBox| {
+                if mode == "horizontal-tb" { b.x } else { b.y }
+            };
+            let mut sorted = shared.iter().collect::<Vec<_>>();
+            sorted.sort_by(|a, b| along(a).total_cmp(&along(b)));
+            assert_eq!(sorted.len(), 3, "{mode} {direction}");
+            let middle = sorted[1];
+            let x = (middle.x + middle.width / 2.0) as u32;
+            let y = (middle.y + middle.height / 2.0) as u32;
+            assert_eq!(pixel(&bmp, x, y), winner, "{mode} {direction}");
+        }
+    }
+}
+
+#[test]
 fn table_repeated_thead_and_pager_checkpoint_equivalence() {
     let mut rows = String::new();
     for i in 0..10 {
