@@ -9,16 +9,24 @@ use super::{
 use exreader_core::error::Error;
 use skrifa::{
     DrawMemory, Font, FontRef, GlyphId, HintOptions, MetadataProvider, PathSink, ScalerFont, Tag,
+    attribute::Style,
     font::{Blob, TableFunction},
     instance::{LocationRef, NormalizedCoord, Size},
-    outline::{DrawSettings, OutlinePen},
+    outline::{
+        DrawSettings, OutlinePen, Target,
+        autohint::{GlyphStyles, Scale, UnscaledStyleMetrics},
+    },
     raw::{
         TableProvider,
         tables::bitmap::{BitmapContent, BitmapDataFormat, BitmapMetrics, BitmapSize},
         tables::glyf::{CompositeGlyphFlags, Glyph},
     },
 };
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 
 /// Components read for one glyph, including nested composites.
 const MAX_BITMAP_PARTS: u32 = 256;
@@ -81,6 +89,9 @@ pub(super) struct Widths {
     scalers: Vec<(ScalerKey, Option<Arc<ScalerFont>>)>,
     /// Faces which share their automatic rules between all sizes.
     automatic: HashMap<usize, Font>,
+    /// Scripts of the mapped glyphs of such a face, and the rules of a script.
+    styles: HashMap<usize, (GlyphStyles, HashSet<GlyphId>)>,
+    scripts: HashMap<(usize, usize), UnscaledStyleMetrics>,
     advances: HashMap<(usize, u32, u32, bool), f32>,
     columns: HashMap<(usize, u32, u32), Option<ColumnGlyph>>,
     origins: HashMap<(usize, u32), bool>,
@@ -136,6 +147,33 @@ impl Widths {
         };
         let scaler = ScalerFont::hinted(font, ppem, options);
         scaler.hinting_error().is_none().then_some(scaler)
+    }
+
+    /// Automatic fitting stretches a script until its small letters end on a
+    /// whole pixel. Vertical metrics follow this factor.
+    fn stretched(
+        &mut self,
+        index: usize,
+        face: &Face<'_>,
+        gid: GlyphId,
+        ppem: f32,
+        factor: i64,
+    ) -> i64 {
+        let (styles, mapped) = self.styles.entry(index).or_insert_with(|| {
+            let mapped = face.font.charmap().mappings().map(|(_, gid)| gid);
+            let styles = GlyphStyles::new(&face.font.outline_glyphs());
+            (styles, mapped.collect())
+        });
+        let style = styles.get(gid).filter(|_| mapped.contains(&gid));
+        let Some(class) = style.and_then(|style| style.style_class()) else {
+            return factor;
+        };
+        let script = (self.scripts.entry((index, class.index)))
+            .or_insert_with(|| UnscaledStyleMetrics::new(&face.font, &face.coords, class));
+        let units = (face.font.head()).map_or(1, |head| i32::from(head.units_per_em().max(1)));
+        let group = class.script.group;
+        let scale = Scale::new(ppem, units, Style::Normal, Target::default(), group);
+        i64::from(script.scale(scale).scale.y_scale)
     }
 
     fn moves_origins(&mut self, index: usize, face: &Face<'_>, size: f32) -> bool {
@@ -758,6 +796,12 @@ impl FontSet {
             .flatten();
         let advance = if let Some([top, bottom]) = origins {
             (top - bottom) as f32 / 64.
+        } else if program(font) == Program::Automatic {
+            let own = factor(font, ppem);
+            let mut caches = self.caches.lock().ok()?;
+            let own = (caches.line_widths).stretched(index, &face, gid, ppem, own);
+            let units = vertical_units(font, gid, coords)?.round() as i64;
+            ((scale_units(units, own) + 32) >> 6) as f32
         } else {
             let owner = metrics_owner(font, gid).map_or(gid, |owner| owner.0);
             quantized(vertical_units(font, owner, coords)? * scale).round()
@@ -891,9 +935,10 @@ impl FontSet {
                 left = floor(left);
                 top = ceil(top);
                 let above = bearing.unwrap_or_else(|| (line() - extent) / 2);
+                let stretched = cache.stretched(index, &face, gid, ppem, factor);
                 (
                     floor(left + scale(-(width / 2))),
-                    floor(top + scale(above - high)),
+                    floor(top + scale_units(i64::from(above - high), stretched) as i32),
                 )
             }
             Program::Bytecode => {

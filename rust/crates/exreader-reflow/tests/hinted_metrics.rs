@@ -113,6 +113,21 @@ fn a_composite_glyph_can_take_the_column_origin_of_a_component() {
 }
 
 #[test]
+fn small_letters_stretch_the_column_origins_of_their_script() {
+    let noto = read("../../bindings/assets/NotoSans-Regular.ttf");
+    for (size, offsets) in [
+        (12., [-13., -10., -12.]),
+        (15., [-15., -12., -15.]),
+        (18., [-19., -15., -18.]),
+    ] {
+        let text = "<span style='text-orientation:upright'>bgЖ</span>";
+        let page = layout(noto.clone(), text, size, true);
+        let found: Vec<_> = page.glyphs().iter().map(|g| g.offset_y).collect();
+        assert_eq!(found, offsets, "{size}");
+    }
+}
+
+#[test]
 fn outlines_measure_color_fonts_and_ligatures_are_not_fitted() {
     for (font, text, glyph, advance) in [
         ("fonts/bitmap.ttf", "A", 2, 14.),

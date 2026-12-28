@@ -5283,6 +5283,7 @@ impl<'a> FlowBuilder<'a> {
             };
             let mut l_start = usize::MAX;
             let mut l_end = 0usize;
+            let mut break_at = None;
 
             let mut left: Option<Glyph> = None;
             for &idx in &order {
@@ -5331,9 +5332,15 @@ impl<'a> FlowBuilder<'a> {
                 g.clip_right = g.clip_left + cor_w;
                 pen += g.advance;
                 pen += extra(idx);
-                l_start = l_start.min(g.cluster_start);
-                l_end = l_end.max(g.cluster_end);
                 self.last_offset = self.last_offset.max(g.cluster_end);
+                // A break behind hidden or floating text does not add that
+                // text to the line.
+                if it.markup_break() {
+                    break_at = Some(g.cluster_start);
+                } else {
+                    l_start = l_start.min(g.cluster_start);
+                    l_end = l_end.max(g.cluster_end);
+                }
                 // Image and forced-break items participate in line metrics,
                 // but have no text span to expose as a selectable glyph.
                 if text(&it) {
@@ -5341,8 +5348,8 @@ impl<'a> FlowBuilder<'a> {
                 }
             }
             if l_start == usize::MAX {
-                l_start = block_src_start;
-                l_end = block_src_start;
+                l_start = break_at.unwrap_or(block_src_start);
+                l_end = l_start;
             }
             let glyph_count = self.glyphs.len() - line_start_glyph;
             let page_idx = self.current_page_index();

@@ -230,3 +230,10 @@ fn paragraph_ends_and_forced_breaks_keep_soft_hyphens_hidden() {
         assert_eq!((glyph.advance, glyph.flags), (0., GLYPH_HIDDEN), "{body}");
     }
 }
+
+#[test]
+fn a_break_behind_a_float_does_not_add_the_float_to_its_line() {
+    let page = layout(LATIN, 200., SOFT_FLOAT, "<p>A<span>B</span><br/>C</p>");
+    let ranges: Vec<_> = page.lines().iter().map(|l| (l.start, l.end)).collect();
+    assert_eq!(ranges, [(1, 2), (0, 1), (3, 4)]);
+}
