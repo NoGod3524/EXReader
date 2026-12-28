@@ -838,7 +838,7 @@ impl Metrics {
             && (!self.embedded || (self.simple_widths.is_some() && code <= 255))
     }
 
-    pub(super) fn advance_width(&self, code: u32, fallback: f64) -> f64 {
+    pub(crate) fn advance_width(&self, code: u32, fallback: f64) -> f64 {
         if self.composite {
             if self.identity_cid {
                 self.width(code)

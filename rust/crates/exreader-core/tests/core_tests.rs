@@ -328,6 +328,18 @@ fn fixed_text_select_hit_words_reading_order_and_anchor() {
     let order = text.reading_order(READING_BIDI).unwrap();
     assert_eq!(order.len(), 3);
 
+    // Mapped controls and zero-width spaces are no words.
+    let regions = (0..5).map(|i| TextRegion {
+        start: [0, 1, 2, 3, 6][i],
+        end: [1, 2, 3, 6, 7][i],
+        quad: [0., 0., 5., 0., 5., 10., 0., 10.].map(f64::from),
+        flags: 0,
+    });
+    let controls = "a\0\u{1}\u{200b}b".to_owned();
+    let mapped = FixedText::new(controls, regions.collect(), Vec::new(), None).unwrap();
+    let words: Vec<_> = mapped.words().iter().map(|w| (w.start, w.end)).collect();
+    assert_eq!(words, [(0, 1), (6, 7)]);
+
     let anchor = FixedAnchor::create("page-1", &text, 3, 5).unwrap();
     let resolved = anchor.resolve("page-1", &text, None).unwrap();
     assert_eq!(resolved.state, AnchorState::Found);

@@ -1278,11 +1278,12 @@ fn quad_distance_sq(quad: &[f64; 8], px: f64, py: f64) -> f64 {
     if inside { 0.0 } else { best }
 }
 
+/// Spaces and mapped control characters separate words.
 fn is_fixed_space(c: char) -> bool {
     matches!(
         c,
-        ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c' | '\u{00a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+        '\0'..=' ' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200b}' | '\u{2028}' | '\u{2029}'
+            | '\u{202f}' | '\u{205f}' | '\u{3000}'
     )
 }
 

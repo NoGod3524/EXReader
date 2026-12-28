@@ -3827,10 +3827,25 @@ struct EmbeddedTrueType {
     mask: Option<[f64; 2]>,
     widths: Option<Arc<Metrics>>,
     default_width: Option<f64>,
-    simple_widths: bool,
+    simple_widths: Option<Arc<Metrics>>,
 }
 
 impl EmbeddedTrueType {
+    /// The width of the PDF without the rounding of the layout engine. A fit
+    /// just below one keeps a design point off a pixel grid tie.
+    fn exact_width(&self, code: u32, advance: f64) -> f64 {
+        let exact = if let Some(simple) = &self.simple_widths {
+            Some(simple.advance_width(code, advance))
+        } else {
+            (self.widths.as_ref())
+                .and_then(|m| m.declared_width(code))
+                .or(self.default_width)
+        };
+        exact
+            .filter(|w| *w as f32 == advance as f32)
+            .unwrap_or(advance)
+    }
+
     /// Keep the original text matrix and operands in double precision. The
     /// layout engine's single-precision size can cross the 16-pixel mask
     /// boundary, and its accumulated advances can move a quarter-pixel tie.
@@ -3916,6 +3931,11 @@ impl<'doc> StreamRunner<'_, '_, 'doc> {
         } else {
             None
         };
+        let simple_widths = if cid.is_none() && font.contains_key(b"Widths") {
+            Some(self.vertical_metrics(dict, id)?)
+        } else {
+            None
+        };
         let ts = &self.state.text;
         let scale = [
             ts.font_size * ts.th / 1000.,
@@ -3934,7 +3954,7 @@ impl<'doc> StreamRunner<'_, '_, 'doc> {
             mask,
             widths,
             default_width: cid.as_ref().and_then(|d| d.get::<f64>(b"DW")),
-            simple_widths: cid.is_none() && font.contains_key(b"Widths"),
+            simple_widths,
         }))
     }
 }
@@ -3962,11 +3982,14 @@ impl<'a> HayroDevice<'a> for GlyphOutlineCollector {
         for g in glyph_run.glyphs() {
             if let Glyph::Outline(ref og) = **g {
                 let transform = props.transform * g.transform();
-                let advance = og.advance_width().map(f64::from);
+                let mut advance = og.advance_width().map(f64::from);
+                if let (Some(width), Some(tt)) = (&mut advance, &self.true_type) {
+                    *width = tt.exact_width(g.char_code(), *width);
+                }
                 let (outline, overlap) = if let Some(tt) = &self.true_type
                     && !self.vertical
                 {
-                    let width = if tt.simple_widths {
+                    let width = if tt.simple_widths.is_some() {
                         advance
                     } else {
                         tt.widths

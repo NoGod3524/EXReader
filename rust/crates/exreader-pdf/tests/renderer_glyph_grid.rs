@@ -52,6 +52,14 @@ fn font_run(size: &str, width: Option<i64>, cid: bool, overlap: bool, code: &str
 }
 
 fn with_content(width: Option<i64>, cid: bool, overlap: bool, content: String) -> PdfDocument {
+    open(&file(width, cid, overlap, content))
+}
+
+fn open(bytes: &[u8]) -> PdfDocument {
+    PdfDocument::open_reader_memory(bytes, &PdfOpenOptions::default(), None).unwrap()
+}
+
+fn file(width: Option<i64>, cid: bool, overlap: bool, content: String) -> Vec<u8> {
     let mut pdf = Document::with_version("1.7");
     let tree = pdf.new_object_id();
     let program = pdf.add_object(Stream::new(dictionary! {}, quadratic_font(overlap)));
@@ -100,7 +108,7 @@ fn with_content(width: Option<i64>, cid: bool, overlap: bool, content: String) -
     pdf.trailer.set("Root", root);
     let mut bytes = Vec::new();
     pdf.save_to(&mut bytes).unwrap();
-    PdfDocument::open_reader_memory(&bytes, &PdfOpenOptions::default(), None).unwrap()
+    bytes
 }
 
 fn render(doc: &PdfDocument) -> Bitmap {
@@ -155,6 +163,27 @@ fn fractional_size_controls_mask_selection_and_repeated_advances() {
     let small = render(&font_run("11.2499999", Some(500), false, false, "(AA)"));
     assert_eq!(large.pixel_rgba(3, 14), Some([159, 159, 159, 255]));
     assert_eq!(small.pixel_rgba(8, 17), Some([247, 247, 247, 255]));
+}
+
+#[test]
+fn a_width_just_below_the_advance_moves_a_point_off_a_grid_tie() {
+    // The right edge at 400 units lies on 395.5 / 64 pixels. The second width
+    // is 500 in single precision, but fits the edge below the tie.
+    let content = "BT /F 15.44921875 Tf 1 0 0 1 3.25 6.25 Tm (A) Tj ET";
+    for cid in [false, true] {
+        let content = if cid {
+            content.replace("(A)", "<0002>")
+        } else {
+            content.to_owned()
+        };
+        for (width, gray) in [(b"500.00000", 151), (b"499.99999", 155)] {
+            let mut bytes = file(Some(987_654_321), cid, false, content.clone());
+            let at = bytes.windows(9).position(|w| w == b"987654321").unwrap();
+            bytes[at..at + 9].copy_from_slice(width);
+            let pixel = render(&open(&bytes)).pixel_rgba(9, 21);
+            assert_eq!(pixel, Some([gray, gray, gray, 255]));
+        }
+    }
 }
 
 fn canvas(width: u32, height: u32, background: u32) -> PdfCanvas<'static> {
