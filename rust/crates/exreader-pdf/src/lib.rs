@@ -7,6 +7,7 @@
 #![cfg_attr(doctest, doc = include_str!("../../../docs/pdf.md"))]
 
 pub mod annotations_edit;
+mod cmaps;
 mod appearance;
 pub(crate) mod edit;
 pub mod encoding;
@@ -344,7 +345,8 @@ impl PdfDocument {
 
         poll_control(control, Stage::Read, pages.len() as u64, pages.len() as u64)?;
 
-        let interpreter_settings = options.interpreter_settings.clone().unwrap_or_default();
+        let mut interpreter_settings = options.interpreter_settings.clone().unwrap_or_default();
+        cmaps::configure(&mut interpreter_settings);
 
         let mut security = security;
         let mut decrypted_bytes = None;

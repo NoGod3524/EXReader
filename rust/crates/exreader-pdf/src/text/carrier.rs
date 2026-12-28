@@ -11,25 +11,35 @@ pub(crate) fn japan_scalar(code: u32) -> Option<char> {
     super::identity::Profile::Adobe.lookup(code)
 }
 
-fn eligible(dict: &Dict<'_>) -> bool {
+/// The descendant of a composite font whose program the file does not have.
+fn unembedded<'a>(dict: &Dict<'a>) -> Option<Dict<'a>> {
     if dict.get::<Name<'_>>(b"Subtype").as_deref() != Some(b"Type0") {
-        return false;
+        return None;
     }
-    let Some(child) = dict
-        .get::<Array<'_>>(b"DescendantFonts")
-        .and_then(|a| a.iter::<Dict<'_>>().next())
-    else {
-        return false;
+    let child = dict
+        .get::<Array<'a>>(b"DescendantFonts")?
+        .iter::<Dict<'a>>()
+        .next()?;
+    let missing = match child.get::<Dict<'_>>(b"FontDescriptor") {
+        Some(descriptor) => ![b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
+            .iter()
+            .any(|key| descriptor.contains_key(key)),
+        None => !child.contains_key(b"FontDescriptor"),
     };
-    if !super::identity::declared_japan(dict, &child) {
-        return false;
-    }
-    let Some(descriptor) = child.get::<Dict<'_>>(b"FontDescriptor") else {
-        return !child.contains_key(b"FontDescriptor");
-    };
-    ![b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
-        .iter()
-        .any(|key| descriptor.contains_key(key))
+    missing.then_some(child)
+}
+
+/// A predefined CMap other than the identity names the characters by itself,
+/// so that any face can carry them through extraction.
+fn predefined(dict: &Dict<'_>) -> bool {
+    unembedded(dict).is_some()
+        && dict
+            .get::<Name<'_>>(b"Encoding")
+            .is_some_and(|name| !name.as_str().starts_with("Identity"))
+}
+
+fn eligible(dict: &Dict<'_>) -> bool {
+    unembedded(dict).is_some_and(|child| super::identity::declared_japan(dict, &child))
 }
 
 fn unsubset(name: &str) -> &str {
@@ -90,7 +100,8 @@ pub(crate) fn host_only(
     latin_host(&**resolve, &*InterpreterSettings::default().font_resolver)
 }
 
-fn candidates(resources: &Dict<'_>) -> HashMap<String, bool> {
+/// Base names of which every font passes `test`.
+fn candidates(resources: &Dict<'_>, test: fn(&Dict<'_>) -> bool) -> HashMap<String, bool> {
     let mut names = HashMap::new();
     if let Some(fonts) = resources.get::<Dict<'_>>(b"Font") {
         for (index, key) in fonts.keys().enumerate() {
@@ -107,7 +118,7 @@ fn candidates(resources: &Dict<'_>) -> HashMap<String, bool> {
             if family.len() > 255 {
                 continue;
             }
-            let permitted = eligible(&dict);
+            let permitted = test(&dict);
             names
                 .entry(family.to_owned())
                 .and_modify(|allow| *allow &= permitted)
@@ -118,12 +129,17 @@ fn candidates(resources: &Dict<'_>) -> HashMap<String, bool> {
 }
 
 pub(super) fn configure(settings: &mut InterpreterSettings, resources: &Dict<'_>) {
-    let allowed = candidates(resources);
+    let allowed = candidates(resources, eligible);
+    let named = candidates(resources, predefined);
     let builtin = InterpreterSettings::default().font_resolver;
     let resolve = settings.font_resolver.clone();
     settings.font_resolver = Arc::new(move |query| match query {
         FontQuery::Standard(_) => builtin(query).or_else(|| resolve(query)),
         FontQuery::Fallback(request) => resolve(query).or_else(|| {
+            if named.get(request.post_script_name.as_ref()?) == Some(&true) {
+                let latin = FontQuery::Standard(StandardFont::Helvetica);
+                return resolve(&latin).or_else(|| builtin(&latin));
+            }
             if !request
                 .character_collection
                 .as_ref()

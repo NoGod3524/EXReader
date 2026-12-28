@@ -653,6 +653,20 @@ impl Trace<'_, '_> {
             };
             bytes = &bytes[n..];
             if let Some(mut sample) = self.samples.next() {
+                // The code of a Uni* CMap is its character, also where the
+                // collection has no glyph or only a similar one. Byte 32 of
+                // the other CJK CMaps is a space, whatever its glyph.
+                if n == 2
+                    && font.is_some_and(|f| f.unicode_codes)
+                    && let Some(c) = char::from_u32(sample.code)
+                {
+                    sample.unicode = Some(BfString::Char(c));
+                } else if n == 1
+                    && sample.code == 32
+                    && matches!(sample.unicode, Some(BfString::Char('\u{2002}')))
+                {
+                    sample.unicode = Some(BfString::Char(' '));
+                }
                 sample.declared = match &sample.unicode {
                     None | Some(BfString::Char(char::REPLACEMENT_CHARACTER)) => Declared::Missing,
                     Some(BfString::Char(' ')) => Declared::Separator,
