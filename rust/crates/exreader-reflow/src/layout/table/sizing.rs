@@ -434,7 +434,7 @@ fn measure_paragraph_intrinsic(
     let declared = if title {
         0.
     } else {
-        let han = !block_st.text_indent_declared && cjk::opens_paragraph(atoms);
+        let han = !block_st.text_indent_declared && cjk::opens_paragraph(atoms, [false; 2]);
         builder.styled_indent(owner, block_st, han).max(0.)
     };
     let prose = !title && !block_st.text_indent_declared && builder.prose_gap(owner).is_some();
@@ -452,7 +452,7 @@ fn measure_paragraph_intrinsic(
         let next = breaks.partition_point(|part| part.start <= at);
         let Some(part) = next.checked_sub(1).map(|i| &breaks[i]) else {
             if prose && start > 0 && items[start - 1].markup_break() {
-                let (_, han) = cjk::paragraph(items, start, 0);
+                let (_, han) = cjk::paragraph(items, start, 0, [false; 2]);
                 return builder.styled_indent(owner, block_st, han).max(0.);
             }
             let first = items[..start].iter().all(PlacedGlyphItem::markup_break);
@@ -463,7 +463,7 @@ fn measure_paragraph_intrinsic(
             return 0.;
         }
         if !part.indented {
-            let (_, han) = cjk::paragraph(items, start, builder.raw_context(part));
+            let (_, han) = cjk::paragraph(items, start, builder.raw_context(part), [false; 2]);
             return builder.styled_indent(owner, block_st, han).max(0.);
         }
         let own = block_st.text_indent_declared && part.leads;

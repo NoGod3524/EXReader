@@ -1807,8 +1807,8 @@ struct FlowFrame {
     /// The batch starts a paragraph, or follows this character of it.
     batch_first: bool,
     batch_before: Before,
-    /// The paragraph contains Han text outside of this batch.
-    batch_han: bool,
+    /// Han text of the same paragraph in front of this batch and behind it.
+    batch_han: [bool; 2],
     /// Lines in front of a float were requested, and the last one is held.
     batch_held: bool,
     /// Width of a held batch, or zero.
@@ -2011,8 +2011,9 @@ struct InlineMode {
     hold: bool,
     /// More text follows, so the last line is broken like any other.
     soft: bool,
-    /// Han text elsewhere in the paragraph selects East Asian spacing.
-    han: bool,
+    /// Han text in front of the batch or behind it selects East Asian spacing
+    /// up to a picture or markup break.
+    han: [bool; 2],
 }
 impl Default for InlineMode {
     fn default() -> Self {
@@ -2021,7 +2022,7 @@ impl Default for InlineMode {
             before: [None; 2],
             hold: false,
             soft: false,
-            han: false,
+            han: [false; 2],
         }
     }
 }
@@ -2981,7 +2982,7 @@ impl<'a> FlowBuilder<'a> {
             text.truncate(cut - at);
         }
         let finish = at + text.len();
-        self.inline_mode.han = raw.han;
+        self.inline_mode.han = [raw.han; 2];
         let atom = InlineAtom::Text(InlineRun {
             text,
             node,
@@ -3340,7 +3341,7 @@ impl<'a> FlowBuilder<'a> {
                     let behind = self.han_behind(node_idx, following);
                     self.bidi_around = self.text_around(node_idx, &self.frames[idx].inline_batch);
                     let frame = &mut self.frames[idx];
-                    frame.batch_han |= behind;
+                    frame.batch_han[1] = behind;
                     frame.batch_held = true;
                     self.inline_mode = InlineMode {
                         first_line: frame.batch_first,
@@ -3387,7 +3388,7 @@ impl<'a> FlowBuilder<'a> {
         let first_line = std::mem::replace(&mut frame.batch_first, !soft);
         let before = std::mem::replace(&mut frame.batch_before, last);
         let han = frame.batch_han;
-        frame.batch_han = soft && (han || cjk::opens_paragraph(&atoms));
+        frame.batch_han = [soft && cjk::ends_in_han(&atoms, han[0]), false];
         frame.pending = 0.;
         if atoms.is_empty() {
             return Ok(());
@@ -3411,6 +3412,7 @@ impl<'a> FlowBuilder<'a> {
             let frame = &mut self.frames[idx];
             frame.inline_batch = atoms;
             frame.batch_before = before;
+            frame.batch_han = han;
             frame.batch_held = true;
         }
         Ok(())
@@ -3444,6 +3446,7 @@ impl<'a> FlowBuilder<'a> {
                 .iter()
                 .all(|atom| matches!(atom, InlineAtom::Break { .. }));
             let first = blank && self.frames[idx].batch_first;
+            let mut removed: Vec<InlineAtom>;
             if let Some(line) = held {
                 let start = |node: usize| self.source.start(node).unwrap_or(line.start);
                 let kept = atoms
@@ -3456,7 +3459,8 @@ impl<'a> FlowBuilder<'a> {
                         InlineAtom::Break { offset, .. } => *offset >= line.start,
                     })
                     .unwrap_or(atoms.len());
-                if let Some(atom) = atoms.drain(..kept).next_back() {
+                removed = atoms.drain(..kept).collect();
+                if let Some(atom) = removed.last() {
                     before = atom.last_two();
                 }
                 if let Some(InlineAtom::Text(run)) = atoms.first_mut()
@@ -3470,14 +3474,19 @@ impl<'a> FlowBuilder<'a> {
                         Some(_) => [first.or(before[1]), last],
                         None => before,
                     };
-                    run.text = rest.to_owned();
+                    let (head, rest) = (head.to_owned(), rest.to_owned());
+                    let mut start = run.clone();
+                    start.text = head;
+                    removed.push(InlineAtom::Text(start));
+                    run.text = rest;
                     run.source_start = line.start.max(run.source_start);
                 }
             } else {
                 before = self.open_text(&atoms);
-                atoms.clear();
+                removed = std::mem::take(&mut atoms);
             }
             let frame = &mut self.frames[idx];
+            frame.batch_han[0] = cjk::ends_in_han(&removed, frame.batch_han[0]);
             frame.inline_batch = atoms;
             frame.batch_before = before;
             frame.batch_first = held.map_or(first, |line| line.first_line);
@@ -4698,7 +4707,7 @@ impl<'a> FlowBuilder<'a> {
                 Direction::Ltr
             };
         }
-        if !style.text_indent_declared && (mode.han || cjk::opens_paragraph(atoms)) {
+        if !style.text_indent_declared && cjk::opens_paragraph(atoms, mode.han) {
             style.text_indent = self.styled_indent(owner_node, &style, true);
         }
         let block_src_start = items
@@ -4831,8 +4840,7 @@ impl<'a> FlowBuilder<'a> {
             let raw_line = next_break.checked_sub(1).map(|at| breaks[at]);
             if next_break > known || !context.contains(&items[cursor].glyph.cluster_start) {
                 let from = raw_line.map_or(0, |part| self.raw_context(&part));
-                (context, east_asian) = cjk::paragraph(&items, cursor, from);
-                east_asian |= mode.han;
+                (context, east_asian) = cjk::paragraph(&items, cursor, from, mode.han);
             }
             let block_st = &style;
             let opens = prose.is_some()

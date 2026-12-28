@@ -34,12 +34,14 @@ fn han(cp: u32) -> bool {
 }
 
 /// Han text selects East Asian spacing for all text around it, up to the next
-/// picture or markup break and behind the source offset `from`. Returns the
+/// picture or markup break and behind the source offset `from`. Text in front
+/// of the items or behind them counts as well, as told by `around`. Returns the
 /// source range it applies to.
 pub(super) fn paragraph(
     items: &[PlacedGlyphItem],
     at: usize,
     from: usize,
+    around: [bool; 2],
 ) -> (std::ops::Range<usize>, bool) {
     let edge = |it: &PlacedGlyphItem| it.image_box.is_some() || it.markup_break();
     if edge(&items[at]) {
@@ -50,24 +52,37 @@ pub(super) fn paragraph(
     let text = &items[start..end.unwrap_or(items.len())];
     (
         items[at].glyph.cluster_start..end.map_or(usize::MAX, |i| items[i].glyph.cluster_start),
-        text.iter()
-            .any(|it| it.glyph.start >= from && han(it.glyph.codepoint)),
+        (start == 0 && around[0])
+            || (end.is_none() && around[1])
+            || (text.iter()).any(|it| it.glyph.start >= from && han(it.glyph.codepoint)),
     )
 }
 
 /// Whether the text up to the first picture or markup break contains Han.
 /// Breaks in front of all text do not end a line.
-pub(super) fn opens_paragraph(atoms: &[InlineAtom]) -> bool {
-    atoms
-        .iter()
-        .skip_while(|atom| matches!(atom, InlineAtom::Break { .. }))
-        .map_while(|atom| match atom {
-            InlineAtom::Text(run) => Some(run.text.as_str()),
-            InlineAtom::Combined { text, .. } => Some(text),
-            InlineAtom::Ruby { .. } => Some(""),
-            InlineAtom::Image { .. } | InlineAtom::Break { .. } => None,
-        })
-        .any(has_han)
+pub(super) fn opens_paragraph(atoms: &[InlineAtom], around: [bool; 2]) -> bool {
+    let mut atoms = atoms.iter();
+    let leading = |atom: &&InlineAtom| matches!(atom, InlineAtom::Break { .. });
+    let first = atoms.by_ref().find(|atom| !leading(atom));
+    around[0] || reaches_han(first.into_iter().chain(atoms), around[1])
+}
+
+/// Whether the text behind the last picture or markup break contains Han, or
+/// `before` if there is none of them.
+pub(super) fn ends_in_han(atoms: &[InlineAtom], before: bool) -> bool {
+    reaches_han(atoms.iter().rev(), before)
+}
+
+fn reaches_han<'a>(atoms: impl Iterator<Item = &'a InlineAtom>, beyond: bool) -> bool {
+    for atom in atoms {
+        match atom {
+            InlineAtom::Text(run) if has_han(&run.text) => return true,
+            InlineAtom::Combined { text, .. } if has_han(text) => return true,
+            InlineAtom::Image { .. } | InlineAtom::Break { .. } => return false,
+            _ => {}
+        }
+    }
+    beyond
 }
 
 pub(super) fn has_han(text: &str) -> bool {

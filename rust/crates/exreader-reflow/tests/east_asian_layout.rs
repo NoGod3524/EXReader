@@ -55,6 +55,19 @@ fn assert_hits(layout: &Layout) {
 }
 
 #[test]
+fn text_across_a_float_indents_a_line_unless_a_break_separates_it() {
+    for (body, x) in [
+        ("<p>A<br/><span></span>甲</p>", 10.),
+        ("<p>A<span></span>甲</p>", 50.),
+        ("<p>甲<span></span>A</p>", 50.),
+    ] {
+        let css = "p{margin:0}span{float:right;width:20px}";
+        let (layout, _) = compose(body, css, 200., 200.);
+        assert!((layout.lines()[0].x - x).abs() < 0.01, "{body}");
+    }
+}
+
+#[test]
 fn a_float_takes_its_share_of_the_page_in_a_padded_cell() {
     let css = "html{writing-mode:vertical-rl}td{padding:10px}span{float:right;width:25%}";
     let body = "<table><tr><td><span></span></td></tr><tr><td>甲</td></tr></table>";

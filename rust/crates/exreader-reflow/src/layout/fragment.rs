@@ -556,7 +556,7 @@ impl FlowFrame {
             inline_batch: Vec::new(),
             batch_first: true,
             batch_before: [None; 2],
-            batch_han: false,
+            batch_han: [false; 2],
             batch_held: false,
             pending: 0.,
         }
