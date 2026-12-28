@@ -326,7 +326,7 @@ impl FlowBuilder<'_> {
         wrapped: bool,
         control: Option<&Control<'_>>,
     ) -> Result<Option<PlacedGlyphItem>> {
-        if !wrapped || line.end >= items.len() || line.is_empty() {
+        if !wrapped || line.end > items.len() || line.is_empty() {
             return Ok(None);
         }
         let last = &items[line.end - 1];

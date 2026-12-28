@@ -4,12 +4,14 @@
 //! library for the same markup.
 
 use exreader_core::error::Format;
-use exreader_reflow::{FontSet, Layout, LayoutConfig, LayoutOptions, Pager};
+use exreader_reflow::{FontSet, GLYPH_HIDDEN, Glyph, Layout, LayoutConfig, LayoutOptions, Pager};
 use std::sync::Arc;
 
 const SHAPING: &str = "tests/fixtures/shaping/shaping.ttf";
 const CURSIVE: &str = "tests/fixtures/shaping/line-boundary.ttf";
 const LATIN: &str = "bindings/assets/NotoSans-Regular.ttf";
+const HYPHEN: &str = "tests/fixtures/fonts/latin-hyphen.ttf";
+const SOFT_FLOAT: &str = "p{margin:0;text-indent:0}span{float:left;width:40px}";
 
 fn layout(font: &str, width: f32, css: &str, body: &str) -> Layout {
     layout_at(font, [width, 200.], css, body)
@@ -130,4 +132,101 @@ fn a_float_inside_of_a_float_leaves_both_out_of_the_text() {
 fn a_break_and_a_float_in_front_of_all_text_keep_its_indent() {
     let page = layout(LATIN, 200., "b{float:left}", "<p><br><b></b>天地</p>");
     check(&page, &[(0, 6, 40., 0.)]);
+}
+
+fn soft_hyphen(page: &Layout) -> &Glyph {
+    page.glyphs().iter().find(|g| g.codepoint == 0xad).unwrap()
+}
+
+#[test]
+fn a_float_displays_the_soft_hyphen_only_when_it_breaks_the_line() {
+    let body = "<p>aaa&#xad;<span>x</span>b</p>";
+    // The letters and the displayed hyphen each take 10 px. At 60 px
+    // the 30 px of pending text cannot share a line with the float.
+    let page = layout(HYPHEN, 60., SOFT_FLOAT, body);
+    let glyph = soft_hyphen(&page);
+    assert_eq!((glyph.start, glyph.end), (3, 5));
+    assert_eq!((glyph.advance, glyph.flags), (10., 0));
+    let first = &page.lines()[0];
+    assert_eq!((first.start, first.end, first.width), (0, 5, 40.));
+
+    for width in [80., 90.] {
+        let page = layout(HYPHEN, width, SOFT_FLOAT, body);
+        let glyph = soft_hyphen(&page);
+        assert_eq!((glyph.start, glyph.end), (3, 5));
+        assert_eq!((glyph.advance, glyph.flags), (0., GLYPH_HIDDEN));
+    }
+}
+
+#[test]
+fn a_float_retries_the_unplaced_text_when_the_hyphen_does_not_fit() {
+    let exact = layout(HYPHEN, 60., SOFT_FLOAT, "<p>aaaaa&#xad;<span>x</span>b</p>");
+    assert_eq!(soft_hyphen(&exact).advance, 10.);
+    assert_eq!((exact.lines()[0].end, exact.lines()[0].width), (7, 60.));
+
+    let check = |width, advance, flags, expected: &[(usize, usize, f32)]| {
+        let page = layout(
+            HYPHEN,
+            width,
+            SOFT_FLOAT,
+            "<p>aaaaaa&#xad;<span>x</span>b</p>",
+        );
+        let glyph = soft_hyphen(&page);
+        assert_eq!((glyph.start, glyph.end), (6, 8));
+        assert_eq!((glyph.advance, glyph.flags), (advance, flags), "{width}");
+        let lines: Vec<_> = page
+            .lines()
+            .iter()
+            .map(|line| (line.start, line.end, line.width))
+            .collect();
+        assert_eq!(lines, expected, "{width}");
+    };
+    for width in [60., 61., 65.] {
+        check(
+            width,
+            0.,
+            GLYPH_HIDDEN,
+            &[(0, 5, 50.), (8, 9, 10.), (5, 10, 20.)],
+        );
+    }
+    check(
+        59.,
+        10.,
+        0,
+        &[(0, 5, 50.), (8, 9, 10.), (5, 8, 20.), (9, 10, 10.)],
+    );
+    check(70., 10., 0, &[(0, 8, 70.), (8, 9, 10.), (9, 10, 10.)]);
+}
+
+#[test]
+fn a_float_keeps_the_unplaced_suffix_across_a_page_break() {
+    let body = "<p>aaaaaa&#xad;<span>x</span>b</p>";
+    let page = layout_at(HYPHEN, [60., 24.], SOFT_FLOAT, body);
+    assert_eq!(page.pages().len(), 2);
+    let lines: Vec<_> = page
+        .lines()
+        .iter()
+        .map(|line| (line.page, line.start, line.end))
+        .collect();
+    assert_eq!(lines, [(0, 0, 5), (1, 8, 9), (1, 5, 10)]);
+    let glyph = soft_hyphen(&page);
+    assert_eq!(
+        (glyph.page, glyph.advance, glyph.flags),
+        (1, 0., GLYPH_HIDDEN)
+    );
+}
+
+#[test]
+fn paragraph_ends_and_forced_breaks_keep_soft_hyphens_hidden() {
+    for body in [
+        "<p>aaa&#xad;</p><p>b</p>",
+        "<p>aaa&#xad;<br/>b</p>",
+        "<p>aaa&#xad;<br/><span>x</span>b</p>",
+        "<p style='hyphens:none'>aaa&#xad;<span>x</span>b</p>",
+        "<p>aaa&#xad;&#x200b;<span>x</span>b</p>",
+    ] {
+        let page = layout(HYPHEN, 60., SOFT_FLOAT, body);
+        let glyph = soft_hyphen(&page);
+        assert_eq!((glyph.advance, glyph.flags), (0., GLYPH_HIDDEN), "{body}");
+    }
 }

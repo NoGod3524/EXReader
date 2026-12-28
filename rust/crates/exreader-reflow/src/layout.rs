@@ -3397,7 +3397,16 @@ impl<'a> FlowBuilder<'a> {
         if !first_line || soft {
             self.bidi_around = self.text_around(node, &atoms);
         }
-        self.layout_inline_atoms(node, &atoms, x, width, &st, None, control)
+        self.layout_inline_atoms(node, &atoms, x, width, &st, None, control)?;
+        // A displayed hyphen can force an earlier break. Keep the source
+        // until the float retries placement with the remaining held text.
+        if soft && (self.held.is_some() || self.resume.is_some()) {
+            let frame = &mut self.frames[idx];
+            frame.inline_batch = atoms;
+            frame.batch_before = before;
+            frame.batch_held = true;
+        }
+        Ok(())
     }
 
     /// End of the text which continues a paragraph. A raw title or ornament
@@ -4774,7 +4783,7 @@ impl<'a> FlowBuilder<'a> {
             ends_raw,
             range: (mut block_src_start, block_src_end),
             tail,
-            mode,
+            mut mode,
         } = job;
         let vertical = self.writing_mode.is_vertical();
         let line_capacity = if vertical {
@@ -4965,10 +4974,17 @@ impl<'a> FlowBuilder<'a> {
             if end == cursor {
                 end = (cursor + 1).min(items.len());
             }
+            // A float can break at the end of a batch. A line still held
+            // for placement, a title or an ornament has no such break.
+            let raw_end = raw_line.is_some_and(|part| part.kind != BlockKind::Body);
+            let soft_end = mode.soft && !mode.hold && !raw_end;
+            let batch_end = items.len();
+            let wrapped = |at: usize, forced: bool| !forced && (at < batch_end || soft_end);
             // A cut within a word removes the kerning at its edge, and a soft
             // one adds a hyphen. Either can make the line too wide again.
             while !forced_break
-                && let Some(edges) = self.finish_line(&items, cursor, end, true, control)?
+                && let Some(edges) =
+                    self.finish_line(&items, cursor, end, wrapped(end, false), control)?
                 && cjk::line_width(&edges, self.font.as_deref(), max_extent, east_asian)
                     > max_extent + 0.001
                 && let Some(at) = earlier_break(&items, cursor, end)
@@ -4984,7 +5000,7 @@ impl<'a> FlowBuilder<'a> {
             // The block contributes no strut, and a markup break which ends
             // the line has no extent.
             let [mut max_lh, mut max_ascent, mut max_descent] =
-                self.line_extent(&items, cursor..end, !forced_break, control)?;
+                self.line_extent(&items, cursor..end, wrapped(end, forced_break), control)?;
             if self.allow_breaks && max_lh > self.flow_room() + 0.01 {
                 self.unfit = true;
                 return Err(fragment::too_small());
@@ -4994,7 +5010,8 @@ impl<'a> FlowBuilder<'a> {
                 // at least its first cluster. Fitting starts over if either
                 // moves the line. Marks are not compressed to fit a corridor.
                 let first = items[cursor].glyph.cluster_start;
-                let edges = self.finish_line(&items, cursor, end, !forced_break, control)?;
+                let edges =
+                    self.finish_line(&items, cursor, end, wrapped(end, forced_break), control)?;
                 let line = edges.as_deref().unwrap_or(&items[cursor..end]);
                 let minimum: f32 = (line.iter())
                     .take_while(|it| it.glyph.cluster_start == first)
@@ -5014,8 +5031,8 @@ impl<'a> FlowBuilder<'a> {
                 let limit = (line_capacity - indent).max(1.);
                 let font = self.font.as_deref();
                 let fits = |at: usize| -> Result<bool> {
-                    let wrapped = at < end || !forced_break;
-                    let edges = self.finish_line(&items, cursor, at, wrapped, control)?;
+                    let soft = wrapped(at, forced_break && at == end);
+                    let edges = self.finish_line(&items, cursor, at, soft, control)?;
                     let line = edges.as_deref().unwrap_or(&items[cursor..at]);
                     Ok(cjk::line_width(line, font, limit, east_asian) <= max_extent + 0.001)
                 };
@@ -5036,8 +5053,7 @@ impl<'a> FlowBuilder<'a> {
             slot_height = None;
             attempts = 0;
             // A title or an ornament ends with its text.
-            forced_break |=
-                end == items.len() && raw_line.is_some_and(|part| part.kind != BlockKind::Body);
+            forced_break |= end == items.len() && raw_end;
             if mode.hold && end == items.len() && !forced_break {
                 self.held = Some(HeldLine {
                     start: items[cursor].glyph.cluster_start,
@@ -5107,7 +5123,7 @@ impl<'a> FlowBuilder<'a> {
             if groups.any(|it| it.glyph.advance > max_extent + 0.001) {
                 return Err(Error::limit("Ruby group exceeds the inline page extent"));
             }
-            if self.respells(&items, cursor..end, !forced_break, control) {
+            if self.respells(&items, cursor..end, wrapped(end, forced_break), control) {
                 let until = breaks.get(next_break).map(|part| part.start);
                 let items = Arc::make_mut(&mut items).as_mut_slice();
                 hyphen::settle_display(items, end, cursor, until, self.dash())?;
@@ -5117,7 +5133,13 @@ impl<'a> FlowBuilder<'a> {
             }
             // A wrapping space remains part of the source range and line
             // advance, even though it has no ink.
-            let adjusted = self.finish_line(&items, cursor, end, !forced_break, control)?;
+            let adjusted =
+                self.finish_line(&items, cursor, end, wrapped(end, forced_break), control)?;
+            // A float requests just one line. If fitting ended it early,
+            // the remaining text can still share a line with the float.
+            if mode.soft && end < batch_end {
+                mode.hold = true;
+            }
             let visual_slice = adjusted.as_deref().unwrap_or(&items[cursor..end]);
             let compressed = cjk::finish(
                 visual_slice,
