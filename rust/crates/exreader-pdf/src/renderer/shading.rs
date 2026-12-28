@@ -425,7 +425,7 @@ impl PdfShading {
         Ok(ShadingSampler {
             shading: self,
             axial_cache: std::collections::HashMap::new(),
-            radial_table: None,
+            gradient_table: None,
             fn_cache: std::collections::HashMap::new(),
             shading_to_device,
             inv_shading_to_device,
@@ -668,7 +668,7 @@ impl MeshTap {
 pub(crate) struct ShadingSampler<'s, 'b, 'c> {
     shading: &'s PdfShading,
     axial_cache: std::collections::HashMap<(u64, u32), PdfPaintSample>,
-    radial_table: Option<(u32, Vec<PdfPaintSample>)>,
+    gradient_table: Option<(u32, Vec<PdfPaintSample>)>,
     fn_cache: std::collections::HashMap<(u32, u32, u32), [f64; 4]>,
     shading_to_device: [f64; 6],
     inv_shading_to_device: Option<[f64; 6]>,
@@ -744,13 +744,16 @@ impl ShadingSampler<'_, '_, '_> {
         self.eval_color_components(&out[..n], space)
     }
 
-    /// A direct radial paint uses 512 endpoint-inclusive samples in
+    /// A direct axial or radial paint uses 512 endpoint-inclusive samples in
     /// compositing space. Evaluate the full domain before drawing so an
     /// invalid tint cannot disappear just because the page is clipped.
-    pub(super) fn prepare_radial(&mut self, space: u32) -> Result<()> {
-        let ShadingKind::Radial {
+    pub(super) fn prepare_gradient(&mut self, space: u32) -> Result<()> {
+        let (ShadingKind::Axial {
             domain, function, ..
-        } = &self.shading.kind
+        }
+        | ShadingKind::Radial {
+            domain, function, ..
+        }) = &self.shading.kind
         else {
             return Ok(());
         };
@@ -784,8 +787,29 @@ impl ShadingSampler<'_, '_, '_> {
             }
             colors.push(sample);
         }
-        self.radial_table = Some((space, colors));
+        self.gradient_table = Some((space, colors));
         Ok(())
+    }
+
+    /// The prepared color at a position between the two ends of a gradient,
+    /// with components scaled to `[0.0, 255.0]`.
+    fn tabled(&self, position: f64, space: u32) -> Option<PdfPaintSample> {
+        let (group, table) = self.gradient_table.as_ref()?;
+        if *group != space {
+            return None;
+        }
+        let position = position.clamp(0., 1.) * 511.;
+        let index = (position as usize).min(510);
+        let fraction = position - index as f64;
+        let (a, b) = (table[index], table[index + 1]);
+        let mix = |lo: f64, hi: f64| lo * (1. - fraction) + hi * fraction;
+        Some(PdfPaintSample {
+            components: std::array::from_fn(|k| {
+                mix(a.components[k], b.components[k]).clamp(0., 1.) * 255.
+            }),
+            shape: mix(a.shape, b.shape),
+            opacity: mix(a.opacity, b.opacity),
+        })
     }
 
     fn eval_function_texel(
@@ -901,6 +925,12 @@ impl ShadingSampler<'_, '_, '_> {
                 let px = (x - *x0) / *scale;
                 let py = (y - *y0) / *scale;
                 let s = (px * *dx + py * *dy) / *len2;
+                if (s >= 0.0 || extend[0])
+                    && (s <= 1.0 || extend[1])
+                    && let Some(sample) = self.tabled(s, space)
+                {
+                    return Ok(sample);
+                }
                 let t = if s < 0.0 {
                     if extend[0] {
                         domain[0]
@@ -963,22 +993,8 @@ impl ShadingSampler<'_, '_, '_> {
                     });
                 };
                 let s_clamped = s.clamp(0.0, 1.0);
-                if let Some((group, table)) = &self.radial_table
-                    && *group == space
-                {
-                    let position = s_clamped * 511.;
-                    let index = (position as usize).min(510);
-                    let fraction = position - index as f64;
-                    let a = table[index];
-                    let b = table[index + 1];
-                    let mix = |lo: f64, hi: f64| lo * (1. - fraction) + hi * fraction;
-                    return Ok(PdfPaintSample {
-                        components: std::array::from_fn(|k| {
-                            mix(a.components[k], b.components[k]).clamp(0., 1.) * 255.
-                        }),
-                        shape: mix(a.shape, b.shape),
-                        opacity: mix(a.opacity, b.opacity),
-                    });
+                if let Some(sample) = self.tabled(s_clamped, space) {
+                    return Ok(sample);
                 }
                 let t = if domain[0] == domain[1] {
                     domain[0]

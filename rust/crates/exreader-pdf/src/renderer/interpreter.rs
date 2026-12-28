@@ -2320,7 +2320,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             self.env.budget,
         )?;
         if self.env.native_reader {
-            sampler.prepare_radial(self.device.image_space())?;
+            sampler.prepare_gradient(self.device.image_space())?;
         }
         self.device
             .paint(&mut sampler, self.state.ctm, self.state.fill_alpha)
@@ -2440,6 +2440,9 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                         self.device.image_space(),
                         self.env.budget,
                     )?;
+                    if self.env.native_reader {
+                        sampler.prepare_gradient(self.device.image_space())?;
+                    }
                     self.device.paint(&mut sampler, pat_ctm, alpha)
                 }
                 1 => {
