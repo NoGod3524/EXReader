@@ -2,6 +2,7 @@
 
 //! Transient image measurements for a paginated flow. Finished pages own
 //! their bitmaps. Checkpoints store only resource IDs and box geometry.
+use crate::graphics::image_page_dimensions;
 use crate::layout::{BOX_IMAGE_PLACEHOLDER, BoxKind, ImageDecodeFn, LayoutBox, decode_resource};
 use exreader_core::{
     bitmap::Bitmap,
@@ -45,8 +46,8 @@ type Images = Arc<ImageGroup>;
 struct Recent {
     // Only small groups survive the release of their pages.
     small: VecDeque<Images>,
-    // The last large group can be shared while a page still owns it.
-    large: Weak<ImageGroup>,
+    // Groups outside the reuse window count only while a page owns them.
+    live: Vec<Weak<ImageGroup>>,
 }
 
 #[derive(Default)]
@@ -54,6 +55,8 @@ pub(crate) struct PageImages {
     error: RefCell<Option<Error>>,
     pending: RefCell<Pending>,
     recent: RefCell<Recent>,
+    #[cfg(test)]
+    lookahead_limit: std::cell::Cell<Option<usize>>,
 }
 
 fn retained_pixel_bytes(group: &[(usize, Bitmap)]) -> usize {
@@ -67,6 +70,16 @@ fn retained_pixel_bytes(group: &[(usize, Bitmap)]) -> usize {
 fn decode(doc: &Document, id: usize, custom: Option<&ImageDecodeFn>) -> Result<Bitmap> {
     let bytes = doc.resource_bytes(id)?;
     decode_resource(&bytes, &doc.resources()[id], custom)
+}
+
+// The built-in decoders use the same dimensions as the header for these
+// single-image formats. A failed probe leaves the normal decoder in charge.
+fn header_size(bytes: &[u8]) -> Option<Dimensions> {
+    let single = bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(b"\xff\xd8\xff")
+        || (bytes.len() >= 14 && bytes.starts_with(b"BM"));
+    let (width, height) = single.then(|| image_page_dimensions(bytes, 0).ok())??;
+    Some(Dimensions { width, height })
 }
 
 pub(crate) fn is_fatal(error: &Error) -> bool {
@@ -83,12 +96,17 @@ impl PageImages {
 
     fn cached(&self, matches: impl Fn(&Images) -> bool) -> Option<Images> {
         let mut recent = self.recent.borrow_mut();
+        recent.live.retain(|group| group.strong_count() != 0);
         if let Some(pos) = recent.small.iter().rposition(&matches) {
             let group = recent.small.remove(pos)?;
             recent.small.push_back(Arc::clone(&group));
             return Some(group);
         }
-        recent.large.upgrade().filter(matches)
+        recent
+            .live
+            .iter()
+            .rev()
+            .find_map(|group| group.upgrade().filter(&matches))
     }
 
     fn containing(&self, id: usize) -> Option<Images> {
@@ -101,21 +119,61 @@ impl PageImages {
             return;
         }
         let mut recent = self.recent.borrow_mut();
+        let Recent { small, live } = &mut *recent;
+        live.retain(|old| old.strong_count() != 0);
         if size > REUSE_BYTES {
-            recent.large = Arc::downgrade(group);
+            live.push(Arc::downgrade(group));
             return;
         }
         // Reserve room for the new group before taking a strong reference.
         let mut budget = REUSE_BYTES - size;
-        for (pos, old) in recent.small.iter().enumerate().rev() {
+        for (pos, old) in small.iter().enumerate().rev() {
             let size = retained_pixel_bytes(old);
             if size > budget {
-                recent.small.drain(..=pos);
+                for evicted in small.drain(..=pos) {
+                    if Arc::strong_count(&evicted) > 1 {
+                        live.push(Arc::downgrade(&evicted));
+                    }
+                }
                 break;
             }
             budget -= size;
         }
-        recent.small.push_back(Arc::clone(group));
+        small.push_back(Arc::clone(group));
+    }
+
+    fn lookahead_remaining(&self) -> usize {
+        let limit = IMAGE_BYTES;
+        #[cfg(test)]
+        let limit = self.lookahead_limit.get().unwrap_or(limit);
+        let recent = self.recent.borrow();
+        let resident = recent
+            .small
+            .iter()
+            .map(|group| retained_pixel_bytes(group))
+            .chain(
+                recent
+                    .live
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .map(|group| retained_pixel_bytes(&group)),
+            )
+            .sum::<usize>();
+        limit
+            .saturating_sub(resident)
+            .saturating_sub(self.pending.borrow().bytes)
+    }
+
+    fn measured<T>(&self, result: Result<T>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                if is_fatal(&error) {
+                    self.error.borrow_mut().get_or_insert(error);
+                }
+                None
+            }
+        }
     }
 
     pub(crate) fn measure(
@@ -123,6 +181,19 @@ impl PageImages {
         doc: &Document,
         id: usize,
         custom: Option<&ImageDecodeFn>,
+    ) -> Option<Dimensions> {
+        self.measure_with_probe(doc, id, custom, None)
+    }
+
+    /// The caller supplies the same placement test for an image and for its
+    /// damaged-image placeholder. A header alone can establish a page break
+    /// only when neither could fit. No speculative pixels are retained then.
+    pub(crate) fn measure_with_probe(
+        &self,
+        doc: &Document,
+        id: usize,
+        custom: Option<&ImageDecodeFn>,
+        crosses_page: Option<&dyn Fn(Option<Dimensions>) -> bool>,
     ) -> Option<Dimensions> {
         if let Some(image) = self.pending.borrow().bitmaps.get(&id) {
             return Some(image.into());
@@ -133,21 +204,32 @@ impl PageImages {
                 .find(|(key, _)| *key == id)
                 .map(|(_, b)| b.into());
         }
-        let image = match decode(doc, id, custom) {
-            Ok(image) => image,
-            Err(error) => {
-                if is_fatal(&error) {
-                    self.error.borrow_mut().get_or_insert(error);
-                }
-                return None;
-            }
-        };
+        let bytes = self.measured(doc.resource_bytes(id))?;
+        let page = crosses_page
+            .filter(|_| custom.is_none())
+            .map(|crosses| (self.lookahead_remaining(), crosses));
+        if let Some((remaining, crosses)) = page
+            && remaining < IMAGE_BYTES
+            && let Some(header) = header_size(&bytes)
+            && header.width as usize * header.height as usize * 4 > remaining
+            && crosses(Some(header))
+            && crosses(None)
+        {
+            return Some(header);
+        }
+        let image = self.measured(decode_resource(&bytes, &doc.resources()[id], custom))?;
         let size = Dimensions::from(&image);
-        let mut pending = self.pending.borrow_mut();
+        let allocation = image.pixels.capacity();
+        if let Some((remaining, crosses)) = page
+            && allocation > remaining
+            && crosses(Some(size))
+        {
+            return Some(size);
+        }
         // Inline lookahead can span multiple pages. A discarded measurement
         // is decoded again if it eventually reaches a visible page.
         // A host decoder can return a small slice of a much larger allocation.
-        let allocation = image.pixels.capacity();
+        let mut pending = self.pending.borrow_mut();
         if allocation <= IMAGE_BYTES.saturating_sub(pending.bytes) {
             pending.bytes += allocation;
             pending.bitmaps.insert(id, image);
@@ -219,6 +301,10 @@ impl PageImages {
 
     pub(crate) fn clear(&self) {
         *self.pending.borrow_mut() = Pending::default();
+        self.recent
+            .borrow_mut()
+            .live
+            .retain(|group| group.strong_count() != 0);
     }
 }
 
@@ -236,9 +322,26 @@ mod tests {
         },
         error::Format,
     };
+    use std::io::Cursor;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn image_pager(styles: &[&str], decode: ImageDecodeFn) -> Pager {
+        let images = (0..styles.len()).map(|id| vec![id as u8]).collect();
+        pager_with_images(styles, images, 100., Some(decode))
+    }
+
+    fn pager_with_images(
+        styles: &[&str],
+        images: Vec<Vec<u8>>,
+        height: f32,
+        decode: Option<ImageDecodeFn>,
+    ) -> Pager {
+        assert_eq!(styles.len(), images.len());
+        let media_type = if decode.is_some() {
+            "image/custom"
+        } else {
+            "image/bmp"
+        };
         let node = |kind, parent, attributes| NodeInput {
             kind,
             parent,
@@ -251,7 +354,7 @@ mod tests {
             node(NodeKind::Chapter, Some(0), vec![]),
         ];
         let mut resources = Vec::new();
-        for (id, style) in styles.iter().enumerate() {
+        for (id, (style, data)) in styles.iter().zip(images).enumerate() {
             let path = format!("{id}.img");
             nodes.push(node(
                 NodeKind::Image,
@@ -264,9 +367,9 @@ mod tests {
             resources.push(ResourceInput {
                 id: id.to_string(),
                 path,
-                media_type: "image/custom".into(),
+                media_type: media_type.into(),
                 properties: String::new(),
-                data: Some(vec![id as u8]),
+                data: Some(data),
             });
         }
         let doc = Document::create(&DocumentInput {
@@ -284,14 +387,104 @@ mod tests {
         let config = LayoutConfig {
             page: LayoutOptions {
                 width: 100.,
-                height: 100.,
+                height,
                 margin: 0.,
                 ..Default::default()
             },
-            decode_image: Some(decode),
+            decode_image: decode,
             ..Default::default()
         };
         Pager::create(Arc::new(doc), None, &config).unwrap()
+    }
+
+    fn bmp(red: u8) -> Vec<u8> {
+        let mut data = Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(2, 2, image::Rgb([red, 0, 0]))
+            .write_to(&mut data, image::ImageFormat::Bmp)
+            .unwrap();
+        data.into_inner()
+    }
+
+    fn bmp_pager(images: Vec<Vec<u8>>, height: f32) -> Pager {
+        let styles = vec!["display:block;width:100%;margin:0"; images.len()];
+        pager_with_images(&styles, images, height, None)
+    }
+
+    #[test]
+    fn a_cached_page_and_a_visible_picture_leave_no_room_for_a_third_bitmap() {
+        let mut pager = bmp_pager(vec![bmp(1), bmp(2), bmp(3)], 100.);
+        // Two 2 × 2 RGBA images fit exactly. This changes only the lookahead
+        // threshold for this pager, leaving the actual page budget untouched.
+        let assets = pager.flow.page_images_for_test().unwrap();
+        assets.lookahead_limit.set(Some(32));
+        pager.set_cache(1, 0).unwrap();
+        for id in 0..3 {
+            let page = pager.get(id, None).unwrap();
+            assert_eq!(page.images().len(), 1);
+            assert_eq!(page.image(id).unwrap().pixels[0], id as u8 + 1);
+            let pictures: Vec<_> = page
+                .boxes()
+                .iter()
+                .filter(|b| b.kind == BoxKind::Image)
+                .collect();
+            assert_eq!(pictures.len(), 1);
+            assert_eq!((pictures[0].width, pictures[0].height), (100., 100.));
+            let assets = pager.flow.page_images_for_test().unwrap();
+            let pending = assets.pending.borrow();
+            assert_eq!(pending.bytes, if id == 0 { 16 } else { 0 });
+            assert!(!pending.bitmaps.contains_key(&2));
+        }
+    }
+
+    #[test]
+    fn a_header_can_defer_a_decode_limit_until_the_picture_is_visible() {
+        // This header describes exactly 64 MiB of RGBA. The decoder rejects
+        // that working size before allocating a surface or reading pixels.
+        let mut large = bmp(2);
+        large.truncate(54);
+        for at in [18, 22] {
+            large[at..at + 4].copy_from_slice(&4096u32.to_le_bytes());
+        }
+        assert_eq!(image_page_dimensions(&large, 0).unwrap(), (4096, 4096));
+        let mut pager = bmp_pager(vec![bmp(1), large.clone()], 100.);
+        let first = pager.next(None).unwrap().unwrap();
+        assert_eq!(first.images().len(), 1);
+        assert_eq!(first.image(0).unwrap().pixels[0], 1);
+        assert_eq!(pager.next(None).unwrap_err().status, Status::Limit);
+
+        let mut together = bmp_pager(vec![bmp(1), large], 200.);
+        assert_eq!(together.next(None).unwrap_err().status, Status::Limit);
+    }
+
+    #[test]
+    fn a_damaged_picture_uses_the_page_where_its_placeholder_fits() {
+        let mut damaged = bmp(2);
+        damaged.truncate(54);
+        assert_eq!(image_page_dimensions(&damaged, 0).unwrap(), (2, 2));
+        for height in [100., 175.] {
+            let mut pager = bmp_pager(vec![bmp(1), damaged.clone()], height);
+            let assets = pager.flow.page_images_for_test().unwrap();
+            assets.lookahead_limit.set(Some(16));
+            let first = pager.next(None).unwrap().unwrap();
+            let page = if height == 100. {
+                assert!(!first.boxes().iter().any(|b| b.resource == 1));
+                pager.next(None).unwrap().unwrap()
+            } else {
+                first
+            };
+            let placeholder = page
+                .boxes()
+                .iter()
+                .find(|b| b.kind == BoxKind::Image && b.resource == 1)
+                .unwrap();
+            assert_eq!(
+                placeholder.flags & BOX_IMAGE_PLACEHOLDER,
+                BOX_IMAGE_PLACEHOLDER
+            );
+            assert_eq!((placeholder.width, placeholder.height), (100., 50.));
+            assert!(page.image(1).is_none());
+            assert!(pager.next(None).unwrap().is_none());
+        }
     }
 
     #[test]
@@ -441,17 +634,25 @@ mod tests {
             .unwrap();
         assert!(Arc::ptr_eq(&first, &same));
         assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert_eq!(assets.lookahead_remaining(), IMAGE_BYTES - 36_000_000);
         drop(same);
 
         let second = assets.finish(&doc, &[picture(1)], Some(&decode)).unwrap();
         assert_eq!(second[0].1.pixels[0], 1);
         assert_eq!(calls.load(Ordering::Relaxed), 3);
-        assert_eq!(Arc::weak_count(&first), 0);
+        assert_eq!(assets.lookahead_remaining(), 0);
+        assert_eq!(Arc::strong_count(&first), 1);
         assert_eq!(Arc::strong_count(&second), 1);
+        let released_first = Arc::downgrade(&first);
         drop(first);
+        assert!(released_first.upgrade().is_none());
+        assert_eq!(assets.lookahead_remaining(), IMAGE_BYTES - 36_000_000);
         let released = Arc::downgrade(&second);
         drop(second);
         assert!(released.upgrade().is_none());
+        assert_eq!(assets.lookahead_remaining(), IMAGE_BYTES);
+        assert!(assets.containing(0).is_none());
+        assert!(assets.recent.borrow().live.is_empty());
 
         // A page which actually contains both images still exceeds 64 MiB.
         let error = assets

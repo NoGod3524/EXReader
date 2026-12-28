@@ -6,7 +6,7 @@
 use exreader_core::error::{Control, Result};
 
 use super::{
-    BOX_IMAGE_PLACEHOLDER, BoxKind, FlowBuilder, LayoutBox, OpenBlockBox, border_width,
+    BOX_IMAGE_PLACEHOLDER, BoxKind, Dimensions, FlowBuilder, LayoutBox, OpenBlockBox, border_width,
     has_box_decoration,
 };
 use crate::css::{ComputedStyle, CssLength, TextAlign, share};
@@ -40,22 +40,18 @@ impl ImageSize {
             (self.inline, self.block)
         }
     }
-}
 
-impl FlowBuilder<'_> {
     /// Declared width and height bound the picture without distorting it.
     /// Percentages refer to `width` and the page `room`. `fit` is the block
     /// extent into which it may shrink, never grow.
-    pub(super) fn image_size(
-        &self,
-        node: usize,
+    fn for_asset(
+        asset: Option<(usize, Option<Dimensions>)>,
         style: &ComputedStyle,
         vertical: bool,
         width: f32,
         room: f32,
         fit: f32,
-    ) -> ImageSize {
-        let asset = self.resolve_image_for_node(node);
+    ) -> Self {
         let (mut inline, mut block) = asset
             .and_then(|(_, dimensions)| dimensions)
             .map_or(PLACEHOLDER, |d| (d.width as f32, d.height as f32));
@@ -99,12 +95,33 @@ impl FlowBuilder<'_> {
         } else {
             (inline, block) = (0., 0.);
         }
-        ImageSize {
+        Self {
             inline,
             block,
             resource: asset.map(|(id, _)| id),
             placeholder: asset.is_none_or(|(_, dimensions)| dimensions.is_none()),
         }
+    }
+}
+
+impl FlowBuilder<'_> {
+    pub(super) fn image_size(
+        &self,
+        node: usize,
+        style: &ComputedStyle,
+        vertical: bool,
+        width: f32,
+        room: f32,
+        fit: f32,
+    ) -> ImageSize {
+        ImageSize::for_asset(
+            self.resolve_image_for_node(node),
+            style,
+            vertical,
+            width,
+            room,
+            fit,
+        )
     }
 
     /// Open the box of a picture in normal flow. A picture taller than the
@@ -339,17 +356,38 @@ impl FlowBuilder<'_> {
         let left = self.flow_bottom() - self.cursor_block;
         // A leading margin must not push an otherwise empty cover to a new
         // page. A picture following other content keeps its size and moves.
-        let fit = if left > 0. && self.leads_page() {
-            left
-        } else {
-            room
-        };
+        let leading = left > 0. && self.leads_page();
+        let fit = if leading { left } else { room };
         let vertical = self.writing_mode.is_vertical();
-        let size = self.image_size(node, st, vertical, width, room, fit);
+        let can_break = self.can_break_page();
+        let size = if can_break
+            && !leading
+            && self.cursor_block > self.margin
+            && !self.pending_break_after
+            && self.root.is_none()
+            && self.context_depth == 0
+            && self.floats.is_empty()
+            && self.config.decode_image.is_none()
+            && let Some(assets) = &self.page_images
+            && let Some(doc) = self.source.image_document()
+            && let Some(id) = self.image_resource_for_node(node)
+        {
+            let size_for = |dimensions| {
+                ImageSize::for_asset(Some((id, dimensions)), st, vertical, width, room, fit)
+            };
+            let crosses_page = |dimensions| {
+                let size = size_for(dimensions);
+                size.block > 0. && size.block > left + 0.01
+            };
+            let dimensions = assets.measure_with_probe(doc, id, None, Some(&crosses_page));
+            size_for(dimensions)
+        } else {
+            self.image_size(node, st, vertical, width, room, fit)
+        };
         if size.block <= 0. {
             return true;
         }
-        if size.block > left + 0.01 && self.can_break_page() {
+        if size.block > left + 0.01 && can_break {
             return false;
         }
         x += self.image_shift(st, (width - size.inline).max(0.));

@@ -4019,8 +4019,7 @@ impl<'a> FlowBuilder<'a> {
         self.cursor_block = target;
     }
 
-    /// Resource of a picture, without dimensions if it cannot be decoded.
-    fn resolve_image_for_node(&self, node_idx: usize) -> Option<(usize, Option<Dimensions>)> {
+    fn image_resource_for_node(&self, node_idx: usize) -> Option<usize> {
         let src = IMAGE_SOURCES
             .iter()
             .find_map(|key| self.source.attr(node_idx, key))?;
@@ -4030,7 +4029,12 @@ impl<'a> FlowBuilder<'a> {
             .and_then(|ci| self.source.chapter_path(ci))
             .unwrap_or_default();
         let resolved = resolve_path(&base, &src)?;
-        let res_idx = self.source.resource_by_path(&resolved)?;
+        self.source.resource_by_path(&resolved)
+    }
+
+    /// Resource of a picture, without dimensions if it cannot be decoded.
+    fn resolve_image_for_node(&self, node_idx: usize) -> Option<(usize, Option<Dimensions>)> {
+        let res_idx = self.image_resource_for_node(node_idx)?;
         if let Some(assets) = &self.page_images {
             let dimensions = assets.measure(
                 self.source.image_document()?,
