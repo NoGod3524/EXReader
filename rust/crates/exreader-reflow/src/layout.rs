@@ -2861,8 +2861,14 @@ impl<'a> FlowBuilder<'a> {
         if self.frames.is_empty() {
             if self.spine_pos < self.spine.len() {
                 let (_, root) = self.spine[self.spine_pos];
-                if self.spine_pos > 0 && self.has_page_content() && self.allow_breaks {
-                    self.advance_floats(control)?;
+                if self.spine_pos > 0 && self.allow_breaks {
+                    // Floats of the finished chapter end in front of the next one.
+                    if !self.pending_floats.is_empty() {
+                        return self.advance_floats(control);
+                    }
+                    if self.has_page_content() {
+                        self.advance_floats(control)?;
+                    }
                 }
                 self.cur_chapter += 1;
                 self.chapter_started = true;
