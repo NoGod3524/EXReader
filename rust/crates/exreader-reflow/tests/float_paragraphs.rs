@@ -255,3 +255,20 @@ fn a_float_never_lands_in_front_of_the_text_before_it() {
     let float = letters('b').map(|g| g.page).min().expect("float");
     assert!(float >= text, "float on page {float}, text on page {text}");
 }
+
+#[test]
+fn letters_around_a_float_kern_with_each_other() {
+    let advance = |body: &str| {
+        let page = layout(LATIN, 400., "p{margin:0}span{float:right}", body);
+        let glyphs = page.glyphs();
+        let first = glyphs.iter().find(|g| g.codepoint == u32::from('A'));
+        let second = glyphs.iter().find(|g| g.codepoint == u32::from('V'));
+        let (first, second) = (first.unwrap(), second.unwrap());
+        (first.advance, second.start, second.end)
+    };
+    let (joined, ..) = advance("<p>AV</p>");
+    let (apart, start, end) = advance("<p>A<span>zz</span>V</p>");
+    assert_eq!(apart, joined);
+    // The offsets still skip the text of the float.
+    assert_eq!((start, end), (3, 4));
+}

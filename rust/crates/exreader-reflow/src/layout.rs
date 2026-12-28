@@ -1964,34 +1964,64 @@ fn same_run(a: &InlineRun, b: &InlineRun) -> bool {
             (st.color, st.ruby_root),
         )
     };
-    a.source_end == b.source_start
+    a.source_end <= b.source_start
         && look(left) == look(right)
         && left.family == right.family
         && (left.hyphens == right.hyphens || !(soft(a) || soft(b)))
 }
 
-/// Adjacent runs separated only by out-of-flow content still share joining
-/// context. Returns the text of all of them and the start and node of each
-/// further run, so that glyphs keep their owner.
+/// Neighbouring runs separated at most by out-of-flow content are shaped as
+/// one. Returns the text of all of them, the start and node of each further run
+/// so that glyphs keep their owner, and where `skip_gaps` moves offsets. The
+/// joined run counts its source offsets as if nothing lay between its texts.
 fn join_runs<'a>(
     run: &'a InlineRun,
     ranges: &mut std::iter::Peekable<impl Iterator<Item = (usize, usize, &'a InlineAtom)>>,
-) -> (std::borrow::Cow<'a, InlineRun>, Vec<(usize, usize)>) {
+) -> (
+    std::borrow::Cow<'a, InlineRun>,
+    Vec<(usize, usize)>,
+    Vec<(usize, usize)>,
+) {
     let mut joined = std::borrow::Cow::Borrowed(run);
     let mut owners = Vec::new();
+    let mut gaps = Vec::new();
     let mut last = run;
     while let Some((_, _, InlineAtom::Text(next))) = ranges.peek() {
         if !same_run(last, next) {
             break;
         }
         let target = joined.to_mut();
+        let start = target.source_end;
         target.text.push_str(&next.text);
-        target.source_end = next.source_end;
-        owners.push((next.source_start, next.node));
+        target.source_end += next.source_end - next.source_start;
+        owners.push((start, next.node));
+        let skipped = next.source_start - start;
+        if skipped != gaps.last().map_or(0, |&(_, skipped)| skipped) {
+            gaps.push((start, skipped));
+        }
         last = next;
         ranges.next();
     }
-    (joined, owners)
+    (joined, owners, gaps)
+}
+
+/// Return glyphs of a joined run to their real source offsets.
+fn skip_gaps(items: &mut [PlacedGlyphItem], gaps: &[(usize, usize)]) {
+    if gaps.is_empty() {
+        return;
+    }
+    // An end belongs to the text in front of it.
+    let real = |at: usize, end: bool| {
+        let next = gaps.partition_point(|&(start, _)| start < at || !end && start == at);
+        at + next.checked_sub(1).map_or(0, |i| gaps[i].1)
+    };
+    for item in items {
+        let g = &mut item.glyph;
+        g.end = real(g.end, g.end > g.start);
+        g.cluster_end = real(g.cluster_end, g.cluster_end > g.cluster_start);
+        g.start = real(g.start, false);
+        g.cluster_start = real(g.cluster_start, false);
+    }
 }
 
 /// Last two characters in front of a batch. A break behind a hyphen depends on
@@ -4644,7 +4674,7 @@ impl<'a> FlowBuilder<'a> {
                     scalar_idx += context.len();
                 }
                 InlineAtom::Text(run) => {
-                    let (run, ownership) = join_runs(run, &mut ranges);
+                    let (run, ownership, gaps) = join_runs(run, &mut ranges);
                     let run = run.as_ref();
                     let run_scalars = run.text.chars().count();
                     let item_start = items.len();
@@ -4673,6 +4703,7 @@ impl<'a> FlowBuilder<'a> {
                             }
                         }
                     }
+                    skip_gaps(&mut items[item_start..], &gaps);
                     scalar_idx += run_scalars;
                 }
             }
