@@ -76,3 +76,29 @@ Worker result files are capped at 16 MiB. These are test limits.
 声明解压总量最多 2,000,000 字节。分章数须小于 1,024，导航和目录条目各少于
 10,000，单份文档正文少于 4,000,000 字节。单进程结果文件上限为 16 MiB。
 这些数值只用于本次对照。
+
+## Random layouts · 随机排版
+
+[compare_layouts.py](../crates/exreader-abi/tools/compare_layouts.py) lays out
+generated EPUB documents with both DLLs. It compares pages, lines, boxes and
+glyphs within 0.02 pixels. A seed always yields the same document, and
+`--shrink` reduces a differing one to the markup that matters. No book is read.
+
+该工具用两个 DLL 排版随机生成的 EPUB，比较页、行、框和字形，容差 0.02 像素。
+同一种子总是生成同一文档。`--shrink` 会把有差异的文档缩减到关键标记。不读取任何书籍。
+
+```powershell
+$tool = 'rust/crates/exreader-abi/tools/compare_layouts.py'
+$font = 'C:/Windows/Fonts/msyh.ttc'
+python -B $tool --reference $ref --candidate $new --font $font --features vertical,ruby,table
+```
+
+Repeat `--font` for a fallback list, with `FILE@1` for another face of a
+collection. `--paged` uses a pager instead of the whole layout. The generator
+leaves out two intended differences. Ruby in right-to-left paragraphs follows
+the order of CSS in Rust, and neighbouring combined cells do not shape each
+other. Both DLLs run in the tool's own process, so a crash ends the run.
+
+`--font` 可重复，按顺序回退，`文件@1` 选择字体集合中的其他字面。`--paged` 改用分页器。
+生成器避开两处有意的差异：从右到左段落中的注音在 Rust 中按 CSS 排序，
+相邻的纵中横单元互不影响字形。两个 DLL 都在工具进程内运行，崩溃会中止对照。
