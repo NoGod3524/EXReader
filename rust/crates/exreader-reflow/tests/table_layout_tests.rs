@@ -258,7 +258,11 @@ fn a_paragraph_keeps_its_direction_in_every_window() {
             ("<table><tr><td>", "</td></tr></table>", 60),
             ("<p>", "</p>", 900),
         ] {
-            let body = format!("{open}{}{}{close}", first.repeat(repeat), then.repeat(repeat));
+            let body = format!(
+                "{open}{}{}{close}",
+                first.repeat(repeat),
+                then.repeat(repeat)
+            );
             let (_, layout) = layout_html(&body, &cfg);
             let edge = |line: &exreader_reflow::Line| {
                 if rtl { line.x + line.width } else { line.x }
@@ -269,6 +273,34 @@ fn a_paragraph_keeps_its_direction_in_every_window() {
             }
         }
     }
+}
+
+#[test]
+fn padding_of_a_spanned_row_moves_to_the_next_page_whole() {
+    // The second row starts 151px down the first page of its group.
+    let css = format!(
+        "{RESET} table {{border-spacing:0}} td {{line-height:16.8px}} \
+         #e {{padding:40px 0}}"
+    );
+    let cfg = config(200.0, 200.0, 0.0, &css);
+    let body = format!(
+        "<table><tr><td>{}a</td><td rowspan=\"2\">b</td></tr>\
+         <tr><td id=\"e\"></td></tr></table><p>tail</p>",
+        "a<br>".repeat(8)
+    );
+    let (doc, layout) = layout_html(&body, &cfg);
+    let cell = node(&doc, "e");
+    let parts = layout
+        .boxes()
+        .iter()
+        .filter(|b| b.node == cell && b.kind == BoxKind::Cell)
+        .map(|b| (b.page, b.height))
+        .collect::<Vec<_>>();
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[1].0, 1);
+    assert!((parts[1].1 - 80.0).abs() < 0.05, "{parts:?}");
+    let tail = layout.lines().last().expect("tail");
+    assert!((tail.y - 80.0).abs() < 0.05, "tail.y={}", tail.y);
 }
 
 #[test]

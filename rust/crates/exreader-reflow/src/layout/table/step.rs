@@ -659,7 +659,13 @@ impl FlowBuilder<'_> {
             if trial.gap + 0.01 < budget {
                 let cursor = state.cursor.as_ref();
                 let extent = budget - trial.gap;
-                match self.flow_fragment(table.unit(i), cursor, extent, 0., false, control)? {
+                // A cell which starts below the top of the page can still
+                // move to the next one with its padding.
+                let outer = self.cursor_block;
+                self.cursor_block += trial.gap;
+                let slice = self.flow_fragment(table.unit(i), cursor, extent, 0., false, control);
+                self.cursor_block = outer;
+                match slice? {
                     Some(slice) => {
                         trial.finished = slice.finished;
                         trial.slice = Some(slice);
