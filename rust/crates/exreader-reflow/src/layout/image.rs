@@ -408,6 +408,8 @@ impl FlowBuilder<'_> {
     }
 
     pub(super) fn push_image(&mut self, node: usize, inline: f32, size: ImageSize) {
+        // A block of another writing mode is as wide as its pictures.
+        self.note_inline(inline + size.inline);
         let at = [inline, self.cursor_block];
         let [x, y, width, height] = self.physical(at, [size.inline, size.block]);
         let start = self.source.start(node).unwrap_or(self.last_offset);
