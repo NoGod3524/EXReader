@@ -11,7 +11,7 @@ mod reduction;
 mod runs;
 mod scan;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use exreader_core::bitmap::{Bitmap, PixelFormat};
 use exreader_core::error::{Control, Error, Limits, Result, Status, check_cancelled};
@@ -27,7 +27,81 @@ use super::surface::{MASK_ALPHA, MASK_GRAY, PdfImageLayer, byte};
 /// Smallest source that a page-size preview averages before sampling.
 const PREVIEW_PIXELS: usize = 8 * 1024 * 1024;
 
+/// Bytes and entries of the images which one page keeps for painting again,
+/// as in the image cache of the C engine.
+const REPEATED_BYTES: usize = 64 * 1024 * 1024;
+const REPEATED_IMAGES: usize = 128;
+
+/// An image object, the resources which name its colors, its size on the page
+/// and everything else about its painting which decoding reads.
+type Painting = (hayro_syntax::object::ObjectIdentifier, usize, [u64; 2], [bool; 5], u8);
+
+/// Decoded images of a page, the oldest one first in `order`.
+#[derive(Default)]
+pub(crate) struct Repeated {
+    found: HashMap<Painting, Decoded>,
+    order: VecDeque<Painting>,
+    bytes: usize,
+}
+
+impl Decoded {
+    fn bytes(&self) -> usize {
+        self.layer.bitmap.pixels.len()
+            + (self.layer.mask.as_ref()).map_or(0, |m| m.bitmap.pixels.len())
+            + self.inks.as_ref().map_or(0, |inks| inks.pixels.len())
+    }
+}
+
+/// A picture is often painted many times on one page. Decode it once.
+pub(crate) fn decode_repeated(
+    stream: &Stream<'_>,
+    resources: &Dict<'_>,
+    target: Target,
+    budget: &mut EvalBudget<'_>,
+    control: Option<&Control<'_>>,
+) -> Result<Option<Decoded>> {
+    let painting = (
+        stream.obj_id(),
+        resources.data().as_ptr() as usize,
+        target.size.map(f64::to_bits),
+        [
+            target.inks,
+            target.gray,
+            target.uncolored,
+            target.tile,
+            target.reduce_masks,
+        ],
+        target.intent as u8,
+    );
+    if let Some(found) = budget.repeated.found.get(&painting) {
+        check_cancelled(control)?;
+        return Ok(Some(found.clone()));
+    }
+    let decoded = decode(stream, false, resources, target, budget, control)?;
+    // A placed result depends on the matrix, and a stencil on its fill color.
+    if let Some(image) = &decoded
+        && image.scan_matrix.is_none()
+        && !stream.dict().get::<bool>(b"ImageMask").unwrap_or(false)
+    {
+        let size = image.bytes();
+        let kept = &mut budget.repeated;
+        if size <= REPEATED_BYTES {
+            while size > REPEATED_BYTES - kept.bytes || kept.found.len() >= REPEATED_IMAGES {
+                let Some(oldest) = kept.order.pop_front() else {
+                    break;
+                };
+                kept.bytes -= kept.found.remove(&oldest).map_or(0, |old| old.bytes());
+            }
+            kept.bytes += size;
+            kept.order.push_back(painting);
+            kept.found.insert(painting, image.clone());
+        }
+    }
+    Ok(decoded)
+}
+
 /// A decoded image ready for a drawing device.
+#[derive(Clone)]
 pub(crate) struct Decoded {
     pub layer: PdfImageLayer,
     /// Device placement for samples already integrated on a page pixel grid.
@@ -1223,6 +1297,39 @@ impl Convert<'_> {
         lo + f64::from(raw) / self.top * (hi - lo)
     }
 
+    /// Convert each of up to 256 sample values when it first appears.
+    fn look_up(
+        &self,
+        samples: &Samples<'_>,
+        budget: &mut EvalBudget<'_>,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<Planes>> {
+        let width = samples.width as usize;
+        let mut rgba = vec![0; width * samples.height as usize * 4];
+        let mut table: [Option<[u8; 4]>; 256] = [None; 256];
+        let mut row = Vec::new();
+        for (y, line) in rgba.chunks_exact_mut(width.max(1) * 4).enumerate() {
+            if y % 16 == 0 {
+                check_cancelled(control)?;
+            }
+            samples.row(y, &mut row);
+            for (&sample, pixel) in row.iter().zip(line.as_chunks_mut::<4>().0) {
+                let at = usize::from(sample) & 255;
+                *pixel = if let Some(known) = table[at] {
+                    known
+                } else {
+                    let color = self.color(&[self.value(sample, 0)], budget)?;
+                    if color.is_none {
+                        return Ok(None);
+                    }
+                    let [r, g, b] = color.rgb.map(byte);
+                    *table[at].insert([r, g, b, 255])
+                };
+            }
+        }
+        Ok(Some((rgba, None)))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
@@ -1236,10 +1343,25 @@ impl Convert<'_> {
     ) -> Result<Option<Planes>> {
         let n = self.ranges.len();
         let count = samples.width as usize * samples.height as usize;
+        // Opaque gray and palette images only look their samples up.
+        if n == 1
+            && samples.components == 1
+            && samples.bpc <= 8
+            && matte.is_none()
+            && key.is_none()
+            && alpha.is_none()
+            && !want_inks
+        {
+            return self.look_up(samples, budget, control);
+        }
         let mut rgba = Vec::with_capacity(count * 4);
         let mut inks = want_inks.then(|| Vec::with_capacity(count * 4));
         // Tint transforms can be costly, so equal source colors convert once.
         let mut cache: HashMap<[u16; 4], ([u8; 3], [u8; 4])> = HashMap::new();
+        // Gray and palette samples index a table, as hashing every pixel
+        // takes longer than the rest of the conversion.
+        let single = n == 1 && matte.is_none() && samples.bpc <= 8;
+        let mut table: [Option<([u8; 3], [u8; 4])>; 256] = [None; 256];
         let device_rgb = matches!(self.space, ColorSpace::DeviceRGB) && !self.gray;
         let mut row = Vec::new();
         let mut values = vec![0.0; n];
@@ -1262,8 +1384,13 @@ impl Convert<'_> {
                 if keyed {
                     id[..n].copy_from_slice(&px[..n]);
                 }
-                let (rgb, ink) = if let Some(hit) = keyed.then(|| cache.get(&id)).flatten() {
-                    *hit
+                let known = if single {
+                    table[usize::from(px[0]) & 255]
+                } else {
+                    keyed.then(|| cache.get(&id).copied()).flatten()
+                };
+                let (rgb, ink) = if let Some(hit) = known {
+                    hit
                 } else {
                     for (i, v) in values.iter_mut().enumerate() {
                         *v = self.value(px[i], i);
@@ -1285,7 +1412,9 @@ impl Convert<'_> {
                         return Ok(None);
                     }
                     let out = (c.rgb.map(byte), c.cmyk.unwrap_or_default().map(byte));
-                    if keyed && cache.len() < 65_536 {
+                    if single {
+                        table[usize::from(px[0]) & 255] = Some(out);
+                    } else if keyed && cache.len() < 65_536 {
                         cache.insert(id, out);
                     }
                     out

@@ -24,6 +24,7 @@ pub(crate) struct EvalBudget<'a> {
     run_work: usize,
     control: Option<&'a Control<'a>>,
     pub(crate) profiles: Profiles,
+    pub(super) repeated: super::image::Repeated,
 }
 
 impl<'a> EvalBudget<'a> {
@@ -33,6 +34,7 @@ impl<'a> EvalBudget<'a> {
             run_work: 0,
             control,
             profiles: Profiles::default(),
+            repeated: super::image::Repeated::default(),
         }
     }
 

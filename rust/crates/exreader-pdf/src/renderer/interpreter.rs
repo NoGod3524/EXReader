@@ -2765,15 +2765,13 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             tile: self.env.partial_tile,
             reduce_masks: !inline && self.device.accepts_reduced_masks(),
         };
-        let Some(decoded) = image::decode(
-            stream,
-            inline,
-            resources,
-            target,
-            self.env.budget,
-            self.env.control,
-        )?
-        else {
+        let (budget, control) = (&mut *self.env.budget, self.env.control);
+        let decoded = if inline {
+            image::decode(stream, true, resources, target, budget, control)?
+        } else {
+            image::decode_repeated(stream, resources, target, budget, control)?
+        };
+        let Some(decoded) = decoded else {
             return Ok(());
         };
         let base_flags = if self.state.alpha_is_shape {
