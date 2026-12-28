@@ -153,3 +153,52 @@ fn book_woff_uses_the_same_face_as_sfnt_and_ignores_invalid_sources() {
     assert_eq!(make(&woff).glyphs()[0].font_index, 0);
     assert_eq!(make(b"wOFFbad").glyphs()[0].font_index, 0);
 }
+
+#[test]
+fn a_sheet_of_many_chapters_loads_its_face_only_where_it_is_used() {
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/fonts");
+    let face = std::fs::read(fixtures.join("primary.ttf")).unwrap();
+    let mut book = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut add = |name: &str, data: &[u8]| {
+        book.start_file(name, SimpleFileOptions::default()).unwrap();
+        book.write_all(data).unwrap();
+    };
+    add("mimetype", b"application/epub+zip");
+    add(
+        "META-INF/container.xml",
+        br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="a.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+    );
+    let mut items = String::from(
+        r#"<item id="s" href="s.css" media-type="text/css"/><item id="f" href="t.ttf" media-type="font/ttf"/>"#,
+    );
+    let mut spine = String::new();
+    for i in 0..40 {
+        items.push_str(&format!(
+            r#"<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>"#
+        ));
+        spine.push_str(&format!(r#"<itemref idref="c{i}"/>"#));
+        let class = if i == 39 { r#" class="t""# } else { "" };
+        let page = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="s.css"/></head><body><p{class}>A</p></body></html>"#
+        );
+        add(&format!("c{i}.xhtml"), page.as_bytes());
+    }
+    let package = format!(
+        r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata/><manifest>{items}</manifest><spine>{spine}</spine></package>"#
+    );
+    add("a.opf", package.as_bytes());
+    add(
+        "s.css",
+        b"@font-face{font-family:Test;src:url(t.ttf)}.t{font-family:Test}",
+    );
+    add("t.ttf", &face);
+    let data = book.finish().unwrap().into_inner();
+    let doc = Arc::new(exreader_formats::open_memory(Format::Epub, &data).unwrap());
+    // One face for every chapter would exceed the limit of 32.
+    let font = Arc::new(FontSet::open(fixtures.join("fallback.ttf")).unwrap());
+    let config = LayoutConfig::default();
+    let layout = Layout::create_ex(&doc, Some(font), &config, None).unwrap();
+    let last = layout.glyphs().last().unwrap();
+    assert_eq!(last.font_index, 1);
+}

@@ -981,12 +981,19 @@ impl StyleSheet {
         let mut out = Vec::new();
         let mut remaining = crate::text::MAX_MANAGED_FONT_BYTES;
         let mut styles = Vec::new();
+        // The palette of a chapter window has no style for each node.
+        let by_node = self.styles.len() == doc.nodes().len();
         for rule in &self.font_rules {
             if out.len() >= crate::text::MAX_FONT_FACES {
                 break;
             }
-            let used = self.styles.iter().any(|st| {
+            let used = self.styles.iter().enumerate().any(|(node, st)| {
+                // A sheet which many chapters link declares its faces once for
+                // each, and only the chapters which use one load it.
                 st.display != CssDisplay::None
+                    && (!by_node
+                        || rule.chapter.is_none()
+                        || doc.nodes()[node].chapter == rule.chapter)
                     && st.family.split(',').any(|f| {
                         f.trim()
                             .trim_matches(['\'', '"'])
