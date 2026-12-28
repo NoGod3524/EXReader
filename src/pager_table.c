@@ -329,7 +329,7 @@ static exr_status plain_widths(flow *f,const exr_table_cursor *t,const table_cel
 }
 static exr_status column_widths(flow *f,exr_table_cursor *t,size_t node) {
   float widths[64]={0},preferred[64]={0},total=0,available=t->width; unsigned kinds[64]={0},lowest=2;
-  size_t column=0,i,n,automatic=0; exr_status status;
+  size_t column=0,i,n,automatic=0; exr_status status; int spans=0;
   table_kerning *kern=NULL;
   exr_style table=exr_flow_style(exr_doc_style(f->doc,f->styles,node),f->writing_mode);
   int fixed=table.table_fixed && table.width.value>=0 && (!f->intrinsic || !table.width.percent);
@@ -340,6 +340,7 @@ static exr_status column_widths(flow *f,exr_table_cursor *t,size_t node) {
   available-=t->inline_spacing*(float)(t->columns+1);
   if(available<(float)t->columns) return exr_fail(f->error,EXR_LIMIT,"Table has less than one pixel per column after border spacing");
   for(i=0;i<t->columns;i++) { if(widths[i]>0) kinds[i]=2; preferred[i]=widths[i]; }
+  for(i=0;i<t->cell_count;i++) if(t->cells[i].colspan>1) spans=1;
   for(n=1;n<=t->columns;n++) for(i=0;i<t->cell_count;i++) {
     const table_cell *cell=&t->cells[i]; exr_style style; float width=0,minimum=0,maximum=0; flow local=cell_flow(f,t,cell);
     if(cell->colspan!=n) continue;
@@ -353,7 +354,8 @@ static exr_status column_widths(flow *f,exr_table_cursor *t,size_t node) {
       int handled=0;
       status=plain_widths(&local,t,cell,&kern,&minimum,&maximum,&handled);if(status!=EXR_OK) goto measured;
       if(!handled) {
-        if(f->intrinsic!=2) { status=exr_flow_intrinsic(&local,cell->node,t->width,1,&minimum); if(status!=EXR_OK) goto measured; }
+        /* The minimum of a spanning cell also widens the preferred columns. */
+        if(f->intrinsic!=2 || spans) { status=exr_flow_intrinsic(&local,cell->node,t->width,1,&minimum); if(status!=EXR_OK) goto measured; }
         if(f->intrinsic!=1) { status=exr_flow_intrinsic(&local,cell->node,t->width,2,&maximum); if(status!=EXR_OK) goto measured; }
       }
     }
