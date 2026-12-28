@@ -657,6 +657,40 @@ impl FontSet {
             .unwrap_or(size)
     }
 
+    /// Lowest and highest point of a glyph loaded unhinted at one character
+    /// size, in the 26.6 units of the glyph loader. Empty glyphs have none.
+    pub(crate) fn unhinted_extent(
+        &self,
+        index: usize,
+        glyph: u32,
+        size: f32,
+        control: Option<&super::Control<'_>>,
+    ) -> Result<Option<[f32; 2]>> {
+        let outline = self.outline_at_size(index, glyph, Size::unscaled(), control)?;
+        let Some(Face { font, .. }) = self.pixel_font(index) else {
+            return Ok(None);
+        };
+        // A size next to a strike takes the whole size of that strike.
+        let ppem = quantized(size);
+        let ppem = strike(&font, size).map_or(ppem, |_| ppem.round());
+        let factor = factor(&font, ppem);
+        let mut extent: Option<[i64; 2]> = None;
+        for segment in outline {
+            let points = match segment.verb {
+                crate::graphics::PathVerb::Move | crate::graphics::PathVerb::Line => 1,
+                crate::graphics::PathVerb::Quad => 2,
+                crate::graphics::PathVerb::Cubic => 3,
+                crate::graphics::PathVerb::Close => 0,
+            };
+            for point in &segment.points[..points] {
+                let y = scale_units(point.y as i64, factor);
+                let [low, high] = extent.unwrap_or([y, y]);
+                extent = Some([low.min(y), high.max(y)]);
+            }
+        }
+        Ok(extent.map(|extent| extent.map(|v| v as f32 / 64.)))
+    }
+
     /// Ascent and descent of a line at one character size. Both are fitted to
     /// whole pixels at the scale of a strike when the face has one.
     pub(crate) fn line_metrics(&self, index: usize, size: f32) -> Result<(f32, f32)> {

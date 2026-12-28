@@ -3,7 +3,6 @@
 //! Vertical composition and horizontal groups inside a single ideographic cell.
 
 use super::*;
-use crate::graphics::PathVerb;
 
 /// Split off the parts of a text which share a cell of a column. Texts of
 /// other elements never do.
@@ -136,21 +135,10 @@ impl FlowBuilder<'_> {
             if glyph.flags & GLYPH_HIDDEN != 0 {
                 continue;
             }
-            let mut ink = [f32::INFINITY, f32::NEG_INFINITY];
-            for segment in font.glyph_outline_with_control(*face, glyph.glyph, control)? {
-                let points = match segment.verb {
-                    PathVerb::Move | PathVerb::Line => 1,
-                    PathVerb::Quad => 2,
-                    PathVerb::Cubic => 3,
-                    PathVerb::Close => 0,
-                };
-                for point in &segment.points[..points] {
-                    let y = point.y as f32 * size / 1000.;
-                    ink = [ink[0].min(y), ink[1].max(y)];
-                }
-            }
             // A blank glyph has an empty box on the baseline.
-            let [bottom, top] = if ink[0] <= ink[1] { ink } else { [0.; 2] };
+            let [bottom, top] = font
+                .unhinted_extent(*face, glyph.glyph, size, control)?
+                .unwrap_or_default();
             (low, high) = (low.min(bottom), high.max(top));
         }
         if high < low {

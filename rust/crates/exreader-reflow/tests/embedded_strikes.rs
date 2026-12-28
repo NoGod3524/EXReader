@@ -120,6 +120,22 @@ fn a_strike_sets_advances_and_the_line_baseline() {
 }
 
 #[test]
+fn combined_ink_next_to_a_strike_is_measured_at_its_size() {
+    let font = strike_font();
+    let html = "<html><body><p><span style=\"text-combine-upright:all\">A</span></p></body></html>";
+    let doc = exreader_formats::open_memory(Format::Html, html.as_bytes()).unwrap();
+    let config = LayoutConfig {
+        user_css: Some("*{writing-mode:vertical-rl;margin:0;font-size:13.6px}".into()),
+        ..LayoutConfig::default()
+    };
+    let layout = Layout::create_ex(&doc, Some(font), &config, None).unwrap();
+    // The box of "A" spans -90 to 627 of 64ths at 14px, not at 13.6px.
+    let expected = -(13.6 + 537. / 64.) / 2.;
+    let offset = layout.glyphs()[0].offset_y;
+    assert!((offset - expected).abs() < 0.001, "{offset}");
+}
+
+#[test]
 fn bitmaps_are_painted_and_emboldened_by_whole_pixels() {
     let font = strike_font();
     let regular = layout(&font, "A", 14.);
