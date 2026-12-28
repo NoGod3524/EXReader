@@ -3,7 +3,7 @@
 //! Geometry, fill textures, and drawing helpers shared by PPT and PPTX.
 
 use exreader_core::bitmap::Bitmap;
-use exreader_core::error::{Control, Error, Result};
+use exreader_core::error::{Control, Error, Result, check_cancelled};
 use exreader_core::fixed::{RenderOptions, TileRect};
 use exreader_core::viewport::{PageGeometry, Viewport, multiply_matrix};
 use exreader_reflow::FontSet;
@@ -416,6 +416,7 @@ fn draw_texture(
     shape: &ShapePaint,
     combined: [f64; 6],
     images: &[Bitmap],
+    control: Option<&Control<'_>>,
 ) -> Result<()> {
     if shape.width <= 0.0 || shape.height <= 0.0 {
         return Ok(());
@@ -444,6 +445,7 @@ fn draw_texture(
                 let matrix = multiply_matrix(combined, local);
                 let mut layer = texture_layer(ramp);
                 layer.interpolate = true;
+                check_cancelled(control)?;
                 canvas.image(&layer, matrix, 1.0)?;
             }
             FillSpec::Image { image, tile } => {
@@ -472,6 +474,7 @@ fn draw_texture(
                     layer.interpolate = false;
                     for row in 0..rows as usize {
                         for column in 0..columns as usize {
+                            check_cancelled(control)?;
                             let local = [tw, 0.0, 0.0, th, column as f64 * tw, row as f64 * th];
                             let matrix = multiply_matrix(combined, local);
                             canvas.image(&layer, matrix, 1.0)?;
@@ -481,6 +484,7 @@ fn draw_texture(
                     let local = [shape.width, 0.0, 0.0, shape.height, 0.0, 0.0];
                     let matrix = multiply_matrix(combined, local);
                     let layer = texture_layer(bitmap.clone());
+                    check_cancelled(control)?;
                     canvas.image(&layer, matrix, 1.0)?;
                 }
             }
@@ -497,6 +501,7 @@ pub(crate) fn draw_paint_shape(
     font_set: Option<&FontSet>,
     text: Option<&TextLayout>,
     view_matrix: [f64; 6],
+    control: Option<&Control<'_>>,
 ) -> Result<()> {
     let combined = multiply_matrix(view_matrix, shape.matrix);
     let path = geometry_path(shape.geometry, shape.width, shape.height);
@@ -515,7 +520,7 @@ pub(crate) fn draw_paint_shape(
             canvas.draw_path(&path, combined, &style)?;
         }
         FillSpec::PptGradient(_) | FillSpec::Gradient { .. } | FillSpec::Image { .. } => {
-            draw_texture(canvas, shape, combined, images)?;
+            draw_texture(canvas, shape, combined, images, control)?;
         }
         FillSpec::None | FillSpec::Solid(_) => {}
     }

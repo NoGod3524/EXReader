@@ -120,18 +120,9 @@ fn attr<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
     node.attribute(name)
 }
 
-fn attr_local<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
-    node.attributes()
-        .find(|attribute| attribute.name() == name)
-        .map(|attribute| attribute.value())
-}
-
-fn rel_id<'a>(node: Node<'a, '_>) -> Option<&'a str> {
-    node.attributes()
-        .find(|attribute| {
-            attribute.name() == "id" && matches!(attribute.namespace(), Some(R_NS | RS_NS))
-        })
-        .map(|attribute| attribute.value())
+fn relationship_attr<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
+    node.attribute((R_NS, name))
+        .or_else(|| node.attribute((RS_NS, name)))
 }
 
 fn integer(text: Option<&str>) -> Option<i64> {
@@ -540,20 +531,17 @@ impl Package {
         }
         let size_usize = usize::try_from(size)
             .map_err(|_| Error::limit("PPTX part exceeds addressable size"))?;
-        let mut data = vec![0u8; size_usize];
-        let mut read = 0usize;
-        while read < data.len() {
-            let n = entry
-                .read(&mut data[read..])
-                .map_err(|_| Error::format(format!("Cannot decompress PPTX part: {path}")))?;
-            if n == 0 {
-                return Err(Error::format(format!(
-                    "Cannot decompress PPTX part: {path}"
-                )));
-            }
-            read += n;
-        }
         self.expanded += size;
+        let mut data = vec![0u8; size_usize];
+        // The ZIP reader verifies the CRC at EOF, after the last payload byte.
+        if entry.read_exact(&mut data).is_err() || !matches!(entry.read(&mut [0]), Ok(0)) {
+            if !is_xml {
+                return Ok(None);
+            }
+            return Err(Error::format(format!(
+                "Cannot decompress PPTX part: {path}"
+            )));
+        }
         Ok(Some(data))
     }
 }
@@ -1030,7 +1018,7 @@ impl Parser {
                 self.diagnostics.invalid_color += 1;
                 continue;
             };
-            if (offset && amount < 0) || ((tint || shade) && amount > 100_000) {
+            if (!offset && amount < 0) || ((tint || shade) && amount > 100_000) {
                 self.diagnostics.invalid_color += 1;
                 continue;
             }
@@ -1111,7 +1099,7 @@ impl Parser {
         control: Option<&Control<'_>>,
     ) -> Result<FillSpec> {
         let blip = a_child(fill, "blip");
-        let id = blip.and_then(|node| attr_local(node, "embed"));
+        let id = blip.and_then(|node| relationship_attr(node, "embed"));
         let rel = find_relationship(rels, id);
         let fallback = FillSpec::Solid(0xcccc_ccff);
         let Some(rel) = rel else {
@@ -2510,7 +2498,7 @@ impl PptxDocument {
             }
             for (index, slide_id) in p_children(list, "sldId").into_iter().enumerate() {
                 poll_control(control, Stage::Read, index as u64, slide_count as u64)?;
-                let id = rel_id(slide_id);
+                let id = relationship_attr(slide_id, "id");
                 let rel = find_relationship(&rels, id);
                 let valid = rel.is_some_and(|rel| {
                     !rel.external
@@ -2750,6 +2738,7 @@ impl PptxDocument {
             self.font_set.as_deref(),
             None,
             matrix,
+            control,
         )?;
         for (index, item) in slide.items.iter().enumerate() {
             poll_control(
@@ -2767,6 +2756,7 @@ impl PptxDocument {
                         self.font_set.as_deref(),
                         shape.text.as_ref(),
                         matrix,
+                        control,
                     )?;
                 }
                 PreparedItem::Table(cells) => {
@@ -2779,6 +2769,7 @@ impl PptxDocument {
                                 self.font_set.as_deref(),
                                 None,
                                 matrix,
+                                control,
                             )?;
                         }
                     }

@@ -497,6 +497,7 @@ impl PptDocument {
                 self.font_set.as_deref(),
                 shape.text.as_ref(),
                 matrix,
+                control,
             )?;
         }
         poll_control(control, Stage::Render, 1, 1)
