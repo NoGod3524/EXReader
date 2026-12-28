@@ -15,7 +15,7 @@ use std::time::UNIX_EPOCH;
 use exreader_core::error::{Error, Result, Status};
 use exreader_core::source::read_file_limited;
 use serde::{Deserialize, Serialize};
-use skrifa::raw::TableProvider as _;
+use skrifa::raw::{TableProvider as _, tables::os2::Os2};
 use skrifa::string::StringId;
 use skrifa::{FontRef, MetadataProvider};
 
@@ -1225,9 +1225,7 @@ fn index_font_bytes(
             })
             .map_or_else(|| "Regular".to_owned(), |s| s.to_string());
         let os2 = font_ref.os2().ok();
-        let weight = os2
-            .as_ref()
-            .map_or(400, skrifa::raw::TableRef::us_weight_class);
+        let weight = os2.as_ref().map_or(400, Os2::us_weight_class);
         let mut style = 0u32;
         if weight >= 600
             || os2

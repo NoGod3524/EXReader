@@ -204,11 +204,18 @@ fn push_words(out: &mut Vec<u8>, words: impl IntoIterator<Item = usize>) -> Opti
 }
 
 fn coverage(table: Bytes<'_>) -> Option<Vec<u16>> {
+    // The reader iterates over the complete part of a damaged table.
+    let record = match table.word(0)? {
+        1 => 2,
+        2 => 6,
+        _ => return None,
+    };
+    table.0.get(..4 + record * table.word(2)?)?;
     let coverage = CoverageTable::read(FontData::new(table.0)).ok()?;
     let glyphs: Vec<u16> = coverage
         .iter()
         .take(MAX_RULES + 1)
-        .map(skrifa::GlyphId16::to_u16)
+        .map(|glyph| glyph.to_u32() as u16)
         .collect();
     (glyphs.len() <= MAX_RULES).then_some(glyphs)
 }

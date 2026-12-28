@@ -16,7 +16,7 @@ use harfrust::UnicodeBuffer;
 use skrifa::color::ColorGlyphFormat;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
-use skrifa::raw::TableProvider as _;
+use skrifa::raw::{TableProvider as _, tables::os2::Os2};
 use skrifa::{FontRef as SkrifaFontRef, GlyphId, MetadataProvider, Tag};
 mod context;
 mod kerning;
@@ -1240,9 +1240,7 @@ impl FontSet {
             let sk_metrics = font_ref.metrics(Size::unscaled(), LocationRef::new(loc.coords()));
             let upem = f32::from(sk_metrics.units_per_em.max(1));
             let os2 = font_ref.os2().ok();
-            let weight = os2
-                .as_ref()
-                .map_or(400, skrifa::raw::TableRef::us_weight_class);
+            let weight = os2.as_ref().map_or(400, Os2::us_weight_class);
             let is_italic = sk_metrics.italic_angle.abs() > 0.01
                 || os2.as_ref().is_some_and(|t| {
                     let flags = t.fs_selection().bits();
@@ -1283,15 +1281,10 @@ impl FontSet {
             let (s_pos, s_thk) = sk_metrics.strikeout.map_or((0.3, u_thk), |d| {
                 (d.offset / upem, (d.thickness / upem).max(0.02))
             });
-            let ascent_em = if sk_metrics.ascent == 0.0 {
-                0.8
-            } else {
-                sk_metrics.ascent / upem
-            };
-            let descent_em = if sk_metrics.descent == 0.0 {
-                -0.2
-            } else {
-                sk_metrics.descent / upem
+            // Icon fonts have no descent, but some fonts have no line at all.
+            let (ascent_em, descent_em) = match (sk_metrics.ascent, sk_metrics.descent) {
+                (0., 0.) => (0.8, -0.2),
+                (ascent, descent) => (ascent / upem, descent / upem),
             };
             let metrics = FaceMetrics {
                 units_per_em: upem,
@@ -1336,9 +1329,7 @@ impl FontSet {
             } else {
                 None
             };
-            let strikes = (!bitmap_only)
-                .then(|| pixel_metrics::strike_sizes(&font_ref))
-                .flatten();
+            let strikes = (!bitmap_only).then(|| pixel_metrics::strike_sizes(&font_ref));
             faces.push(FontFace {
                 input: normalized_input,
                 shaping_data,
@@ -1661,7 +1652,7 @@ impl FontSet {
         if let Ok(colr) = font_ref.colr()
             && colr.version() >= 1
         {
-            match colr.v1_base_glyph(gid) {
+            match crate::render::colr::validate::root(&colr, gid) {
                 Err(_) => {
                     return Err(Error::new(
                         exreader_core::error::Status::Font,
@@ -1802,7 +1793,7 @@ impl FontSet {
             return Ok(Vec::new());
         };
         let gid = skrifa::GlyphId16::new(u16::try_from(glyph).unwrap_or(u16::MAX));
-        let Some(range) = colr.v0_base_glyph(gid.into()).ok().flatten() else {
+        let Some(range) = colr.v0_base_glyph(gid.into()) else {
             return Ok(Vec::new());
         };
         if range.len() > 256 {
@@ -1818,7 +1809,7 @@ impl FontSet {
         let mut out = Vec::with_capacity(range.len());
         for layer_idx in range {
             check_cancelled(control)?;
-            let Ok(layer) = colr.v0_layer(layer_idx) else {
+            let Some(layer) = colr.v0_layer(layer_idx) else {
                 continue;
             };
             let (lgid, pidx) = layer;

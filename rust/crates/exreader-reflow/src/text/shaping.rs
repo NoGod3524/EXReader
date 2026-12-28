@@ -20,9 +20,10 @@ pub(super) struct FaceShaper {
 
 impl FaceShaper {
     pub(super) fn new(font: &FontRef<'_>, settings: &[(skrifa::Tag, f32)]) -> Self {
-        let vars = settings
-            .iter()
-            .map(|&(tag, value)| Variation { tag, value });
+        let vars = settings.iter().map(|&(tag, value)| Variation {
+            tag: harfrust::Tag::new(&tag.to_be_bytes()),
+            value,
+        });
         Self {
             data: ShaperData::new(font),
             instance: ShaperInstance::from_variations(font, vars),

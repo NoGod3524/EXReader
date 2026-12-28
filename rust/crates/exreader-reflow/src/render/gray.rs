@@ -2,17 +2,13 @@
 //! Normal grayscale grid fitting. Swash hints for horizontal LCD rendering,
 //! which disables stem adjustment and is visible to font programs. Keep its
 //! rasterizer, but draw hinted outlines for a single-channel surface.
-use crate::text::pixel_metrics::painted_hints;
-use skrifa::{
-    FontRef, GlyphId, MetadataProvider,
-    instance::NormalizedCoord,
-    outline::{DrawSettings, HintingInstance, OutlinePen},
-};
+use skrifa::{DrawMemory, GlyphId, PathSink, ScalerFont};
+use std::sync::Arc;
 use swash::zeno::{Point, Verb};
 
 #[derive(Default)]
 pub(super) struct Gray {
-    instances: Vec<(usize, u32, Option<HintingInstance>)>,
+    instances: Vec<(usize, u32, Option<Arc<ScalerFont>>)>,
     pen: Pen,
 }
 
@@ -34,20 +30,10 @@ impl Gray {
         {
             return None;
         }
-        let src = font.source(index).ok()?;
-        let face = FontRef::from_index(&src.data, src.collection_index()).ok()?;
-        let glyphs = face.outline_glyphs();
         let pos = if let Some(pos) = hit {
             pos
         } else {
-            let coords = font
-                .normalized_coords(index)
-                .unwrap_or_default()
-                .iter()
-                .copied()
-                .map(NormalizedCoord::from_bits)
-                .collect::<Vec<_>>();
-            let instance = painted_hints(&face, size, &coords);
+            let instance = font.scaler(index, size);
             if self.instances.len() >= 4 {
                 self.instances.remove(0);
             }
@@ -57,9 +43,9 @@ impl Gray {
         let instance = self.instances[pos].2.as_ref()?;
         self.pen.points.clear();
         self.pen.verbs.clear();
-        glyphs
-            .get(GlyphId::new(u32::from(gid)))?
-            .draw(DrawSettings::hinted(instance, false), &mut self.pen)
+        instance
+            .outline(GlyphId::new(u32::from(gid)))?
+            .draw(DrawMemory::Scratch, &mut self.pen)
             .ok()?;
         Some((&self.pen.points, &self.pen.verbs))
     }
@@ -70,7 +56,7 @@ struct Pen {
     points: Vec<Point>,
     verbs: Vec<Verb>,
 }
-impl OutlinePen for Pen {
+impl PathSink for Pen {
     fn move_to(&mut self, x: f32, y: f32) {
         self.points.push(Point::new(x, y));
         self.verbs.push(Verb::MoveTo);

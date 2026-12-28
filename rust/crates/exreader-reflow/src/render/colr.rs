@@ -9,7 +9,7 @@ use skrifa::color::{Brush, ColorPainter, CompositeMode, Extend, PaintError, Tran
 use skrifa::raw::{TableProvider, types::BoundingBox};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
-mod validate;
+pub(crate) mod validate;
 
 fn invalid() -> Error {
     Error::new(Status::Font, "Malformed COLR paint graph")

@@ -9,7 +9,7 @@
 //! whitespace-only, and box/image-only pages still render normally, while
 //! visible text glyphs return [`Status::Font`] instead of producing a blank image.
 
-mod colr;
+pub(crate) mod colr;
 mod coverage;
 mod gray;
 mod svg;

@@ -3,28 +3,22 @@
 //! an embedded bitmap when the face has a strike for the size, otherwise the
 //! grid-fitted outline. Positioning deltas keep their unrounded scale.
 use super::{
-    FontSet, GLYPH_HIDDEN, MAX_SHAPE_CACHE_ENTRIES, Result, ShapedGlyph, embolden_strength,
-    read_be_u16,
+    FontInput, FontSet, GLYPH_HIDDEN, MAX_SHAPE_CACHE_ENTRIES, Result, ShapedGlyph,
+    embolden_strength, read_be_u16,
 };
 use exreader_core::error::Error;
 use skrifa::{
-    FontRef, GlyphId, MetadataProvider, Tag,
+    DrawMemory, Font, FontRef, GlyphId, HintOptions, MetadataProvider, PathSink, ScalerFont, Tag,
+    font::{Blob, TableFunction},
     instance::{LocationRef, NormalizedCoord, Size},
-    outline::{
-        DrawSettings, Engine, HintingInstance, HintingOptions, OutlineGlyphCollection, OutlinePen,
-        SmoothMode, Target,
-    },
+    outline::{DrawSettings, OutlinePen},
     raw::{
         TableProvider,
-        tables::bitmap::{
-            BitmapContent, BitmapDataFormat, BitmapLocation, BitmapMetrics, BitmapSize,
-            IndexSubtable,
-        },
+        tables::bitmap::{BitmapContent, BitmapDataFormat, BitmapMetrics, BitmapSize},
         tables::glyf::{CompositeGlyphFlags, Glyph},
-        types::GlyphId16,
     },
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 /// Components read for one glyph, including nested composites.
 const MAX_BITMAP_PARTS: u32 = 256;
@@ -75,16 +69,18 @@ enum Program {
     Postscript,
 }
 
-struct Scaler {
-    key: (usize, u32),
-    hint: Option<HintingInstance>,
-}
+type ScalerKey = (usize, u32);
+
+/// Sizes of fonts which are measured or painted at the same time.
+const MAX_SCALERS: usize = 4;
 
 // Faces (including their collection index and variation instance) are
-// immutable for the lifetime of this font set. Keep just one active scaler.
+// immutable for the lifetime of this font set.
 #[derive(Default)]
 pub(super) struct Widths {
-    scaler: Option<Scaler>,
+    scalers: Vec<(ScalerKey, Option<Arc<ScalerFont>>)>,
+    /// Faces which share their automatic rules between all sizes.
+    automatic: HashMap<usize, Font>,
     advances: HashMap<(usize, u32, u32, bool), f32>,
     columns: HashMap<(usize, u32, u32), Option<ColumnGlyph>>,
     origins: HashMap<(usize, u32), bool>,
@@ -100,19 +96,71 @@ pub(crate) struct ColumnGlyph {
 }
 
 impl Widths {
-    fn hints(
-        &mut self,
-        key: (usize, u32),
-        create: impl FnOnce() -> Option<HintingInstance>,
-    ) -> Option<&HintingInstance> {
-        if self.scaler.as_ref().is_none_or(|s| s.key != key) {
-            self.scaler = Some(Scaler {
-                key,
-                hint: create(),
-            });
+    fn scaler(&mut self, index: usize, face: &Face<'_>, size: f32) -> Option<Arc<ScalerFont>> {
+        let key = (index, size.to_bits());
+        if let Some(at) = self.scalers.iter().position(|(own, _)| *own == key) {
+            return self.scalers[at].1.clone();
         }
-        self.scaler.as_ref()?.hint.as_ref()
+        let scaler = self.create_scaler(index, face, size).map(Arc::new);
+        if self.scalers.len() >= MAX_SCALERS {
+            self.scalers.remove(0);
+        }
+        self.scalers.push((key, scaler.clone()));
+        scaler
     }
+
+    /// Grid fitting used to paint a face at one character size.
+    fn create_scaler(&mut self, index: usize, face: &Face<'_>, size: f32) -> Option<ScalerFont> {
+        let ppem = scaled_size(&face.font, size);
+        let varied = |font: Font| {
+            (font.instance_builder())
+                .normalized_coords(face.coords.iter().copied())
+                .build()
+        };
+        let (font, options) = if program(&face.font) == Program::Automatic {
+            // Only mapped glyphs are fitted by the rules of their script, and
+            // glyphs which are the result of a substitution are not.
+            let known = self.automatic.get(&index).cloned();
+            let font = if let Some(font) = known {
+                font
+            } else {
+                let font = varied(replaced(face.input, vec![(*b"GSUB", Vec::new())])?);
+                self.automatic.insert(index, font.clone());
+                font
+            };
+            (font, HintOptions::auto())
+        } else {
+            let policy = smoothing(&face.font, ppem);
+            let font = varied(replaced(face.input, vec![(*b"gasp", policy)])?);
+            (font, HintOptions::interpreter())
+        };
+        let scaler = ScalerFont::hinted(font, ppem, options);
+        scaler.hinting_error().is_none().then_some(scaler)
+    }
+
+    fn moves_origins(&mut self, index: usize, face: &Face<'_>, size: f32) -> bool {
+        if program(&face.font) != Program::Bytecode {
+            return false;
+        }
+        let key = (index, size.to_bits());
+        if let Some(&moves) = self.origins.get(&key) {
+            return moves;
+        }
+        if self.origins.len() >= MAX_SHAPE_CACHE_ENTRIES {
+            self.origins.clear();
+        }
+        let moves = hints_origins(face, scaled_size(&face.font, size)).unwrap_or(false);
+        self.origins.insert(key, moves);
+        moves
+    }
+}
+
+/// A face as the scalers read it.
+struct Face<'a> {
+    input: &'a FontInput,
+    font: FontRef<'a>,
+    /// Empty at the default location.
+    coords: Vec<NormalizedCoord>,
 }
 
 /// Bounds of all control points, as an outline reports its control box.
@@ -133,7 +181,7 @@ impl Bounds {
         }
     }
 }
-impl OutlinePen for Bounds {
+impl PathSink for Bounds {
     fn move_to(&mut self, x: f32, y: f32) {
         self.add(x, y);
     }
@@ -148,6 +196,24 @@ impl OutlinePen for Bounds {
         self.add(ax, ay);
         self.add(bx, by);
         self.add(x, y);
+    }
+    fn close(&mut self) {}
+}
+
+/// Draws an unhinted outline into the same bounds.
+struct Pen<'a>(&'a mut Bounds);
+impl OutlinePen for Pen<'_> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.move_to(x, y);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.line_to(x, y);
+    }
+    fn quad_to(&mut self, a: f32, b: f32, x: f32, y: f32) {
+        self.0.quad_to(a, b, x, y);
+    }
+    fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+        self.0.curve_to(ax, ay, bx, by, x, y);
     }
     fn close(&mut self) {}
 }
@@ -180,13 +246,10 @@ fn square(strike: &BitmapSize) -> bool {
     strike.ppem_x() == strike.ppem_y() && strike.ppem_y() != 0
 }
 
-/// Character sizes with embedded bitmaps, or None for color strikes,
-/// which are scaled to any size.
-pub(super) fn strike_sizes(font: &FontRef<'_>) -> Option<Arc<[u8]>> {
-    if length(font, *b"CBLC") != 0 || length(font, *b"sbix") != 0 {
-        return None;
-    }
-    Some(font.eblc().map_or_else(
+/// Character sizes with embedded bitmaps. Color strikes are scaled to any
+/// size, and the metrics are those of the outlines.
+pub(super) fn strike_sizes(font: &FontRef<'_>) -> Arc<[u8]> {
+    font.eblc().map_or_else(
         |_| Arc::default(),
         |table| {
             let sizes = table.bitmap_sizes().iter();
@@ -195,7 +258,7 @@ pub(super) fn strike_sizes(font: &FontRef<'_>) -> Option<Arc<[u8]>> {
                 .map(BitmapSize::ppem_y)
                 .collect()
         },
-    ))
+    )
 }
 
 fn strike(font: &FontRef<'_>, size: f32) -> Option<BitmapSize> {
@@ -208,15 +271,41 @@ fn strike(font: &FontRef<'_>, size: f32) -> Option<BitmapSize> {
         .copied()
 }
 
-/// Ascent and descent of a face without outlines, at the smallest strike which
+/// The strike of a face without outlines, which is the smallest one that
 /// covers the size or else the largest one.
-fn bitmap_line(font: &FontRef<'_>, size: f32) -> Option<(f32, f32)> {
-    let sizes = font.cblc().ok()?.bitmap_sizes();
-    let ppem = |s: &BitmapSize| f32::from(s.ppem_y());
-    let used = || sizes.iter().filter(|s| s.ppem_y() > 0);
-    let strike = (used().filter(|s| ppem(s) >= size))
+fn color_strike(font: &FontRef<'_>, size: f32) -> Option<BitmapSize> {
+    let table = font.cblc().ok()?;
+    let used = || table.bitmap_sizes().iter().filter(|s| s.ppem_y() > 0);
+    let strike = (used().filter(|s| f32::from(s.ppem_y()) >= size))
         .min_by_key(|s| s.ppem_y())
         .or_else(|| used().max_by_key(|s| s.ppem_y()))?;
+    Some(*strike)
+}
+
+/// Offset of an image from the column axis and pen. Images without vertical
+/// metrics are centered.
+fn color_origin(font: &FontRef<'_>, gid: GlyphId, size: f32, height: f32) -> Option<[f32; 2]> {
+    let strike = color_strike(font, size)?;
+    let location = strike.location(font.cblc().ok()?.offset_data(), gid).ok()?;
+    if location.is_empty() {
+        return None;
+    }
+    let scale = size / f32::from(strike.ppem_y());
+    Some(match font.cbdt().ok()?.data(&location).ok()?.metrics {
+        BitmapMetrics::Big(m) => [
+            f32::from(i16::from(m.vert_bearing_x()) - i16::from(m.hori_bearing_x())) * scale,
+            -f32::from(i16::from(m.vert_bearing_y()) + i16::from(m.hori_bearing_y())) * scale,
+        ],
+        BitmapMetrics::Small(m) => [
+            -(f32::from(m.bearing_x()) + f32::from(m.width()) / 2.) * scale,
+            -f32::from(m.bearing_y()) * scale - (height - f32::from(m.height()) * scale) / 2.,
+        ],
+    })
+}
+
+/// Ascent and descent of a face without outlines.
+fn bitmap_line(font: &FontRef<'_>, size: f32) -> Option<(f32, f32)> {
+    let strike = color_strike(font, size)?;
     let line = &strike.hori;
     let (above, below) = (line.max_before_bl(), line.min_after_bl());
     let pixels = i16::from(strike.ppem_y());
@@ -232,7 +321,7 @@ fn bitmap_line(font: &FontRef<'_>, size: f32) -> Option<(f32, f32)> {
     } else {
         descent
     };
-    let scale = size / ppem(strike);
+    let scale = size / f32::from(strike.ppem_y());
     Some((f32::from(ascent) * scale, f32::from(-descent) * scale))
 }
 
@@ -249,22 +338,6 @@ fn scaled_size(font: &FontRef<'_>, size: f32) -> f32 {
     }
 }
 
-fn locate(font: &FontRef<'_>, strike: &BitmapSize, gid: GlyphId) -> Option<BitmapLocation> {
-    let table = font.eblc().ok()?.offset_data();
-    let mut location = strike.location(table, gid).ok()?;
-    let list = strike.index_subtable_list(table).ok()?;
-    let record = list.index_subtable_records().iter().find(|r| {
-        (r.first_glyph_index()..=r.last_glyph_index())
-            .contains(&GlyphId16::new(gid.to_u32() as u16))
-    })?;
-    // The table reader leaves the offsets of a sparse index relative to
-    // the images of its subtable.
-    if let IndexSubtable::Format4(sparse) = record.index_subtable(list.offset_data()).ok()? {
-        location.data_offset += sparse.image_data_offset() as usize;
-    }
-    Some(location)
-}
-
 fn embedded(font: &FontRef<'_>, strike: &BitmapSize, gid: GlyphId) -> Option<Embedded> {
     embedded_part(font, strike, gid, &mut { MAX_BITMAP_PARTS })
 }
@@ -279,7 +352,11 @@ fn embedded_part(
     if !matches!(strike.bit_depth(), 1 | 2 | 4 | 8) {
         return None;
     }
-    let location = locate(font, strike, gid).filter(|at| !at.is_empty())?;
+    let table = font.eblc().ok()?.offset_data();
+    let location = strike.location(table, gid).ok()?;
+    if location.is_empty() {
+        return None;
+    }
     let source = font.ebdt().ok()?.data(&location).ok()?;
     let (height, width, left, top, advance, vertical) = match source.metrics {
         BitmapMetrics::Small(m) => (
@@ -348,51 +425,56 @@ fn embedded_part(
     })
 }
 
-/// Whether the font asks for symmetric smoothing at a pixel size. Programs
-/// can query this and choose heavier horizontal stems.
-fn symmetric(font: &FontRef<'_>, ppem: f32) -> bool {
-    font.gasp().map_or(true, |table| {
-        table
-            .gasp_ranges()
-            .iter()
-            .find(|range| ppem <= f32::from(range.range_max_ppem()))
-            .is_none_or(|range| range.range_gasp_behavior().bits() & 8 != 0)
-    })
+/// A table inside of the bytes of a font.
+struct Table(Arc<Vec<u8>>, Range<usize>);
+
+impl AsRef<[u8]> for Table {
+    fn as_ref(&self) -> &[u8] {
+        self.0.get(self.1.clone()).unwrap_or_default()
+    }
 }
 
-fn instance(
-    font: &FontRef<'_>,
-    glyphs: &OutlineGlyphCollection<'_>,
-    size: f32,
-    coords: &[NormalizedCoord],
-    automatic: bool,
-) -> Option<HintingInstance> {
-    let options = HintingOptions {
-        engine: if automatic {
-            Engine::Auto(None)
-        } else {
-            Engine::Interpreter
-        },
-        target: Target::Smooth {
-            mode: SmoothMode::Normal,
-            symmetric_rendering: symmetric(font, size),
-            // Programs move points vertically only, even in a glyph which
-            // requests otherwise. Advances stay linear.
-            preserve_linear_metrics: !automatic,
-        },
+/// The font of a source with some of its tables replaced.
+fn replaced(source: &FontInput, tables: Vec<([u8; 4], Vec<u8>)>) -> Option<Font> {
+    let font = FontRef::from_index(&source.data, source.collection_index()).ok()?;
+    let mut found = HashMap::new();
+    for record in font.table_directory().table_records() {
+        let start = record.offset() as usize;
+        let range = start..start.checked_add(record.length() as usize)?;
+        found
+            .entry(record.tag())
+            .or_insert_with(|| (Arc::clone(&source.data), range));
+    }
+    for (tag, bytes) in tables {
+        let range = 0..bytes.len();
+        found.insert(Tag::new(&tag), (Arc::new(bytes), range));
+    }
+    let table = move |tag| {
+        let (data, range) = found.get(&tag)?;
+        Some(Blob::Shared(Arc::new(Table(
+            Arc::clone(data),
+            range.clone(),
+        ))))
     };
-    HintingInstance::new(glyphs, Size::new(size), LocationRef::new(coords), options).ok()
+    Font::new(TableFunction::new(Arc::new(table)), 0)
 }
 
-/// Grid fitting used to paint a face at one character size.
-pub(crate) fn painted_hints(
-    font: &FontRef<'_>,
-    size: f32,
-    coords: &[NormalizedCoord],
-) -> Option<HintingInstance> {
-    let glyphs = font.outline_glyphs();
-    let automatic = program(font) == Program::Automatic && !glyphs.require_interpreter();
-    instance(font, &glyphs, scaled_size(font, size), coords, automatic)
+/// Programs can ask whether both directions are smoothed, and choose heavier
+/// horizontal stems. They always run, even if a font wants no grid fitting.
+fn smoothing(font: &FontRef<'_>, ppem: f32) -> Vec<u8> {
+    let ppem = ppem.round();
+    let own = font.gasp().ok().filter(|table| table.version() >= 1);
+    let range = own.as_ref().and_then(|table| {
+        (table.gasp_ranges().iter()).find(|range| ppem <= f32::from(range.range_max_ppem()))
+    });
+    let symmetric = range.map_or_else(
+        || {
+            let maxp = font.maxp().ok();
+            ppem > 20. || maxp.and_then(|t| t.max_size_of_instructions()) == Some(0)
+        },
+        |range| range.range_gasp_behavior().bits() & 8 != 0,
+    );
+    vec![0, 1, 0, 1, 255, 255, 0, 4 | (u8::from(symmetric) << 3)]
 }
 
 pub(super) fn vertical_units(
@@ -404,8 +486,8 @@ pub(super) fn vertical_units(
         .vvar()
         .ok()
         .filter(|_| !coords.is_empty())
-        .and_then(|t| t.advance_height_delta(gid, coords).ok())
-        .map_or(0., |d| d.to_i32() as f32);
+        .and_then(|t| t.advance_delta(gid, coords))
+        .map_or(0., |d| ((d.to_bits() + 0x8000) >> 16) as f32);
     Some(f32::from(font.vmtx().ok()?.advance(gid)?) + delta)
 }
 
@@ -413,9 +495,9 @@ pub(super) fn vertical_units(
 /// mode. Only then the origins of a glyph are hinted as well. A font with the
 /// same programs and one empty shape, whose origin lies between two pixels,
 /// shows this by its bearing.
-fn hints_origins(font: &FontRef<'_>, size: f32) -> Option<bool> {
-    let table = |tag| Some(font.table_data(Tag::new(tag))?.as_bytes().to_vec());
-    let units = font.head().ok()?.units_per_em();
+fn hints_origins(face: &Face<'_>, size: f32) -> Option<bool> {
+    let table = |tag| Some(face.font.table_data(Tag::new(tag))?.as_bytes().to_vec());
+    let units = face.font.head().ok()?.units_per_em();
     let bearing = (f32::from(units) / size / 2.) as i16;
     let mut head = table(b"head")?;
     head.get_mut(50..52)?.fill(0);
@@ -429,97 +511,96 @@ fn hints_origins(font: &FontRef<'_>, size: f32) -> Option<bool> {
     let mut glyf = vec![0; 18];
     (glyf[1], glyf[11]) = (1, 2);
     glyf[14..17].fill(0x31);
-    let tables = [
-        (b"cvt ", table(b"cvt ").unwrap_or_default()),
-        (b"fpgm", table(b"fpgm").unwrap_or_default()),
-        (b"glyf", glyf),
-        (b"head", head),
-        (b"hhea", hhea),
-        (b"hmtx", hmtx),
-        (b"loca", vec![0, 0, 0, 9]),
-        (b"maxp", maxp),
-        (b"prep", table(b"prep").unwrap_or_default()),
+    let tables = vec![
+        (*b"gasp", smoothing(&face.font, size)),
+        (*b"glyf", glyf),
+        (*b"head", head),
+        (*b"hhea", hhea),
+        (*b"hmtx", hmtx),
+        (*b"loca", vec![0, 0, 0, 9]),
+        (*b"maxp", maxp),
     ];
-    let mut data = vec![0, 1, 0, 0, 0, tables.len() as u8, 0, 0, 0, 0, 0, 0];
-    let mut at = data.len() + 16 * tables.len();
-    for (tag, bytes) in &tables {
-        data.extend_from_slice(*tag);
-        for value in [0, at, bytes.len()] {
-            data.extend((value as u32).to_be_bytes());
-        }
-        at += bytes.len();
-    }
-    data.extend(tables.iter().flat_map(|(_, bytes)| bytes));
-
-    let probe = FontRef::new(&data).ok()?;
-    let glyphs = probe.outline_glyphs();
-    let options = HintingOptions {
-        engine: Engine::Interpreter,
-        target: Target::Smooth {
-            mode: SmoothMode::Normal,
-            symmetric_rendering: symmetric(font, size),
-            preserve_linear_metrics: false,
-        },
-    };
-    let hint =
-        HintingInstance::new(&glyphs, Size::new(size), LocationRef::default(), options).ok()?;
-    let settings = DrawSettings::hinted(&hint, false);
-    let drawn = glyphs
-        .get(GlyphId::new(0))?
-        .draw(settings, &mut Bounds::default());
-    Some(drawn.ok()?.lsb?.fract() == 0.)
+    let font = replaced(face.input, tables)?;
+    let probe = ScalerFont::hinted(font, size, HintOptions::interpreter());
+    let drawn = (probe.outline(GlyphId::new(0))?)
+        .draw(DrawMemory::Scratch, &mut Bounds::default())
+        .ok()?;
+    Some(drawn.x_bearing?.fract() == 0.)
 }
 
-/// The height of a glyph whose origins above and below the outline are each
-/// rounded to a pixel. Composite glyphs without a program
-/// only round their height, unless they take the metrics of a component.
-fn programmed_height(font: &FontRef<'_>, mut gid: GlyphId, size: f32) -> Option<f32> {
+/// The glyph whose metrics a glyph uses. The flag tells whether its origins
+/// are hinted, which needs a program in a composite glyph.
+fn metrics_owner(font: &FontRef<'_>, gid: GlyphId) -> Option<(GlyphId, bool)> {
     let (loca, glyf) = (font.loca(None).ok()?, font.glyf().ok()?);
-    let mut glyph = loca.get_glyf(gid, &glyf).ok()??;
+    let mut owner = gid;
     for _ in 0..8 {
-        let Glyph::Composite(composite) = &glyph else {
+        let Some(Glyph::Composite(glyph)) = loca.get_glyf(owner, &glyf).ok()? else {
             break;
         };
         let mut programmed = false;
         let mut source = None;
-        for (component, flags) in composite.component_glyphs_and_flags() {
+        for (component, flags) in glyph.component_glyphs_and_flags() {
             programmed |= flags.contains(CompositeGlyphFlags::WE_HAVE_INSTRUCTIONS);
             if flags.contains(CompositeGlyphFlags::USE_MY_METRICS) {
                 source = Some(component);
             }
         }
-        let Some(source) = source else {
-            if programmed {
-                break;
-            }
-            return None;
-        };
-        gid = source.into();
-        glyph = loca.get_glyf(gid, &glyf).ok()??;
+        match source {
+            Some(source) => owner = source,
+            None => return Some((owner, programmed)),
+        }
     }
-    let vmtx = font.vmtx().ok()?;
-    let units = i64::from(font.head().ok()?.units_per_em().max(1));
-    let scale = (((size * 64.).round() as i64) << 16) / units;
-    let pixels = |y: i64| {
-        let scaled = ((y.abs() * scale + 0x8000) >> 16) * y.signum();
-        ((scaled + 32) >> 6) as f32
+    Some((owner, true))
+}
+
+/// Scale design units with a 16.16 factor, away from zero at halves.
+fn scale_units(units: i64, factor: i64) -> i64 {
+    ((units.abs() * factor + 0x8000) >> 16) * units.signum()
+}
+
+/// The hinted origins above and below a glyph in 26.6 pixels. There are none
+/// if they stay where the font has them.
+fn hinted_origins(font: &FontRef<'_>, gid: GlyphId, factor: i64) -> Option<[i64; 2]> {
+    let (owner, true) = metrics_owner(font, gid)? else {
+        return None;
     };
-    let top = i64::from(glyph.y_max()) + i64::from(vmtx.side_bearing(gid)?);
-    Some(pixels(top) - pixels(top - i64::from(vmtx.advance(gid)?)))
+    let glyph = (font.loca(None).ok()?)
+        .get_glyf(owner, &font.glyf().ok()?)
+        .ok()??;
+    let vmtx = font.vmtx().ok()?;
+    let top = i64::from(glyph.y_max()) + i64::from(vmtx.side_bearing(owner)?);
+    let bottom = top - i64::from(vmtx.advance(owner)?);
+    Some([top, bottom].map(|y| (scale_units(y, factor) + 32) & !63))
+}
+
+/// The factor from design units to 26.6 pixels.
+fn factor(font: &FontRef<'_>, ppem: f32) -> i64 {
+    let units = font.head().map_or(1, |head| head.units_per_em().max(1));
+    (f64::from(ppem) * 64. * 65536. / f64::from(units)).round() as i64
 }
 
 impl FontSet {
-    fn pixel_font(&self, index: usize) -> Option<(FontRef<'_>, Vec<NormalizedCoord>)> {
-        let source = self.source(index).ok()?;
-        let font = FontRef::from_index(&source.data, source.collection_index()).ok()?;
-        let coords = self
-            .normalized_coords(index)
-            .unwrap_or_default()
-            .iter()
-            .copied()
+    fn pixel_font(&self, index: usize) -> Option<Face<'_>> {
+        let input = self.source(index).ok()?;
+        let font = FontRef::from_index(&input.data, input.collection_index()).ok()?;
+        let coords = self.normalized_coords(index).unwrap_or_default();
+        let varied = coords.iter().any(|&coord| coord != 0);
+        let coords = (coords.iter().copied())
+            .filter(|_| varied)
             .map(NormalizedCoord::from_bits)
             .collect();
-        Some((font, coords))
+        Some(Face {
+            input,
+            font,
+            coords,
+        })
+    }
+
+    /// Grid fitting used to paint a face at one character size.
+    pub(crate) fn scaler(&self, index: usize, size: f32) -> Option<Arc<ScalerFont>> {
+        let face = self.pixel_font(index)?;
+        let mut caches = self.caches.lock().ok()?;
+        caches.line_widths.scaler(index, &face, size)
     }
 
     /// The size of outlines painted together with a strike, or else the
@@ -540,7 +621,7 @@ impl FontSet {
     pub(crate) fn line_metrics(&self, index: usize, size: f32) -> Result<(f32, f32)> {
         let m = self.metrics(index)?;
         if (self.faces.get(index)).is_some_and(|face| face.decorations.bitmap_only)
-            && let Some((font, _)) = self.pixel_font(index)
+            && let Some(Face { font, .. }) = self.pixel_font(index)
             && let Some(line) = bitmap_line(&font, size)
         {
             return Ok(line);
@@ -564,7 +645,7 @@ impl FontSet {
         if !self.fits_pixels(index) {
             return None;
         }
-        let (font, _) = self.pixel_font(index)?;
+        let font = self.pixel_font(index)?.font;
         embedded(&font, &strike(&font, size)?, GlyphId::new(glyph))
     }
 
@@ -585,9 +666,10 @@ impl FontSet {
         if !self.fits_pixels(index) {
             return Ok(());
         }
-        let Some((font, coords)) = self.pixel_font(index) else {
+        let Some(face) = self.pixel_font(index) else {
             return Ok(());
         };
+        let (font, coords) = (&face.font, &face.coords);
         let Some(count) = font.hhea().ok().map(|t| t.number_of_h_metrics()) else {
             return Ok(());
         };
@@ -597,9 +679,9 @@ impl FontSet {
         ) else {
             return Ok(());
         };
-        let design = font.glyph_metrics(Size::unscaled(), LocationRef::new(&coords));
+        let design = font.glyph_metrics(Size::unscaled(), LocationRef::new(coords));
         let scale = size / self.metrics(index)?.units_per_em.max(1.);
-        let mut painted = Painted::new(self, index, size, bold, &font, &coords);
+        let mut painted = Painted::new(self, index, size, bold, &face);
         let mut pen = 0.;
         let mut base = None;
         for g in glyphs {
@@ -632,26 +714,6 @@ impl FontSet {
         Ok(())
     }
 
-    fn moves_origins(&self, index: usize, font: &FontRef<'_>, size: f32) -> bool {
-        if program(font) != Program::Bytecode {
-            return false;
-        }
-        let key = (index, size.to_bits());
-        let Ok(mut caches) = self.caches.lock() else {
-            return false;
-        };
-        let origins = &mut caches.line_widths.origins;
-        if let Some(&moves) = origins.get(&key) {
-            return moves;
-        }
-        if origins.len() >= MAX_SHAPE_CACHE_ENTRIES {
-            origins.clear();
-        }
-        let moves = hints_origins(font, size).unwrap_or(false);
-        origins.insert(key, moves);
-        moves
-    }
-
     /// Advance along a vertical column, before positioning adjustments.
     /// Faces without vertical metrics advance by the character size.
     pub(super) fn painted_height(
@@ -664,17 +726,19 @@ impl FontSet {
         if !self.fits_pixels(index) {
             return None;
         }
-        let (font, coords) = self.pixel_font(index)?;
+        let face = self.pixel_font(index)?;
+        let (font, coords) = (&face.font, &face.coords);
         let vertical = font.vhea().is_ok() && font.vmtx().is_ok();
         if !vertical {
             return Some(quantized(size));
         }
         let gid = GlyphId::new(glyph);
-        let scale = scaled_size(&font, size) / self.metrics(index).ok()?.units_per_em.max(1.);
-        if let Some(image) = strike(&font, size).and_then(|s| embedded(&font, &s, gid)) {
+        let ppem = scaled_size(font, size);
+        let scale = ppem / self.metrics(index).ok()?.units_per_em.max(1.);
+        if let Some(image) = strike(font, size).and_then(|s| embedded(font, &s, gid)) {
             // Small bitmap metrics have no vertical advance of their own.
             let advance = match image.vertical[2] {
-                0 => quantized(vertical_units(&font, gid, &coords)? * scale).round(),
+                0 => quantized(vertical_units(font, gid, coords)? * scale).round(),
                 advance => advance as f32,
             };
             let weight = if bold && advance != 0. {
@@ -684,14 +748,16 @@ impl FontSet {
             };
             return Some(advance + weight);
         }
-        let ppem = scaled_size(&font, size);
-        let programmed = coords.is_empty() && self.moves_origins(index, &font, ppem);
-        let advance = programmed
-            .then(|| programmed_height(&font, gid, ppem))
+        let moved = coords.is_empty()
+            && (self.caches.lock().ok()?.line_widths).moves_origins(index, &face, size);
+        let origins = moved
+            .then(|| hinted_origins(font, gid, factor(font, ppem)))
             .flatten();
-        let advance = match advance {
-            Some(advance) => advance,
-            None => quantized(vertical_units(&font, gid, &coords)? * scale).round(),
+        let advance = if let Some([top, bottom]) = origins {
+            (top - bottom) as f32 / 64.
+        } else {
+            let owner = metrics_owner(font, gid).map_or(gid, |owner| owner.0);
+            quantized(vertical_units(font, owner, coords)? * scale).round()
         };
         Some(if bold && advance != 0. {
             advance + embolden_strength(size)
@@ -703,7 +769,19 @@ impl FontSet {
     /// Metrics of an upright glyph from its vertical and horizontal bearings.
     pub(crate) fn column_glyph(&self, index: usize, glyph: u32, size: f32) -> Option<ColumnGlyph> {
         if !self.fits_pixels(index) {
-            return None;
+            let Face { font, coords, .. } = self.pixel_font(index)?;
+            let gid = GlyphId::new(glyph);
+            let units = font
+                .vhea()
+                .ok()
+                .and_then(|_| vertical_units(&font, gid, &coords));
+            let upem = self.metrics(index).ok()?.units_per_em.max(1.);
+            let height = units.map_or(size, |units| units * size / upem);
+            return Some(ColumnGlyph {
+                origin: color_origin(&font, gid, size, height)?,
+                // No blank space is taken from images.
+                ink: [0., f32::INFINITY],
+            });
         }
         let key = (index, size.to_bits(), glyph);
         let mut caches = self.caches.lock().ok()?;
@@ -726,32 +804,30 @@ impl FontSet {
         glyph: u32,
         size: f32,
     ) -> Option<ColumnGlyph> {
-        let (font, coords) = self.pixel_font(index)?;
+        let face = self.pixel_font(index)?;
+        let (font, coords) = (&face.font, &face.coords);
         let gid = GlyphId::new(glyph);
-        if let Some(image) = strike(&font, size).and_then(|s| embedded(&font, &s, gid)) {
+        if let Some(image) = strike(font, size).and_then(|s| embedded(font, &s, gid)) {
             let [x, y, _] = image.vertical;
             return Some(ColumnGlyph {
                 origin: [(x - image.left) as f32, -(y + image.top) as f32],
                 ink: [y as f32, y as f32 + image.height as f32],
             });
         }
-        let kind = program(&font);
-        let ppem = scaled_size(&font, size);
+        let kind = program(font);
+        let ppem = scaled_size(font, size);
         let glyphs = font.outline_glyphs();
         let outline = glyphs.get(gid)?;
+        let moved = coords.is_empty() && cache.moves_origins(index, &face, size);
         let mut bounds = Bounds::default();
-        let hint = cache.hints((index, size.to_bits()), || {
-            instance(&font, &glyphs, ppem, &coords, kind == Program::Automatic)
+        let drawn = cache.scaler(index, &face, size).and_then(|scaler| {
+            let outline = scaler.outline(gid)?;
+            outline.draw(DrawMemory::Scratch, &mut bounds).ok()
         });
-        let hinted = hint.is_some_and(|hint| {
-            outline
-                .draw(DrawSettings::hinted(hint, false), &mut bounds)
-                .is_ok()
-        });
-        if !hinted {
+        if drawn.is_none() {
             bounds = Bounds::default();
-            let settings = DrawSettings::unhinted(Size::new(ppem), LocationRef::new(&coords));
-            outline.draw(settings, &mut bounds).ok()?;
+            let settings = DrawSettings::unhinted(Size::new(ppem), LocationRef::new(coords));
+            outline.draw(settings, &mut Pen(&mut bounds)).ok()?;
         }
         // All further metrics are 26.6 integers, as in the glyph loader.
         let fixed = |v: f32| (v * 64.).round() as i32;
@@ -760,20 +836,25 @@ impl FontSet {
             fixed(bounds.min[1]),
             fixed(bounds.max[1]),
         );
-        let upem = self.metrics(index).ok()?.units_per_em.max(1.);
         // The loader converts with a 16.16 scale in both directions.
-        let factor = (f64::from(ppem) * 64. * 65536. / f64::from(upem)).round() as i64;
-        let scale = |units: i32| ((i64::from(units) * factor + 0x8000) >> 16) as i32;
+        let factor = factor(font, ppem);
+        let scale = |units: i32| scale_units(i64::from(units), factor) as i32;
+        let units = |v: i32| {
+            let half = factor / 2;
+            let whole = ((i64::from(v.abs()) << 16) + half) / factor;
+            i32::from((whole * i64::from(v.signum())) as i16)
+        };
+        let (owner, programmed) = metrics_owner(font, gid).unwrap_or((gid, false));
         let width = font
-            .glyph_metrics(Size::unscaled(), LocationRef::new(&coords))
-            .advance_width(gid)
+            .glyph_metrics(Size::unscaled(), LocationRef::new(coords))
+            .advance_width(owner)
             .map_or(0, |w| w.round() as i32);
         let mut design = Bounds::default();
         glyphs
             .get(gid)?
             .draw(
-                DrawSettings::unhinted(Size::unscaled(), LocationRef::new(&coords)),
-                &mut design,
+                DrawSettings::unhinted(Size::unscaled(), LocationRef::new(coords)),
+                &mut Pen(&mut design),
             )
             .ok()?;
         let high = design.max[1].round() as i32;
@@ -809,25 +890,33 @@ impl FontSet {
                 )
             }
             Program::Bytecode => {
+                let origins = moved.then(|| hinted_origins(font, gid, factor)).flatten();
                 let above = bearing.map_or_else(
-                    || {
-                        let units = |v: i32| (((i64::from(v) << 16) + factor / 2) / factor) as i32;
-                        scale((line() - units(top - bottom)) / 2)
-                    },
-                    |b| scale(high + b) - top,
+                    || (line() - units(top - bottom)) / 2,
+                    |b| units(origins.map_or(scale(high + b), |[y, _]| y as i32) - top),
                 );
-                (left - scale(width) / 2, above)
+                let hinted = drawn
+                    .filter(|_| moved && programmed)
+                    .and_then(|metrics| metrics.h_advance);
+                let width = hinted.map_or_else(|| scale(width), fixed);
+                (left - width / 2, scale(above))
             }
             Program::Postscript => {
                 let above = bearing.map_or_else(
                     || {
+                        // Only the depth below the baseline counts, unless the
+                        // whole glyph is there.
                         let mut height = top - bottom;
                         if top > 0 {
                             height -= top;
                         } else if height < top {
                             height = top;
                         }
-                        (height * 12 / 10 - height) / 2
+                        let line = match scale(line()) {
+                            0 => height * 12 / 10,
+                            line => line,
+                        };
+                        (line - height) / 2
                     },
                     scale,
                 );
@@ -846,9 +935,7 @@ impl FontSet {
 /// Lazily prepared scaler for the advances of one run.
 struct Painted<'a> {
     fonts: &'a FontSet,
-    font: &'a FontRef<'a>,
-    coords: &'a [NormalizedCoord],
-    outlines: Option<OutlineGlyphCollection<'a>>,
+    face: &'a Face<'a>,
     strike: Option<BitmapSize>,
     kind: Program,
     index: usize,
@@ -856,24 +943,24 @@ struct Painted<'a> {
     ppem: f32,
     upem: f32,
     bold: bool,
+    /// Whether the scaler decides about the advances.
+    fitted: bool,
 }
 
 impl<'a> Painted<'a> {
-    fn new(
-        fonts: &'a FontSet,
-        index: usize,
-        size: f32,
-        bold: bool,
-        font: &'a FontRef<'a>,
-        coords: &'a [NormalizedCoord],
-    ) -> Self {
+    fn new(fonts: &'a FontSet, index: usize, size: f32, bold: bool, face: &'a Face<'a>) -> Self {
+        let font = &face.font;
+        let kind = program(font);
+        let fitted = kind == Program::Automatic
+            || fonts
+                .caches
+                .lock()
+                .is_ok_and(|mut caches| caches.line_widths.moves_origins(index, face, size));
         Self {
             fonts,
-            font,
-            coords,
-            outlines: None,
+            face,
             strike: strike(font, size),
-            kind: program(font),
+            kind,
             index,
             size,
             ppem: scaled_size(font, size),
@@ -881,6 +968,7 @@ impl<'a> Painted<'a> {
                 .head()
                 .map_or(1., |h| f32::from(h.units_per_em().max(1))),
             bold,
+            fitted,
         }
     }
 
@@ -898,14 +986,18 @@ impl<'a> Painted<'a> {
         let image = self
             .strike
             .as_ref()
-            .and_then(|s| embedded(self.font, s, glyph));
+            .and_then(|s| embedded(&self.face.font, s, glyph));
         let mut width = if let Some(image) = &image {
             image.advance
         } else {
-            let fitted = (self.kind == Program::Automatic)
-                .then(|| self.automatic(caches.as_deref_mut().map(|c| &mut c.line_widths), glyph))
+            let fitted = self
+                .fitted
+                .then(|| self.fit(caches.as_deref_mut().map(|c| &mut c.line_widths), glyph))
                 .flatten();
-            fitted.unwrap_or_else(|| quantized(units * self.ppem / self.upem).round())
+            fitted.unwrap_or_else(|| {
+                let units = self.shared_units(glyph).unwrap_or(units);
+                quantized(units * self.ppem / self.upem).round()
+            })
         };
         if self.bold && width > 0. {
             // Bitmaps grow by whole pixels, and blank ones not at all.
@@ -925,24 +1017,26 @@ impl<'a> Painted<'a> {
         width
     }
 
-    fn automatic(&mut self, cache: Option<&mut Widths>, glyph: GlyphId) -> Option<f32> {
-        let glyphs = self
-            .outlines
-            .get_or_insert_with(|| self.font.outline_glyphs());
-        if glyphs.require_interpreter() {
+    fn fit(&self, cache: Option<&mut Widths>, glyph: GlyphId) -> Option<f32> {
+        let mut local = Widths::default();
+        let scaler = (cache.unwrap_or(&mut local)).scaler(self.index, self.face, self.size)?;
+        if self.kind == Program::Automatic && scaler.font().is_hint_reliant() {
             return None;
         }
-        let key = (self.index, self.size.to_bits());
-        let mut local = Widths::default();
-        let cache = cache.unwrap_or(&mut local);
-        let hint = cache.hints(key, || {
-            instance(self.font, glyphs, self.ppem, self.coords, true)
-        })?;
-        glyphs
-            .get(glyph)?
-            .draw(DrawSettings::hinted(hint, false), &mut Bounds::default())
+        (scaler.outline(glyph)?)
+            .draw(DrawMemory::Scratch, &mut Bounds::default())
             .ok()?
-            .advance_width
+            .h_advance
             .filter(|v| v.is_finite() && *v >= 0.)
+    }
+
+    /// The advance of a component, if a glyph takes its metrics.
+    fn shared_units(&self, glyph: GlyphId) -> Option<f32> {
+        let font = &self.face.font;
+        let owner = metrics_owner(font, glyph)?.0;
+        (owner != glyph).then_some(())?;
+        let location = LocationRef::new(&self.face.coords);
+        let metrics = font.glyph_metrics(Size::unscaled(), location);
+        metrics.advance_width(owner).map(f32::round)
     }
 }

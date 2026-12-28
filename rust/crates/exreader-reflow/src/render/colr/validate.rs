@@ -16,6 +16,19 @@ const MAX_STOPS: usize = 256;
 
 type Read<T> = std::result::Result<T, ReadError>;
 
+/// The root of the COLR v1 graph of `gid`. Damaged tables are no missing graph.
+pub(crate) fn root<'a>(colr: &Colr<'a>, gid: GlyphId) -> Read<Option<Paint<'a>>> {
+    let Some(list) = colr.base_glyph_list().transpose()? else {
+        return Ok(None);
+    };
+    let records = list.base_glyph_paint_records();
+    let found = records.binary_search_by(|record| GlyphId::from(record.glyph_id()).cmp(&gid));
+    let Some(record) = found.ok().and_then(|at| records.get(at)) else {
+        return Ok(None);
+    };
+    record.paint(list.offset_data()).map(Some)
+}
+
 /// Validate the COLR v1 graph of `gid`. Glyphs without one are accepted.
 pub(super) fn graph(
     face: &FontRef<'_>,
@@ -24,7 +37,7 @@ pub(super) fn graph(
     control: Option<&Control<'_>>,
 ) -> Result<()> {
     let colr = face.colr().map_err(|_| invalid())?;
-    let Some((root, _)) = colr.v1_base_glyph(gid).map_err(|_| invalid())? else {
+    let Some(root) = root(&colr, gid).map_err(|_| invalid())? else {
         return Ok(());
     };
     Validator {
@@ -98,7 +111,7 @@ impl Validator<'_, '_> {
                 // Deltas for stop offsets are in F2Dot14 units.
                 store
                     .compute_delta(index, self.coords)
-                    .map_or(offset, |delta| offset + f64::from(delta) / 16_384.0)
+                    .map_or(offset, |delta| offset + delta.to_f64() / 16_384.0)
             }),
         )
     }
@@ -132,8 +145,7 @@ impl Validator<'_, '_> {
                 }
             }
             Paint::ColrGlyph(p) => {
-                let (root, _) = colr
-                    .v1_base_glyph(p.glyph_id().into())
+                let root = root(colr, p.glyph_id().into())
                     .map_err(|_| invalid())?
                     .ok_or_else(invalid)?;
                 self.visit(&root)?;
@@ -151,6 +163,7 @@ impl Validator<'_, '_> {
             Paint::VarRadialGradient(p) => self.variable(p.color_line())?,
             Paint::VarSweepGradient(p) => self.variable(p.color_line())?,
             Paint::Glyph(p) => self.child(p.paint())?,
+            Paint::Glyph2(p) => self.child(p.paint())?,
             Paint::Transform(p) => self.child(p.paint())?,
             Paint::VarTransform(p) => self.child(p.paint())?,
             Paint::Translate(p) => self.child(p.paint())?,
