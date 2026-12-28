@@ -300,7 +300,15 @@ impl FlowBuilder<'_> {
         let mut extent = if let Some(declared) = place.declared {
             declared
         } else {
-            let (minimum, preferred) = measure_root(self, node, available, width, None, control)?;
+            let key = [available, width].map(f32::to_bits);
+            let (minimum, preferred) = match self.float_widths {
+                Some((last, offered, widths)) if last == node && offered == key => widths,
+                _ => {
+                    let widths = measure_root(self, node, available, width, None, control)?;
+                    self.float_widths = Some((node, key, widths));
+                    widths
+                }
+            };
             let minimum = minimum.min(place.limit.unwrap_or(minimum));
             let need = available.min(minimum) + ml + mr;
             let Some((_, y)) = self.float_slot(need, 1., st.clear_side, x, width)? else {

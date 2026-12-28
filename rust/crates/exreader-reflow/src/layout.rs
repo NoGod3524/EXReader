@@ -2307,6 +2307,9 @@ pub(crate) struct FlowBuilder<'a> {
     /// Room of the page which a local context belongs to, or zero.
     page_reference: f32,
     float_depth: usize,
+    /// Node, offered widths and intrinsic widths of the last measured float. A
+    /// float without room is tried again on every page which looks ahead to it.
+    float_widths: Option<(usize, [u32; 2], (f32, f32))>,
     context_depth: usize,
     pages: Vec<Page>,
     lines: Vec<Line>,
@@ -2388,6 +2391,7 @@ impl<'a> FlowBuilder<'a> {
             page_baseline: None,
             page_reference: 0.,
             float_depth: 0,
+            float_widths: None,
             context_depth: 0,
             pages: vec![Page {
                 start: 0,
@@ -5636,8 +5640,17 @@ impl<'a> FlowBuilder<'a> {
         if let Some(font) = &self.font {
             faces.reserve_exact(chars.len());
             let chapter = self.source.chapter_of(run.node);
-            let pick = |s: &str| {
-                font.pick_scoped_face(s, &pref_fams, run.style.bold, run.style.italic, chapter)
+            // Fonts of a book are searched one by one, so remember letters.
+            let mut known = std::collections::HashMap::new();
+            let mut pick = |s: &str| {
+                let search = || {
+                    font.pick_scoped_face(s, &pref_fams, run.style.bold, run.style.italic, chapter)
+                };
+                let mut chars = s.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(c), None) => *known.entry(c).or_insert_with(search),
+                    _ => search(),
+                }
             };
             for (offset, cluster) in paragraph[left..right].grapheme_indices(true) {
                 let base = left + offset;
