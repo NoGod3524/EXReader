@@ -7,6 +7,7 @@ use super::{
     FontSet, GLYPH_COMBINED, GLYPH_HIDDEN, GLYPH_SIDEWAYS, GLYPH_VERTICAL, Glyph, InlineAtom,
     PlacedGlyphItem, hyphen, line_shape,
 };
+use crate::text::script_of;
 
 fn punctuation(cp: u32) -> bool {
     matches!(cp,0x2014..=0x2015 | 0x2018..=0x2019 | 0x201c..=0x201d | 0x2025..=0x2026 |
@@ -108,8 +109,9 @@ fn opening(cp: u32) -> bool {
 // Space above half an em which a mark can still give up. Curly quotes and
 // dashes also occur in Latin text and require a face with CJK punctuation.
 // Upright marks in a column only give up blank space, on the side of the
-// `leading` edge or behind their ink.
-fn room(g: &Glyph, advance: f32, font: Option<&FontSet>, leading: bool) -> f32 {
+// `leading` edge or behind their ink. Mark by mark, `alone` ignores a vertical form
+// which the font only has for the script of other text.
+fn room(g: &Glyph, advance: f32, font: Option<&FontSet>, leading: bool, alone: bool) -> f32 {
     if g.flags & (GLYPH_COMBINED | GLYPH_HIDDEN) != 0
         || !punctuation(g.codepoint)
         || g.size <= 0.
@@ -123,10 +125,40 @@ fn room(g: &Glyph, advance: f32, font: Option<&FontSet>, leading: bool) -> f32 {
     if g.flags & (GLYPH_VERTICAL | GLYPH_SIDEWAYS) != GLYPH_VERTICAL {
         return room;
     }
-    let ink = font.and_then(|f| f.vertical_ink(g));
+    let ink = font.and_then(|f| {
+        let mut g = *g;
+        if alone {
+            g.glyph = line_shape::lone_glyph(f, &g);
+        }
+        f.vertical_ink(&g)
+    });
     ink.map_or(0., |[top, bottom]| {
         room.min(if leading { top } else { advance - bottom }.max(0.))
     })
+}
+
+/// Lines are fitted to text which is shaped between two break opportunities.
+/// Whether nothing there gives a script to the mark at `at`.
+fn alone(items: &[PlacedGlyphItem], at: usize) -> bool {
+    const ORIENTATION: u32 = GLYPH_VERTICAL | GLYPH_SIDEWAYS;
+    let own = &items[at].glyph;
+    if own.flags & ORIENTATION != GLYPH_VERTICAL || !punctuation(own.codepoint) {
+        return false;
+    }
+    let joined = |it: &&PlacedGlyphItem| {
+        let g = &it.glyph;
+        g.font_index == own.font_index
+            && g.size.to_bits() == own.size.to_bits()
+            && g.flags & ORIENTATION == GLYPH_VERTICAL
+            && g.color == own.color
+            && g.bidi_level == own.bidi_level
+    };
+    let mut open = !items[at].break_ok;
+    let before = items[..at].iter().rev().take_while(joined);
+    let before = before.take_while(|it| std::mem::replace(&mut open, !it.break_ok));
+    let after = items[at + 1..].iter().take_while(|it| !it.break_ok);
+    let scripted = |it: &PlacedGlyphItem| script_of(it.glyph.codepoint).is_some();
+    !before.chain(after.take_while(joined)).any(scripted)
 }
 
 fn adjacent(left: &PlacedGlyphItem, right: &PlacedGlyphItem, font: Option<&FontSet>) -> bool {
@@ -161,6 +193,7 @@ fn arrange(
     font: Option<&FontSet>,
     limit: Option<f32>,
     mut output: Option<&mut [PlacedGlyphItem]>,
+    provisional: bool,
 ) -> f32 {
     let visible = |it: &PlacedGlyphItem| it.glyph.flags & GLYPH_HIDDEN == 0;
     let first = items.iter().position(visible).unwrap_or(items.len());
@@ -170,15 +203,16 @@ fn arrange(
     let mut spare = 0.;
     for (i, it) in items.iter().enumerate() {
         let g = &it.glyph;
+        let alone = provisional && alone(items, i);
         let mut advance = g.advance;
         if items
             .get(i + 1)
             .is_some_and(|next| adjacent(it, next, font))
         {
-            advance -= room(g, advance, font, false);
+            advance -= room(g, advance, font, false, alone);
         }
         if i == first && opening(g.codepoint) {
-            let take = room(g, advance, font, true);
+            let take = room(g, advance, font, true, alone);
             advance -= take;
             if let Some(out) = output.as_deref_mut() {
                 if g.flags & (GLYPH_VERTICAL | GLYPH_SIDEWAYS) == GLYPH_VERTICAL {
@@ -193,7 +227,7 @@ fn arrange(
         }
         width += advance + line_shape::kerning(font, items, i);
         if i > first && i < tail {
-            spare += room(g, advance, font, false);
+            spare += room(g, advance, font, false, alone);
         }
         if let Some(out) = output.as_deref_mut() {
             out[i].glyph.advance = advance;
@@ -208,7 +242,7 @@ fn arrange(
             && first < tail
         {
             for it in &mut out[first + 1..tail] {
-                let take = shrink.min(room(&it.glyph, it.glyph.advance, font, false));
+                let take = shrink.min(room(&it.glyph, it.glyph.advance, font, false, false));
                 it.glyph.advance -= take;
                 shrink -= take;
             }
@@ -229,15 +263,22 @@ pub(super) fn unwrapped_width(items: &[PlacedGlyphItem], font: Option<&FontSet>)
         let joined = left
             .filter(|left| adjacent(left, it, font))
             .map_or(0., |left| {
-                room(&left.glyph, left.glyph.advance, font, false)
+                room(
+                    &left.glyph,
+                    left.glyph.advance,
+                    font,
+                    false,
+                    alone(items, i - 1),
+                )
             });
         let mut advance = g.advance + line_shape::kerning(font, items, i) - joined;
+        let alone = alone(items, i);
         if i == 0 && opening(g.codepoint) {
-            advance -= room(g, g.advance, font, true);
+            advance -= room(g, g.advance, font, true, alone);
         }
         let advance = f64::from(advance);
         let visible = g.flags & GLYPH_HIDDEN == 0;
-        if room(g, g.advance, font, false) > 0. {
+        if room(g, g.advance, font, false, alone) > 0. {
             if joined == 0. {
                 (marks, marked) = (0, 0.);
             }
@@ -277,7 +318,7 @@ impl Fit {
             return true;
         }
         self.pooled = false;
-        if arrange(items, font, None, None) <= available + 0.001 {
+        if arrange(items, font, None, None, true) <= available + 0.001 {
             self.pooled = run > 1;
             return true;
         }
@@ -293,11 +334,12 @@ impl Fit {
             cap = cap.min(0.08 * pair[0].glyph.size.min(pair[1].glyph.size));
             gaps += 1;
         }
-        if gaps > 0 && available - arrange(previous, font, None, None) <= cap * gaps as f32 + 0.001
+        if gaps > 0
+            && available - arrange(previous, font, None, None, true) <= cap * gaps as f32 + 0.001
         {
             return false;
         }
-        arrange(items, font, Some(available), None) <= available + 0.001
+        arrange(items, font, Some(available), None, true) <= available + 0.001
     }
 }
 
@@ -308,7 +350,7 @@ pub(super) fn line_width(
     limit: f32,
     east_asian: bool,
 ) -> f32 {
-    arrange(items, font, east_asian.then_some(limit), None)
+    arrange(items, font, east_asian.then_some(limit), None, false)
 }
 
 pub(super) fn finish(
@@ -321,6 +363,12 @@ pub(super) fn finish(
         return None;
     }
     let mut result = items.to_vec();
-    arrange(items, font, east_asian.then_some(limit), Some(&mut result));
+    arrange(
+        items,
+        font,
+        east_asian.then_some(limit),
+        Some(&mut result),
+        false,
+    );
     Some(result)
 }

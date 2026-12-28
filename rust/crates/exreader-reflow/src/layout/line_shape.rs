@@ -167,6 +167,25 @@ pub(super) fn shape_for_line(
     Ok(shaped)
 }
 
+/// The glyph of a mark which is shaped on its own in a column. It has no script
+/// without text around it, and a font may offer vertical forms for one only.
+pub(super) fn lone_glyph(font: &crate::text::FontSet, g: &crate::text::Glyph) -> u32 {
+    let mut options = ShapeOptions::new(g.size);
+    options.direction = Direction::Ltr;
+    let text = char::from_u32(g.codepoint).map(String::from);
+    let shaped = shape_for_line(
+        font,
+        g.font_index,
+        &text.unwrap_or_default(),
+        &options,
+        true,
+    );
+    match shaped.as_deref() {
+        Ok([lone]) => lone.glyph,
+        _ => g.glyph,
+    }
+}
+
 /// The nearest scalar which decides on the joining form of a neighbour.
 pub(super) fn joining(mut scalars: impl Iterator<Item = u32>) -> u32 {
     use icu_properties::{CodePointMapData, props::JoiningType};

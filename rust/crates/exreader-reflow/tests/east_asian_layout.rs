@@ -4,7 +4,7 @@
 
 use exreader_core::error::Format;
 use exreader_reflow::{
-    FontSet, GLYPH_COMBINED, GLYPH_VERTICAL, Layout, LayoutConfig, LayoutOptions, Pager,
+    FontInput, FontSet, GLYPH_COMBINED, GLYPH_VERTICAL, Layout, LayoutConfig, LayoutOptions, Pager,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -51,6 +51,59 @@ fn assert_hits(layout: &Layout) {
             };
             assert_eq!(layout.hit_test(line.page, x, y), Some(g.cluster_start));
         }
+    }
+}
+
+/// The font has vertical forms for Han text only. They move the ink of a comma
+/// from the end of its cell to the start. Pairs are not kerned.
+fn han_commas() -> FontSet {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tests/fixtures/fonts/vertical-hani.ttf");
+    let mut data = std::fs::read(path).unwrap();
+    let count = usize::from(u16::from_be_bytes([data[4], data[5]]));
+    let entry = |data: &[u8], tag: &[u8]| {
+        let mut entries = (0..count).map(|i| 12 + 16 * i);
+        entries.find(|&at| data[at..at + 4] == *tag).unwrap()
+    };
+    let kerning = entry(&data, b"GPOS");
+    data[kerning + 3] = b'X';
+    let table = entry(&data, b"vmtx") + 8;
+    let table = u32::from_be_bytes(data[table..table + 4].try_into().unwrap()) as usize;
+    // One advance precedes the bearings.
+    for (glyph, bearing) in [(6, 900_i16), (9, 0)] {
+        let at = table + 2 + 2 * glyph;
+        data[at..at + 2].copy_from_slice(&bearing.to_be_bytes());
+    }
+    FontSet::create(&[FontInput::from_vec(data, 0)]).unwrap()
+}
+
+#[test]
+fn a_mark_gives_up_space_for_a_line_as_it_is_shaped_between_breaks() {
+    let font = Arc::new(han_commas());
+    for (text, height, expected) in [
+        // The comma shares its segment with an ideograph.
+        ("甲、甲甲甲甲", 76., [(0, 12), (12, 18)]),
+        // The bracket is rotated, and the comma alone has no vertical form.
+        ("甲甲〈、甲甲甲", 86., [(0, 12), (12, 21)]),
+        ("甲甲〈、甲甲甲", 90., [(0, 15), (15, 21)]),
+    ] {
+        let html = format!("<html><body><p>{text}</p></body></html>");
+        let doc = exreader_formats::open_memory(Format::Html, html.as_bytes()).unwrap();
+        let config = LayoutConfig {
+            page: LayoutOptions {
+                width: 300.,
+                height,
+                margin: 0.,
+                font_size: 20.,
+                line_height: 1.2,
+                paragraph_spacing: 0.,
+            },
+            user_css: Some("*{writing-mode:vertical-rl;margin:0;text-indent:0}".into()),
+            ..LayoutConfig::default()
+        };
+        let layout = Layout::create_ex(&doc, Some(Arc::clone(&font)), &config, None).unwrap();
+        let lines: Vec<_> = layout.lines().iter().map(|l| (l.start, l.end)).collect();
+        assert_eq!(lines, expected, "{text} {height}");
     }
 }
 
