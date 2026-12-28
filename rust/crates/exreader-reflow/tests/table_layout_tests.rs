@@ -304,6 +304,34 @@ fn padding_of_a_spanned_row_moves_to_the_next_page_whole() {
 }
 
 #[test]
+fn padding_under_a_float_is_not_split_by_the_cells_of_a_nested_context() {
+    // The empty float leaves 18px of the first page to the table, less than
+    // the padding in its second cell.
+    let css = "body {margin:0} td {padding:1px} table {border-spacing:2px}                html {writing-mode:vertical-rl} p {text-indent:2em;margin:.5em 0}                #p {margin:.5em;padding:1em;border:2px solid red;font-size:120%}";
+    let mut cfg = config(90.0, 200.0, 0.0, css);
+    (cfg.page.font_size, cfg.page.line_height) = (12.0, 1.75);
+    cfg.page.paragraph_spacing = 6.0;
+    let body = format!(
+        "<div style=\"float:left;width:72px\"></div><table><tr><td>{}</td>\
+         <td id=\"c\"><p id=\"p\">{}</p></td><td colspan=\"2\"></td></tr></table>",
+        "A".repeat(17),
+        "\u{7532}".repeat(5),
+    );
+    let font = Arc::new(FontSet::open(fixture_path("fonts/vertical-vrt2.ttf")).expect("font"));
+    let doc = open_html(&body);
+    let layout = Layout::create_ex(&doc, Some(font), &cfg, None).expect("layout");
+    let cell = node(&doc, "c");
+    let pages: Vec<_> = (layout.boxes().iter())
+        .filter(|b| b.node == cell)
+        .map(|b| b.page)
+        .collect();
+    assert!(
+        !pages.is_empty() && pages.iter().all(|&page| page > 0),
+        "{pages:?}"
+    );
+}
+
+#[test]
 fn table_repeated_thead_and_pager_checkpoint_equivalence() {
     let mut rows = String::new();
     for i in 0..10 {

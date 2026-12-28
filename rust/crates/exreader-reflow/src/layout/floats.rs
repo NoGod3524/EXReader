@@ -338,7 +338,9 @@ impl FlowBuilder<'_> {
             let budget = self.flow_bottom() - y - mt;
             // Reuse the initial probe when it already has this exact extent.
             if (budget - room).abs() > 0.001 || slice.finished {
-                let Some(next) = self.flow_fragment(unit, None, budget, mb, false, control)? else {
+                let slice_at =
+                    self.flow_fragment_at(y + mt, unit, None, budget, mb, false, control)?;
+                let Some(next) = slice_at else {
                     if y > self.margin + 0.001 {
                         self.advance_floats(control)?;
                         return Ok(false);
@@ -497,7 +499,8 @@ impl FlowBuilder<'_> {
             };
             let [ml, mb] = flow.margins;
             let cursor = Some(&flow.cursor);
-            let slice = self.flow_fragment(flow.unit, cursor, bottom - y, mb, false, control)?;
+            let slice =
+                self.flow_fragment_at(y, flow.unit, cursor, bottom - y, mb, false, control)?;
             let Some(slice) = slice else {
                 if y > self.margin + 0.001 {
                     break;
@@ -639,7 +642,9 @@ impl FlowBuilder<'_> {
                 None
             } else {
                 let cursor = table.cursor.as_ref();
-                let slice = self.flow_fragment(unit, cursor, budget, mb, shrunk, control)?;
+                let top = y + mt;
+                let slice =
+                    self.flow_fragment_at(top, unit, cursor, budget, mb, shrunk, control)?;
                 if slice.is_none() && y <= self.margin + 0.001 && !shrunk {
                     self.unfit = true;
                     return Err(Error::limit(

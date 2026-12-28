@@ -231,6 +231,25 @@ impl FlowBuilder<'_> {
     /// Lay out the next page of a local context in `budget`, leaving `bottom`
     /// free below its last page. `None` reports content which cannot start in
     /// the budget. The source cursor is not changed in either case.
+    /// Lay out a fragment which starts at `y`. Unbreakable content of a
+    /// fragment below the top of a page can still move to the next one.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn flow_fragment_at(
+        &mut self,
+        y: f32,
+        unit: Unit,
+        source: Option<&Arc<FlowCheckpoint>>,
+        budget: f32,
+        bottom: f32,
+        defer_tall_rows: bool,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<Slice>> {
+        let outer = std::mem::replace(&mut self.cursor_block, y);
+        let slice = self.flow_fragment(unit, source, budget, bottom, defer_tall_rows, control);
+        self.cursor_block = outer;
+        slice
+    }
+
     pub(super) fn flow_fragment(
         &self,
         unit: Unit,
@@ -271,7 +290,8 @@ impl FlowBuilder<'_> {
                 sub.root = Some(root);
                 sub.frames.push(frame);
             }
-            sub.postponable = self.allow_breaks && self.cursor_block > self.margin + 0.01;
+            sub.postponable =
+                self.allow_breaks && (self.postponable || self.cursor_block > self.margin + 0.01);
             let page = match sub.advance_page(control) {
                 Ok(page) => page,
                 Err(_) if sub.unfit => return Ok(None),
