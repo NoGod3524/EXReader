@@ -237,3 +237,21 @@ fn a_break_behind_a_float_does_not_add_the_float_to_its_line() {
     let ranges: Vec<_> = page.lines().iter().map(|l| (l.start, l.end)).collect();
     assert_eq!(ranges, [(1, 2), (0, 1), (3, 4)]);
 }
+
+#[test]
+fn a_float_never_lands_in_front_of_the_text_before_it() {
+    // The first float continues on the second page and fills its width there,
+    // so the text in front of the second float cannot stay beside it.
+    let body = format!(
+        "<div style=\"float:right\">{}</div>mm <span style=\"float:left\">bbbbbbbbbbbb bb</span> cc cc cc",
+        "aaaa ".repeat(32)
+    );
+    let page = layout(LATIN, 150., "", &body);
+    let letters = |letter: char| {
+        let glyphs = page.glyphs().iter();
+        glyphs.filter(move |g| g.codepoint == u32::from(letter))
+    };
+    let text = letters('m').map(|g| g.page).max().expect("text");
+    let float = letters('b').map(|g| g.page).min().expect("float");
+    assert!(float >= text, "float on page {float}, text on page {text}");
+}

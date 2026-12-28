@@ -177,6 +177,23 @@ impl FlowBuilder<'_> {
         }
     }
 
+    /// Whether a float at `y`, which leaves `beside` next to it, would pass
+    /// the text in front of it. A float is never above the line of such text.
+    fn passes_pending(
+        &mut self,
+        pending: f32,
+        y: f32,
+        beside: f32,
+        x: f32,
+        width: f32,
+    ) -> Result<bool> {
+        if pending <= 0. || pending <= beside + 0.001 {
+            return Ok(false);
+        }
+        let line = self.float_slot(pending, 1., ClearSide::None, x, width)?;
+        Ok(line.is_none_or(|(_, line)| y <= line + 0.001))
+    }
+
     fn add_float(
         &mut self,
         side: FloatSide,
@@ -225,7 +242,7 @@ impl FlowBuilder<'_> {
             return Ok(false);
         };
         let (mut left, space, _) = self.space_at(y, height, x, width);
-        if pending > 0. && y <= self.cursor_block && pending > space - outer + 0.001 {
+        if self.passes_pending(pending, y, space - outer, x, width)? {
             self.flush_batch(self.frames.len() - 2, true, control)?;
             return Ok(false);
         }
@@ -358,7 +375,7 @@ impl FlowBuilder<'_> {
             return Err(Error::format("Floating fragment made no progress"));
         };
         let (mut left, space, _) = self.space_at(y, height, x, width);
-        if pending > 0. && y <= self.cursor_block && pending > space - outer + 0.001 {
+        if self.passes_pending(pending, y, space - outer, x, width)? {
             self.flush_batch(self.frames.len() - 2, true, control)?;
             return Ok(false);
         }

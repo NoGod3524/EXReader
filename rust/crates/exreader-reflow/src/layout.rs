@@ -5022,7 +5022,11 @@ impl<'a> FlowBuilder<'a> {
             let wrapped = |at: usize, forced: bool| !forced && (at < batch_end || soft_end);
             // A cut within a word removes the kerning at its edge, and a soft
             // one adds a hyphen. Either can make the line too wide again.
-            while !forced_break {
+            loop {
+                // A forced break is where the line ends however long it is.
+                if forced_break {
+                    break;
+                }
                 let edges = self.finish_line(&items, cursor, end, wrapped(end, false), control)?;
                 // A column is fitted with the forms which its marks have alone,
                 // and can be too long with the ones which it shows.
