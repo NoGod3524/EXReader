@@ -360,7 +360,13 @@ CachedImage* App::want(const Key &key,vector<Key> &list){
     inView.insert(key);
     auto found=images.find(key);
     if(found==images.end()){list.push_back(key);return nullptr;}
-    found->second.stamp=frame;return &found->second;
+    auto &image=found->second;
+    if(!image.bitmap && !image.backing.bytes.empty()){
+        image.bitmap=image.restore(d);
+        image.error=image.bitmap?EXR_OK:EXR_MEMORY;
+    }
+    image.stamp=frame;
+    return &image;
 }
 void App::drawImage(const CachedImage *img,Rect bounds,int angle,float alpha){
     if(!img || !img->bitmap)return;
