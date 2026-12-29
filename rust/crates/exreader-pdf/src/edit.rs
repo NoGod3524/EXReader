@@ -1065,7 +1065,16 @@ pub(crate) fn decode_stream_data(dict: &PdfDict, raw: &[u8]) -> Result<Vec<u8>> 
             b"FlateDecode" | b"Fl" | b"LZWDecode" | b"LZW"
         ) && let Some(parm) = parm
         {
-            data = apply_predictor(&data, parm)?;
+            data = crate::predictor::undo(
+                data,
+                |key, default| match parm.get(key) {
+                    None => Ok(default),
+                    Some(v) => v
+                        .as_int()
+                        .ok_or_else(|| Error::format("Invalid PDF predictor parameter")),
+                },
+                None,
+            )?;
         }
     }
     Ok(data)
@@ -1364,114 +1373,6 @@ impl<'a> BitReader<'a> {
         }
         Some(value)
     }
-}
-
-fn apply_predictor(data: &[u8], parms: &PdfDict) -> Result<Vec<u8>> {
-    let predictor = parms
-        .get(b"Predictor")
-        .and_then(PdfValue::as_int)
-        .unwrap_or(1);
-    if predictor <= 1 {
-        return Ok(data.to_vec());
-    }
-    let colors = parms.get(b"Colors").and_then(PdfValue::as_int).unwrap_or(1);
-    let bits = parms
-        .get(b"BitsPerComponent")
-        .and_then(PdfValue::as_int)
-        .unwrap_or(8);
-    let columns = parms
-        .get(b"Columns")
-        .and_then(PdfValue::as_int)
-        .unwrap_or(1);
-    if !(1..=4).contains(&colors) || !matches!(bits, 1 | 2 | 4 | 8 | 16) || columns <= 0 {
-        return Err(Error::format("Unsupported PDF predictor parameters"));
-    }
-    let bits_per_pixel = colors * bits;
-    let bytes_per_pixel = (bits_per_pixel / 8).max(1) as usize;
-    let row_bytes = ((columns * bits_per_pixel + 7) / 8) as usize;
-    if row_bytes == 0 {
-        return Err(Error::format("Invalid PDF predictor row width"));
-    }
-    if predictor == 2 {
-        let mut out = data.to_vec();
-        if bits != 8 {
-            return Err(Error::unsupported("Unsupported TIFF predictor bit depth"));
-        }
-        for row in out.chunks_mut(row_bytes) {
-            for index in bytes_per_pixel..row.len() {
-                row[index] = row[index].wrapping_add(row[index - bytes_per_pixel]);
-            }
-        }
-        return Ok(out);
-    }
-    if !(10..=15).contains(&predictor) {
-        return Err(Error::unsupported("Unsupported PDF predictor"));
-    }
-    if !data.len().is_multiple_of(row_bytes + 1) {
-        return Err(Error::format("Invalid PNG predictor stream length"));
-    }
-    let rows = data.len() / (row_bytes + 1);
-    let mut out = Vec::with_capacity(rows * row_bytes);
-    let mut previous = vec![0u8; row_bytes];
-    for row in data.chunks_exact(row_bytes + 1) {
-        let filter = row[0];
-        let mut current = row[1..].to_vec();
-        match filter {
-            0 => {}
-            1 => {
-                for index in bytes_per_pixel..row_bytes {
-                    current[index] = current[index].wrapping_add(current[index - bytes_per_pixel]);
-                }
-            }
-            2 => {
-                for index in 0..row_bytes {
-                    current[index] = current[index].wrapping_add(previous[index]);
-                }
-            }
-            3 => {
-                for index in 0..row_bytes {
-                    let left = if index >= bytes_per_pixel {
-                        u16::from(current[index - bytes_per_pixel])
-                    } else {
-                        0
-                    };
-                    let up = u16::from(previous[index]);
-                    current[index] = current[index].wrapping_add(u16::midpoint(left, up) as u8);
-                }
-            }
-            4 => {
-                for index in 0..row_bytes {
-                    let left = if index >= bytes_per_pixel {
-                        i16::from(current[index - bytes_per_pixel])
-                    } else {
-                        0
-                    };
-                    let up = i16::from(previous[index]);
-                    let up_left = if index >= bytes_per_pixel {
-                        i16::from(previous[index - bytes_per_pixel])
-                    } else {
-                        0
-                    };
-                    let p = left + up - up_left;
-                    let pa = (p - left).abs();
-                    let pb = (p - up).abs();
-                    let pc = (p - up_left).abs();
-                    let predicted = if pa <= pb && pa <= pc {
-                        left
-                    } else if pb <= pc {
-                        up
-                    } else {
-                        up_left
-                    };
-                    current[index] = current[index].wrapping_add(predicted as u8);
-                }
-            }
-            _ => return Err(Error::format("Invalid PNG predictor row filter")),
-        }
-        out.extend_from_slice(&current);
-        previous = current;
-    }
-    Ok(out)
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {

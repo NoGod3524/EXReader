@@ -305,43 +305,35 @@ impl<'s, 'a> Source<'s, 'a> {
         }
     }
 
-    /// Decode all filters preceding a final image filter.
-    fn before_last(&self, filters: &[Filter]) -> Result<Cow<'s, [u8]>> {
-        let mut data = self.stream.raw_data();
-        for filter in &filters[..filters.len() - 1] {
-            data = match filter {
-                Filter::FlateDecode => {
-                    use std::io::Read as _;
-                    let mut out = Vec::new();
-                    flate2::read::ZlibDecoder::new(&*data)
-                        .take(Limits::MAX_INPUT + 1)
-                        .read_to_end(&mut out)
-                        .map_err(|_| bad("compression"))?;
-                    if out.len() as u64 > Limits::MAX_INPUT {
-                        return Err(Error::limit("PDF image expansion limit"));
-                    }
-                    Cow::Owned(out)
-                }
-                Filter::AsciiHexDecode => {
-                    let mut digits = Vec::new();
-                    for &b in data.iter().take_while(|&&b| b != b'>') {
-                        if b.is_ascii_whitespace() || b == 0 {
-                            continue;
-                        }
-                        let v = char::from(b).to_digit(16).ok_or_else(|| bad("hex data"))?;
-                        digits.push(v as u8);
-                    }
-                    Cow::Owned(
-                        digits
-                            .chunks(2)
-                            .map(|c| c[0] << 4 | c.get(1).copied().unwrap_or(0))
-                            .collect(),
-                    )
-                }
-                _ => return Err(Error::unsupported("Unsupported PDF image filter chain")),
-            };
+    /// Keep null entries so a predictor is applied to its own filter and
+    /// the CCITT parameters still belong to the final stage.
+    fn fax_params(&self, count: usize) -> Result<Vec<Option<Dict<'a>>>> {
+        if count > 16 {
+            return Err(Error::unsupported("Too many PDF image filters"));
         }
-        Ok(data)
+        let unsupported = || Error::unsupported("Invalid PDF image filter parameters");
+        match self.get(b"DecodeParms", b"DP") {
+            None => Ok(vec![None; count]),
+            Some(Object::Dict(d)) if count == 1 => Ok(vec![Some(d)]),
+            Some(Object::Array(a)) => {
+                let mut params = Vec::with_capacity(count);
+                for value in a.iter::<Object<'a>>() {
+                    if params.len() == count {
+                        return Err(unsupported());
+                    }
+                    params.push(match value {
+                        Object::Null(_) => None,
+                        Object::Dict(d) => Some(d),
+                        _ => return Err(unsupported()),
+                    });
+                }
+                if params.len() != count {
+                    return Err(unsupported());
+                }
+                Ok(params)
+            }
+            _ => Err(unsupported()),
+        }
     }
 
     fn samples(
@@ -360,11 +352,20 @@ impl<'s, 'a> Source<'s, 'a> {
         );
         let is_jpx = last == Some(&Filter::JpxDecode);
         if last == Some(&Filter::CcittFaxDecode) {
-            let params = CcittParams::from_dict(self.last_params().as_ref())?;
+            let mut stages = self.fax_params(filters.len())?;
+            let params = CcittParams::from_dict(stages.pop().flatten().as_ref())?;
             if params.columns < header.width {
                 return Err(bad("CCITT width"));
             }
-            let coded = self.before_last(&filters)?;
+            let mut coded = self.stream.raw_data();
+            for (&filter, dp) in filters.iter().zip(stages) {
+                coded = Cow::Owned(super::inline::decode_wrapper(
+                    &coded,
+                    filter,
+                    dp.as_ref(),
+                    self.control,
+                )?);
+            }
             let data = ccitt::decode(&coded, &params, header.height, self.inline, self.control)?;
             let stride = (params.columns as usize).div_ceil(8);
             if data.len() < stride * header.height as usize || components.is_some_and(|n| n != 1) {

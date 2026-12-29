@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Verify that oversized fax pages stay packed up to display sampling.
+//! Encoded fax streams and oversized scans that stay packed up to display sampling.
 use exreader_core::error::Status;
 use exreader_core::fixed::{FixedDocument, RenderOptions};
 use exreader_pdf::{PdfDocument, PdfOpenOptions};
@@ -43,6 +43,84 @@ fn pdf(op: &str, image: Vec<u8>, mask: Option<Vec<u8>>) -> PdfDocument {
     )
     .unwrap();
     PdfDocument::open_memory(&pdf, &PdfOpenOptions::default(), None).unwrap()
+}
+
+fn wrapped_fax(filters: &str, parms: &str, payload: &[u8]) -> Result<[u8; 4], Status> {
+    let mut image = format!(
+        "<</Type/XObject/Subtype/Image/Width 8/Height 8/BitsPerComponent 1/ColorSpace/DeviceGray\
+         /Decode [1 0]/Filter [{filters} /CCITTFaxDecode]\
+         /DecodeParms [{parms} <</K -1/Columns 8/Rows 8>>]/Length {}>>\nstream\n",
+        payload.len()
+    )
+    .into_bytes();
+    image.extend_from_slice(payload);
+    image.extend_from_slice(b"\nendstream");
+    pdf("q 8 0 0 8 0 0 cm /I Do Q", image, None)
+        .render(0, 1., &RenderOptions::default(), None)
+        .map(|bmp| bmp.pixel_rgba(3, 3).unwrap())
+        .map_err(|err| err.status)
+}
+
+#[test]
+fn group4_filter_chain_preserves_parameter_slots() {
+    // Eight vertical-zero codes and EOFB give ff 00 10 01. Inverting
+    // /Decode makes the scan visibly different from a skipped image.
+    for (filters, params, payload) in [
+        ("/ASCII85Decode", "null", b"rr<T2~>".as_slice()),
+        ("/RunLengthDecode", "null", &[3, 255, 0, 16, 1, 128]),
+        (
+            "/ASCIIHexDecode /RunLengthDecode",
+            "null null",
+            b"03ff00100180>",
+        ),
+        (
+            "/LZWDecode",
+            "<</EarlyChange 0>>",
+            &[128, 63, 192, 1, 0, 12, 4],
+        ),
+    ] {
+        assert_eq!(
+            wrapped_fax(filters, params, payload),
+            Ok([0, 0, 0, 255]),
+            "{filters}"
+        );
+    }
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    z.write_all(&[1, 255, 1, 16, 241]).unwrap(); // PNG Sub row
+    assert_eq!(
+        wrapped_fax(
+            "/FlateDecode",
+            "<</Predictor 15/Columns 4>>",
+            &z.finish().unwrap()
+        ),
+        Ok([0, 0, 0, 255])
+    );
+}
+
+#[test]
+fn fax_rejects_truncated_wrappers_and_unconsumed_bytes() {
+    for (filter, payload) in [
+        ("/ASCII85Decode", b"rr<T2~".as_slice()),
+        ("/ASCIIHexDecode", b"ff001001>x"),
+        ("/RunLengthDecode", &[3, 255, 0, 16, 1]),
+        ("/LZWDecode", &[128, 63, 192, 1, 0]),
+    ] {
+        assert_eq!(
+            wrapped_fax(filter, "null", payload),
+            Err(Status::Format),
+            "{filter}"
+        );
+    }
+}
+
+#[test]
+fn wrapped_inline_fax_uses_the_outer_ei_delimiter() {
+    let content = "q 8 0 0 8 0 0 cm BI /W 8 /H 8 /BPC 1 /CS /DeviceGray /D [1 0] \
+        /F [/A85 /CCF] /DP [null <</K -1/Columns 8/Rows 8>>] ID rr<T2~> EI Q";
+    let bmp = pdf(content, b"null".to_vec(), None)
+        .render(0, 1., &RenderOptions::default(), None)
+        .unwrap();
+    assert_eq!(bmp.pixel_rgba(3, 3).unwrap(), [0, 0, 0, 255]);
 }
 
 #[test]

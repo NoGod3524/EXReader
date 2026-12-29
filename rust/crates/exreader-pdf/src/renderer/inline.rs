@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
+use hayro_syntax::Filter;
 use hayro_syntax::object::{Dict, Object, Stream};
 use hayro_syntax::reader::{Readable, Reader, ReaderContext, ReaderExt};
 
@@ -28,17 +29,6 @@ impl ParsedInline {
         let mut r = Reader::new(&self.stream_bytes);
         Stream::read_indirect(&mut r, &ctx)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InlineFilter {
-    AsciiHex,
-    Ascii85,
-    Flate,
-    RunLength,
-    Lzw,
-    Ccitt,
-    Dct,
 }
 
 fn bad(msg: &str) -> Error {
@@ -88,15 +78,15 @@ fn canonical_key(key: &[u8]) -> &[u8] {
     }
 }
 
-fn parse_filter_name(name: &[u8]) -> Result<InlineFilter> {
+fn parse_filter_name(name: &[u8]) -> Result<Filter> {
     match name {
-        b"AHx" | b"ASCIIHexDecode" => Ok(InlineFilter::AsciiHex),
-        b"A85" | b"ASCII85Decode" => Ok(InlineFilter::Ascii85),
-        b"Fl" | b"FlateDecode" => Ok(InlineFilter::Flate),
-        b"RL" | b"RunLengthDecode" => Ok(InlineFilter::RunLength),
-        b"LZW" | b"LZWDecode" => Ok(InlineFilter::Lzw),
-        b"CCF" | b"CCITTFaxDecode" => Ok(InlineFilter::Ccitt),
-        b"DCT" | b"DCTDecode" => Ok(InlineFilter::Dct),
+        b"AHx" | b"ASCIIHexDecode" => Ok(Filter::AsciiHexDecode),
+        b"A85" | b"ASCII85Decode" => Ok(Filter::Ascii85Decode),
+        b"Fl" | b"FlateDecode" => Ok(Filter::FlateDecode),
+        b"RL" | b"RunLengthDecode" => Ok(Filter::RunLengthDecode),
+        b"LZW" | b"LZWDecode" => Ok(Filter::LzwDecode),
+        b"CCF" | b"CCITTFaxDecode" => Ok(Filter::CcittFaxDecode),
+        b"DCT" | b"DCTDecode" => Ok(Filter::DctDecode),
         _ => Err(Error::unsupported("Unsupported PDF inline image filter")),
     }
 }
@@ -410,7 +400,7 @@ pub(crate) fn parse_inline_image(
     })
 }
 
-fn parse_filters(dict: &Dict<'_>) -> Result<Vec<InlineFilter>> {
+fn parse_filters(dict: &Dict<'_>) -> Result<Vec<Filter>> {
     let obj = dict
         .get::<Object<'_>>(b"Filter")
         .or_else(|| dict.get::<Object<'_>>(b"F"));
@@ -423,6 +413,9 @@ fn parse_filters(dict: &Dict<'_>) -> Result<Vec<InlineFilter>> {
                 let Object::Name(n) = item else {
                     return Err(bad("non-name in Filter array"));
                 };
+                if out.len() == 16 {
+                    return Err(Error::unsupported("Too many PDF image filters"));
+                }
                 out.push(parse_filter_name(n.as_ref())?);
             }
             if out.is_empty() {
@@ -465,78 +458,118 @@ fn parse_decode_parms<'a>(dict: &Dict<'a>, count: usize) -> Result<Vec<Option<Di
 
 fn decode_filter_chain(
     payload: &[u8],
-    filters: &[InlineFilter],
+    filters: &[Filter],
     dp_list: &[Option<Dict<'_>>],
     width: u32,
     height: u32,
     control: Option<&Control<'_>>,
 ) -> Result<(usize, Vec<u8>, bool)> {
-    // Stage 0 frames the data in the content stream and returns (consumed, stage0_output, is_dct).
-    let (consumed, mut cur, mut is_dct) = decode_single_framed(
-        payload,
-        filters[0],
-        dp_list.first().and_then(|d| d.as_ref()),
-        width,
-        height,
-        control,
-    )?;
-    for (idx, &filter) in filters.iter().enumerate().skip(1) {
-        if is_dct {
-            return Err(bad("DCTDecode must be final filter"));
+    let mut consumed = 0;
+    let mut cur = std::borrow::Cow::Borrowed(payload);
+    for (idx, &filter) in filters.iter().enumerate() {
+        let dp = dp_list.get(idx).and_then(Option::as_ref);
+        let last = idx + 1 == filters.len();
+        let (end, decoded) = match filter {
+            Filter::DctDecode if last => {
+                let end = frame_jpeg(&cur, None)?;
+                (end, cur[..end].to_vec())
+            }
+            Filter::CcittFaxDecode if last => {
+                let params = CcittParams::from_dict(dp)?;
+                if params.columns < width {
+                    return Err(bad("CCITT columns < width"));
+                }
+                // EI belongs to the content stream. The bytes produced by
+                // a preceding filter contain only the compressed fax data.
+                let end = if idx == 0 {
+                    find_ccitt_ei(&cur).ok_or_else(|| bad("missing EI after CCITT data"))?
+                } else {
+                    cur.len()
+                };
+                (
+                    end,
+                    ccitt::decode(&cur[..end], &params, height, true, control)?,
+                )
+            }
+            Filter::DctDecode | Filter::CcittFaxDecode => {
+                return Err(bad("image codec must be the final filter"));
+            }
+            _ => decode_lossless(&cur, filter, dp, control)?,
+        };
+        if idx == 0 {
+            consumed = end;
+        } else if !cur[end..].iter().copied().all(is_ws) {
+            return Err(bad("trailing bytes after filter data"));
         }
-        let dp = dp_list.get(idx).and_then(|d| d.as_ref());
-        let (_, next, dct) = decode_single_framed(&cur, filter, dp, width, height, control)?;
-        cur = next;
-        is_dct = dct;
+        cur = std::borrow::Cow::Owned(decoded);
     }
-    Ok((consumed, cur, is_dct))
+    Ok((
+        consumed,
+        cur.into_owned(),
+        filters.last() == Some(&Filter::DctDecode),
+    ))
 }
 
-fn decode_single_framed(
+/// For an XObject the entire stream is available and there is no EI token.
+/// Each outer filter must account for every non-whitespace byte.
+pub(super) fn decode_wrapper(
     data: &[u8],
-    filter: InlineFilter,
+    filter: Filter,
     dp: Option<&Dict<'_>>,
-    width: u32,
-    height: u32,
     control: Option<&Control<'_>>,
-) -> Result<(usize, Vec<u8>, bool)> {
+) -> Result<Vec<u8>> {
+    let (end, out) = decode_lossless(data, filter, dp, control)?;
+    if !data[end..].iter().copied().all(is_ws) {
+        return Err(Error::format("Trailing bytes after PDF image filter"));
+    }
+    Ok(out)
+}
+
+fn decode_lossless(
+    data: &[u8],
+    filter: Filter,
+    dp: Option<&Dict<'_>>,
+    control: Option<&Control<'_>>,
+) -> Result<(usize, Vec<u8>)> {
     check_cancelled(control)?;
     match filter {
-        InlineFilter::AsciiHex => {
-            let mut digits = Vec::new();
-            let mut pos = 0usize;
-            let mut found_eod = false;
-            while pos < data.len() {
-                let b = data[pos];
-                pos += 1;
+        Filter::AsciiHexDecode => {
+            let mut out = Vec::new();
+            let mut high = None;
+            for (pos, &b) in data.iter().enumerate() {
+                if pos.is_multiple_of(65536) {
+                    check_cancelled(control)?;
+                }
                 if b == b'>' {
-                    found_eod = true;
-                    break;
+                    if let Some(hi) = high {
+                        out.push(hi << 4);
+                    }
+                    return Ok((pos + 1, out));
                 }
                 if is_ws(b) {
                     continue;
                 }
                 let d = char::from(b)
                     .to_digit(16)
-                    .ok_or_else(|| bad("invalid ASCIIHex digit"))?;
-                digits.push(d as u8);
+                    .ok_or_else(|| bad("invalid ASCIIHex digit"))? as u8;
+                if let Some(hi) = high.take() {
+                    out.push((hi << 4) | d);
+                } else {
+                    high = Some(d);
+                }
             }
-            if !found_eod {
-                return Err(bad("ASCIIHexDecode missing '>' EOD"));
-            }
-            let out: Vec<u8> = digits
-                .chunks(2)
-                .map(|c| (c[0] << 4) | c.get(1).copied().unwrap_or(0))
-                .collect();
-            Ok((pos, out, false))
+            Err(bad("ASCIIHexDecode missing '>' EOD"))
         }
-        InlineFilter::Ascii85 => {
+        Filter::Ascii85Decode => {
             let mut out = Vec::new();
             let mut group = [0u32; 5];
             let mut g_len = 0usize;
             let mut pos = 0usize;
             let mut found_eod = false;
             while pos < data.len() {
+                if pos.is_multiple_of(65536) {
+                    check_cancelled(control)?;
+                }
                 let b = data[pos];
                 pos += 1;
                 if is_ws(b) {
@@ -554,6 +587,9 @@ fn decode_single_framed(
                     if g_len != 0 {
                         return Err(bad("ASCII85 'z' inside group"));
                     }
+                    if out.len() as u64 + 4 > Limits::MAX_INPUT {
+                        return Err(Error::limit("ASCII85Decode expansion limit"));
+                    }
                     out.extend_from_slice(&[0, 0, 0, 0]);
                     continue;
                 }
@@ -569,6 +605,9 @@ fn decode_single_framed(
                     }
                     if acc > u64::from(u32::MAX) {
                         return Err(bad("ASCII85 overflow"));
+                    }
+                    if out.len() as u64 + 4 > Limits::MAX_INPUT {
+                        return Err(Error::limit("ASCII85Decode expansion limit"));
                     }
                     out.extend_from_slice(&(acc as u32).to_be_bytes());
                     g_len = 0;
@@ -592,11 +631,14 @@ fn decode_single_framed(
                     return Err(bad("ASCII85 overflow"));
                 }
                 let bytes = (acc as u32).to_be_bytes();
+                if (out.len() + g_len - 1) as u64 > Limits::MAX_INPUT {
+                    return Err(Error::limit("ASCII85Decode expansion limit"));
+                }
                 out.extend_from_slice(&bytes[..g_len - 1]);
             }
-            Ok((pos, out, false))
+            Ok((pos, out))
         }
-        InlineFilter::Flate => {
+        Filter::FlateDecode => {
             use flate2::{Decompress, FlushDecompress, Status};
             let mut dec = Decompress::new(true);
             let mut out = Vec::new();
@@ -615,69 +657,66 @@ fn decode_single_framed(
                 }
                 if st == Status::StreamEnd {
                     let consumed = dec.total_in() as usize;
-                    let unpredicted = apply_predictor(out, dp)?;
-                    return Ok((consumed, unpredicted, false));
+                    let unpredicted = apply_predictor(out, dp, control)?;
+                    return Ok((consumed, unpredicted));
                 }
                 if dec.total_in() as usize == in_before && produced == 0 {
                     return Err(bad("truncated FlateDecode stream"));
                 }
             }
         }
-        InlineFilter::RunLength => {
+        Filter::RunLengthDecode => {
             let mut out = Vec::new();
             let mut pos = 0usize;
             while pos < data.len() {
+                if (out.len() & 0xffff) < 128 {
+                    check_cancelled(control)?;
+                }
                 let len = data[pos];
                 pos += 1;
                 if len == 128 {
-                    return Ok((pos, out, false));
+                    return Ok((pos, out));
+                }
+                let count = if len < 128 {
+                    usize::from(len) + 1
+                } else {
+                    257 - usize::from(len)
+                };
+                if (out.len() + count) as u64 > Limits::MAX_INPUT {
+                    return Err(Error::limit("RunLengthDecode expansion limit"));
                 }
                 if len < 128 {
-                    let n = usize::from(len) + 1;
-                    if pos + n > data.len() {
+                    if pos + count > data.len() {
                         return Err(bad("truncated RunLengthDecode literal"));
                     }
-                    out.extend_from_slice(&data[pos..pos + n]);
-                    pos += n;
+                    out.extend_from_slice(&data[pos..pos + count]);
+                    pos += count;
                 } else {
-                    let n = 257 - usize::from(len);
                     if pos >= data.len() {
                         return Err(bad("truncated RunLengthDecode repeat"));
                     }
                     let b = data[pos];
                     pos += 1;
-                    out.resize(out.len() + n, b);
-                }
-                if out.len() as u64 > Limits::MAX_INPUT {
-                    return Err(Error::limit("RunLengthDecode expansion limit"));
+                    out.resize(out.len() + count, b);
                 }
             }
             Err(bad("RunLengthDecode missing 0x80 EOD"))
         }
-        InlineFilter::Lzw => {
-            let early_change = dp
-                .and_then(|d| d.get::<i32>(b"EarlyChange"))
-                .is_none_or(|v| v != 0);
+        Filter::LzwDecode => {
+            let early_change = match dp.and_then(|d| d.get::<Object<'_>>(b"EarlyChange")) {
+                None => true,
+                Some(Object::Number(n)) => match n.as_f64() {
+                    0. => false,
+                    1. => true,
+                    _ => return Err(bad("invalid LZW EarlyChange")),
+                },
+                _ => return Err(bad("invalid LZW EarlyChange")),
+            };
             let (consumed, decoded) = decode_lzw_framed(data, early_change, control)?;
-            let unpredicted = apply_predictor(decoded, dp)?;
-            Ok((consumed, unpredicted, false))
+            let unpredicted = apply_predictor(decoded, dp, control)?;
+            Ok((consumed, unpredicted))
         }
-        InlineFilter::Dct => {
-            let consumed = frame_jpeg(data, None)?;
-            Ok((consumed, data[..consumed].to_vec(), true))
-        }
-        InlineFilter::Ccitt => {
-            let params = CcittParams::from_dict(dp)?;
-            if params.columns < width {
-                return Err(bad("CCITT columns < width"));
-            }
-            // Locate candidate `EI` boundaries or decode directly with inline=true.
-            // Note: ccitt::decode with inline=true enforces the RTC/EOFB terminator
-            // when EndOfBlock is true and returns EXR_FORMAT on truncated data.
-            let end = find_ccitt_ei(data).ok_or_else(|| bad("missing EI after CCITT data"))?;
-            let decoded = ccitt::decode(&data[..end], &params, height, true, control)?;
-            Ok((end, decoded, false))
-        }
+        _ => Err(Error::unsupported("Unsupported PDF image filter chain")),
     }
 }
 
@@ -812,6 +851,9 @@ fn decode_lzw_framed(
     let mut prev: Option<Vec<u8>> = None;
     let mut out = Vec::new();
     let adjust = usize::from(early_change);
+    if read_code(code_size)? != 256 {
+        return Err(bad("LZW stream must start with a clear code"));
+    }
 
     loop {
         check_cancelled(control)?;
@@ -856,87 +898,21 @@ fn decode_lzw_framed(
     }
 }
 
-fn apply_predictor(data: Vec<u8>, dp: Option<&Dict<'_>>) -> Result<Vec<u8>> {
+fn apply_predictor(
+    data: Vec<u8>,
+    dp: Option<&Dict<'_>>,
+    control: Option<&Control<'_>>,
+) -> Result<Vec<u8>> {
     let Some(dp) = dp else { return Ok(data) };
-    let predictor = dp.get::<i32>(b"Predictor").unwrap_or(1);
-    if predictor <= 1 {
-        return Ok(data);
-    }
-    let colors = dp.get::<i32>(b"Colors").unwrap_or(1).max(1) as usize;
-    let bpc = dp.get::<i32>(b"BitsPerComponent").unwrap_or(8).max(1) as usize;
-    let columns = dp.get::<i32>(b"Columns").unwrap_or(1).max(1) as usize;
-    let bpp = (colors * bpc).div_ceil(8).max(1);
-    let row_bytes = (columns * colors * bpc).div_ceil(8);
-
-    if predictor == 2 {
-        // TIFF Predictor 2 (horizontal differencing for 8-bit samples).
-        if bpc != 8 {
-            return Ok(data);
-        }
-        let mut out = data;
-        for row in out.chunks_mut(row_bytes) {
-            for i in bpp..row.len() {
-                row[i] = row[i].wrapping_add(row[i - bpp]);
-            }
-        }
-        return Ok(out);
-    }
-    if (10..=15).contains(&predictor) {
-        let stride = row_bytes + 1;
-        if row_bytes == 0 || !data.len().is_multiple_of(stride) {
-            return Err(bad("invalid PNG predictor row size"));
-        }
-        let rows = data.len() / stride;
-        let mut out = vec![0u8; rows * row_bytes];
-        for r in 0..rows {
-            let filter = data[r * stride];
-            let src = &data[r * stride + 1..(r + 1) * stride];
-            let dst_start = r * row_bytes;
-            for i in 0..row_bytes {
-                let left = if i >= bpp {
-                    out[dst_start + i - bpp]
-                } else {
-                    0
-                };
-                let up = if r > 0 {
-                    out[(r - 1) * row_bytes + i]
-                } else {
-                    0
-                };
-                let up_left = if r > 0 && i >= bpp {
-                    out[(r - 1) * row_bytes + i - bpp]
-                } else {
-                    0
-                };
-                let pred = match filter {
-                    0 => 0,
-                    1 => left,
-                    2 => up,
-                    3 => u8::midpoint(left, up),
-                    4 => paeth(left, up, up_left),
-                    _ => return Err(bad("unknown PNG predictor filter byte")),
-                };
-                out[dst_start + i] = src[i].wrapping_add(pred);
-            }
-        }
-        return Ok(out);
-    }
-    Err(bad("unsupported Predictor value"))
-}
-
-fn paeth(a: u8, b: u8, c: u8) -> u8 {
-    let (a, b, c) = (i32::from(a), i32::from(b), i32::from(c));
-    let p = a + b - c;
-    let pa = (p - a).abs();
-    let pb = (p - b).abs();
-    let pc = (p - c).abs();
-    if pa <= pb && pa <= pc {
-        a as u8
-    } else if pb <= pc {
-        b as u8
-    } else {
-        c as u8
-    }
+    crate::predictor::undo(
+        data,
+        |key, default| match dp.get::<Object<'_>>(key) {
+            None | Some(Object::Null(_)) => Ok(default),
+            Some(Object::Number(n)) if n.as_f64().fract() == 0. => Ok(n.as_f64() as i64),
+            _ => Err(Error::format("Invalid PDF predictor parameter")),
+        },
+        control,
+    )
 }
 
 /// Work shared by a page and all Forms it paints during validation.

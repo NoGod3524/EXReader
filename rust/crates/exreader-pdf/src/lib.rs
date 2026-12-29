@@ -21,6 +21,7 @@ pub mod metadata;
 pub mod metadata_write;
 pub mod navigation;
 pub mod ocg;
+mod predictor;
 mod recovery;
 pub mod render;
 pub mod renderer;
