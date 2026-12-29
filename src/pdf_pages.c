@@ -120,7 +120,8 @@ static int first_kid(page_reader *r,uint32_t id,uint32_t *kid) {
 /* Advance before resolving the reference, which can move the value arena. */
 static int take_kid(page_reader *r,uint32_t *kid,uint32_t *id) {
   const exr_pdf_value *v=exr_pdf_value_at(r->file,*kid);
-  if(v->kind!=EXR_PDF_REF) return invalid(r,"PDF page tree Kids entry is not an indirect reference");
+  *id=EXR_PDF_NONE;
+  if(!v || v->kind!=EXR_PDF_REF) return invalid(r,"PDF page tree Kids entry is not an indirect reference");
   *id=*kid; *kid=v->next; return 1;
 }
 static int visit(page_reader *r,uint32_t id,uint32_t parent,inherited state,unsigned depth) {
