@@ -9,7 +9,10 @@ import argparse
 from collections import Counter
 import ctypes as c
 import copy
+import hashlib
 import io
+import json
+import math
 from pathlib import Path
 import random
 import struct
@@ -64,8 +67,9 @@ class Engine:
             getattr(sdk, "exr_layout_" + name).restype = P
         sdk.exr_layout_config_defaults.restype = Config
         sdk.exr_document_text.restype = P
-        for name in ("layout_free", "pager_free", "document_free"):
+        for name in ("layout_free", "pager_free", "document_free", "font_free"):
             getattr(sdk, "exr_" + name).argtypes = [P]
+            getattr(sdk, "exr_" + name).restype = None
         inputs = (FontInput * len(fonts))(*[FontInput(data, len(data), face)
                                             for data, face in fonts])
         self.font = P()
@@ -117,11 +121,16 @@ class Engine:
         else:
             pager = P()
             status = self.call("pager_create", document, self.font, c.byref(config), pager)
-            while not status and len(parts) < MAX_PAGES:
+            while not status:
                 layout = P()
                 status = self.call("pager_next", pager, layout)
                 if status or not layout:
                     break
+                if len(parts) == MAX_PAGES:
+                    self.sdk.exr_layout_free(layout)
+                    self.sdk.exr_pager_free(pager)
+                    self.sdk.exr_document_free(document)
+                    raise ValueError("Pager exceeded the comparison page limit")
                 parts.append(self.records(layout))
             self.sdk.exr_pager_free(pager)
         self.sdk.exr_document_free(document)
@@ -392,6 +401,77 @@ def shrink(chapter, differs, attempts=2000):
     return ET.tostring(root, encoding="unicode")
 
 
+def digest(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+def record_inputs(hasher, chapter, page, reference):
+    """Ignore ZIP timestamps and DLL rebuild timestamps. Pin the actual reference output."""
+    text, parts = reference
+    request = json.dumps([chapter, page], sort_keys=True, ensure_ascii=False).encode()
+    hasher.update(hashlib.sha256(request).digest())
+    hasher.update(hashlib.sha256(text).digest())
+    if isinstance(parts, tuple):
+        hasher.update(struct.pack("<ii", -1, parts[0]))
+        return
+    hasher.update(struct.pack("<i", len(parts)))
+    for part in parts:
+        for name, (fmt, _) in ARRAYS.items():
+            hasher.update(struct.pack("<Q", len(part[name])))
+            record = struct.Struct("<" + fmt)
+            for row in part[name]:
+                hasher.update(record.pack(*row))
+
+
+def outcome(left, right, found):
+    ref_error = isinstance(left[1], tuple)
+    cand_error = isinstance(right[1], tuple)
+    if ref_error and cand_error:
+        return "different_errors" if found else "agreed_errors"
+    if ref_error:
+        return "candidate_only"
+    if cand_error:
+        return "reference_only"
+    return "different_layouts" if found else "matched_layouts"
+
+
+def changes(previous, current):
+    """Compare by seed only if inputs, font faces and observed reference results match."""
+    if previous.get("schema") != current["schema"] or previous.get("scope") != current["scope"]:
+        raise ValueError("Incompatible layout baseline. Check seeds, fonts, settings and reference.")
+    first, count = current["scope"]["first"], current["scope"]["count"]
+    states = []
+    for report in (previous, current):
+        mismatches = report.get("differences")
+        if not isinstance(mismatches, dict) or not all(
+                isinstance(key, str) and key.isdecimal() and str(int(key)) == key
+                and first <= int(key) < first + count for key in mismatches):
+            raise ValueError("Invalid layout baseline seeds")
+        totals = report.get("outcomes", {})
+        if not isinstance(totals, dict) or any(type(n) is not int or n < 0 for n in totals.values()):
+            raise ValueError("Invalid layout baseline counts")
+        if not all(isinstance(row, dict) and row.get("outcome") in
+                   ("candidate_only", "reference_only", "different_errors", "different_layouts")
+                   for row in mismatches.values()):
+            raise ValueError("Invalid layout baseline outcomes")
+        state = {int(key): row["outcome"] for key, row in mismatches.items()}
+        expected = Counter(totals)
+        expected.pop("matched_layouts", None)
+        expected.pop("agreed_errors", None)
+        if sum(totals.values()) != count or Counter(state.values()) != expected:
+            raise ValueError("Incomplete layout baseline")
+        states.append(state)
+    before, after = states
+    # With an unchanged reference, a candidate-only success that disappears
+    # now fails in both engines. A layout mismatch can also become a rejection.
+    lost = {seed for seed, state in before.items()
+            if (state == "candidate_only" and after.get(seed) != "candidate_only")
+            or (state == "different_layouts" and after.get(seed) == "reference_only")}
+    old, new = set(before), set(after)
+    return dict(fixed=sorted(old - new - lost), regressions=sorted((new - old) | lost),
+                remaining=sorted((old & new) - lost))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, required=True)
@@ -406,8 +486,14 @@ def main():
     parser.add_argument("--tolerance", type=float, default=.02, help="Pixels")
     parser.add_argument("--show", type=int, default=20, help="Reported documents")
     parser.add_argument("--shrink", action="store_true", help="Reduce the reported documents")
+    parser.add_argument("--output", type=Path, help="Write a new JSON report")
+    parser.add_argument("--baseline", type=Path, help="Compare seeds against a previous report")
     args = parser.parse_args()
-    tool_run()
+    tool_run(args.output)
+    if args.output and args.output.exists():
+        parser.error("Output already exists")
+    if args.first < 0 or args.count <= 0 or not math.isfinite(args.tolerance) or args.tolerance < 0:
+        parser.error("Invalid seed range or tolerance")
     features = set(args.features.split(","))
     if not features <= set(FEATURES):
         parser.error("Unknown feature")
@@ -415,31 +501,70 @@ def main():
     for item in args.font:
         name, _, face = item.partition("@")
         fonts.append((Path(name).read_bytes(), int(face or 0)))
+    try:
+        previous = json.loads(args.baseline.read_bytes()) if args.baseline else None
+    except (OSError, ValueError) as err:
+        parser.error(f"Cannot read layout baseline ({err})")
+    if args.baseline and not isinstance(previous, dict):
+        parser.error("Invalid layout baseline")
     engines = [Engine(path.resolve(), fonts) for path in (args.reference, args.candidate)]
     sys.stdout.reconfigure(encoding="utf-8")
+    fingerprint = hashlib.sha256()
+    kinds, outcomes, differences = Counter(), Counter(), {}
 
-    def compare(chapter, page):
+    def compare(chapter, page, seed=None):
         data = book(chapter)
-        return difference(*(engine.layout(data, page, args.paged) for engine in engines),
-                          args.tolerance)
+        left, right = (engine.layout(data, page, args.paged) for engine in engines)
+        found = difference(left, right, args.tolerance)
+        if seed is not None:
+            if args.output or args.baseline:
+                record_inputs(fingerprint, chapter, page, left)
+            state = outcome(left, right, found)
+            outcomes[state] += 1
+            if found:
+                differences[str(seed)] = dict(outcome=state, field=found[0], detail=found[1])
+        return found
 
-    kinds = Counter()
-    for seed in range(args.first, args.first + args.count):
-        chapter, page = Generator(seed, features).document()
-        found = compare(chapter, page)
-        if not found:
-            continue
-        kinds[found[0]] += 1
-        if sum(kinds.values()) > args.show:
-            continue
-        print(f"{seed}: {found[0]}, {found[1]}")
-        if args.shrink:
-            # A status keeps both errors, or one rejection could turn into another.
-            size = 2 if found[0] == "status" else 1
-            small = shrink(chapter, lambda t: (compare(t, page) or ())[:size] == found[:size])
-            print(f"  {page}\n  {small}")
-    print(f"{args.count} documents, {sum(kinds.values())} differences", dict(kinds.most_common()))
-    return int(bool(kinds))
+    try:
+        for seed in range(args.first, args.first + args.count):
+            chapter, page = Generator(seed, features).document()
+            found = compare(chapter, page, seed)
+            if not found:
+                continue
+            kinds[found[0]] += 1
+            if len(differences) > args.show:
+                continue
+            print(f"{seed}: {found[0]}, {found[1]}")
+            if args.shrink:
+                # Keep both errors so one rejection cannot turn into another.
+                size = 2 if found[0] == "status" else 1
+                small = shrink(chapter, lambda t: (compare(t, page) or ())[:size] == found[:size])
+                print(f"  {page}\n  {small}")
+    finally:
+        for engine in engines:
+            engine.sdk.exr_font_free(engine.font)
+    print(f"{args.count} documents, {len(differences)} differences", dict(kinds.most_common()))
+    print(dict(outcomes))
+    failed = bool(differences)
+    if args.output or args.baseline:
+        scope = dict(first=args.first, count=args.count, tolerance=args.tolerance,
+                     features=sorted(features), paged=args.paged, samples=fingerprint.hexdigest(),
+                     fonts=[dict(sha256=digest(data), face=face) for data, face in fonts])
+        report = dict(schema="EXReader.layout.v1", scope=scope, outcomes=outcomes,
+                      reference=digest(args.reference.read_bytes()),
+                      candidate=digest(args.candidate.read_bytes()), differences=differences)
+        if args.baseline:
+            try:
+                report["changes"] = changes(previous, report)
+            except (ValueError, TypeError, AttributeError) as err:
+                parser.error(str(err))
+            failed |= bool(report["changes"]["regressions"])
+            print({kind: len(seeds) for kind, seeds in report["changes"].items()})
+        if args.output:
+            with args.output.open("x", encoding="utf-8") as out:
+                json.dump(report, out, indent=2)
+                out.write("\n")
+    return int(failed)
 
 
 if __name__ == "__main__":

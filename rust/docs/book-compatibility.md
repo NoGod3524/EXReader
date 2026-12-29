@@ -102,3 +102,40 @@ other. Both DLLs run in the tool's own process, so a crash ends the run.
 `--font` 可重复，按顺序回退，`文件@1` 选择字体集合中的其他字面。`--paged` 改用分页器。
 生成器避开两处有意的差异：从右到左段落中的注音在 Rust 中按 CSS 排序，
 相邻的纵中横单元互不影响字形。两个 DLL 都在工具进程内运行，崩溃会中止对照。
+
+### Repeat the same comparison · 固定样本复测
+
+Pass `--output` to save the failing seeds. On the next run, keep the same
+reference, settings and font files in fallback order. Use `--baseline` to
+list which seeds were fixed, which newly differ, and which still differ.
+Both runs need a complete report. A change to the generated documents, page
+settings, fonts, tolerance or observed reference output invalidates the
+comparison. A DLL rebuild with identical reference results is fine.
+
+用 `--output` 保存差异种子，复测时以 `--baseline` 指定首轮报告。
+两轮都要跑完。样本、页面设置、字体文件或顺序、容差、原版实测结果发生变化，
+工具会拒绝比较。即使差异总数相同，也能查到具体修复和新增的差异。
+
+For a guarded run, place both DLLs and the temporary reports in the same
+managed task. Set `$old` and `$new` to the two Rust builds.
+
+```powershell
+$common = @('--reference', $ref, '--font', 'bindings/assets/NotoSans-Regular.ttf',
+            '--font', 'C:/Windows/Fonts/msyh.ttc', '--first', '0', '--count', '3000')
+$base = Join-Path $env:EXR_QA_DIR 'layout-old.json'
+$out = Join-Path $env:EXR_REPORT_DIR 'layout-new.json'
+python -B $tool @common --candidate $old --output $base
+if (-not (Test-Path -LiteralPath $base)) { throw 'Missing layout baseline' }
+python -B $tool @common --candidate $new --baseline $base --output $out
+```
+
+`matched_layouts` counts successful layouts only. `agreed_errors` counts
+matching rejections. `reference_only` and `candidate_only` specify which
+engine returned a layout. Losing a candidate layout is a regression even
+when the reference also rejects that document. The command exits nonzero
+for a regression or any outstanding difference, including a pre-existing one.
+
+`matched_layouts` 只统计双方成功排版且结果一致的样本。双方返回相同错误的样本
+归入 `agreed_errors`。`reference_only` 和 `candidate_only` 分别表示仅原版或仅候选版
+能排版。候选版原先能排版、现在拒绝的样本计入回归，即使原版也拒绝这个样本。
+存在回归或任何未消除的差异时，命令都返回非零退出码。
