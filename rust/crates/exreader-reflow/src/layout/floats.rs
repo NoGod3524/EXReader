@@ -173,21 +173,10 @@ impl FlowBuilder<'_> {
         }
     }
 
-    /// Whether a float at `y`, which leaves `beside` next to it, would pass
-    /// the text in front of it. A float is never above the line of such text.
-    fn passes_pending(
-        &mut self,
-        pending: f32,
-        y: f32,
-        beside: f32,
-        x: f32,
-        width: f32,
-    ) -> Result<bool> {
-        if pending <= 0. || pending <= beside + 0.001 {
-            return Ok(false);
-        }
-        let line = self.float_slot(pending, 1., ClearSide::None, x, width)?;
-        Ok(line.is_none_or(|(_, line)| y <= line + 0.001))
+    /// A float on the current line can force a break before it. If it
+    /// has already moved below other floats, leave that line pending.
+    fn passes_pending(&self, pending: f32, y: f32, beside: f32) -> bool {
+        pending > 0. && y <= self.cursor_block && pending > beside + 0.001
     }
 
     fn add_float(
@@ -238,7 +227,7 @@ impl FlowBuilder<'_> {
             return Ok(false);
         };
         let (mut left, space, _) = self.space_at(y, height, x, width);
-        if self.passes_pending(pending, y, space - outer, x, width)? {
+        if self.passes_pending(pending, y, space - outer) {
             self.flush_batch(self.frames.len() - 2, true, control)?;
             return Ok(false);
         }
@@ -379,7 +368,7 @@ impl FlowBuilder<'_> {
             return Err(Error::format("Floating fragment made no progress"));
         };
         let (mut left, space, _) = self.space_at(y, height, x, width);
-        if self.passes_pending(pending, y, space - outer, x, width)? {
+        if self.passes_pending(pending, y, space - outer) {
             self.flush_batch(self.frames.len() - 2, true, control)?;
             return Ok(false);
         }
@@ -503,6 +492,44 @@ impl FlowBuilder<'_> {
             self.resume_floats(control)?;
         }
         Ok(())
+    }
+
+    /// A continued float opens the next page at the position already read
+    /// by the shaper. It can be ahead of the first line that did not fit.
+    /// The copied lines move the start back, but retain that end offset.
+    pub(super) fn note_float_read(&mut self, tail: &[PlacedGlyphItem]) {
+        if self.root.is_none_or(|root| !root.floating) {
+            return;
+        }
+        let Some(first) = tail.first() else {
+            return;
+        };
+        if first.glyph.end < self.last_offset {
+            return;
+        }
+        // A new line opportunity flushes a shaping run as soon as its
+        // first scalar arrives. Simple fonts flush at every grapheme.
+        let mut read = first.glyph.cluster_end;
+        for pair in tail.windows(2) {
+            let next = &pair[1];
+            let g = &next.glyph;
+            if g.boundaries & u32::from(BOUNDARY_GRAPHEME) != 0
+                && (next.break_ok
+                    || next.mandatory_break
+                    || !self
+                        .font
+                        .as_ref()
+                        .is_some_and(|font| font.uses_layout_tables(pair[0].glyph.font_index)))
+            {
+                // The next glyph may already be a ligature. Only its
+                // first scalar was needed to close the preceding run.
+                let bytes = char::from_u32(g.codepoint).map_or(1, char::len_utf8);
+                read = read.max(g.start.saturating_add(bytes).min(g.end));
+                break;
+            }
+            read = read.max(g.cluster_end);
+        }
+        self.last_offset = self.last_offset.max(read);
     }
 
     /// Continue unfinished floats at the top of a new page.

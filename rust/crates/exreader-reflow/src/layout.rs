@@ -1811,8 +1811,6 @@ struct FlowFrame {
     batch_han: [bool; 2],
     /// Lines in front of a float were requested, and the last one is held.
     batch_held: bool,
-    /// Width of a held batch, or zero.
-    pending: f32,
 }
 
 /// Inline position and size of a border box and its content.
@@ -1970,6 +1968,12 @@ fn same_run(a: &InlineRun, b: &InlineRun) -> bool {
         && (left.hyphens == right.hyphens || !(soft(a) || soft(b)))
 }
 
+type JoinedRun<'a> = (
+    std::borrow::Cow<'a, InlineRun>,
+    Vec<(usize, usize)>,
+    Vec<(usize, usize)>,
+);
+
 /// Neighbouring runs separated at most by out-of-flow content are shaped as
 /// one. Returns the text of all of them, the start and node of each further run
 /// so that glyphs keep their owner, and where `skip_gaps` moves offsets. The
@@ -1977,11 +1981,7 @@ fn same_run(a: &InlineRun, b: &InlineRun) -> bool {
 fn join_runs<'a>(
     run: &'a InlineRun,
     ranges: &mut std::iter::Peekable<impl Iterator<Item = (usize, usize, &'a InlineAtom)>>,
-) -> (
-    std::borrow::Cow<'a, InlineRun>,
-    Vec<(usize, usize)>,
-    Vec<(usize, usize)>,
-) {
+) -> JoinedRun<'a> {
     let mut joined = std::borrow::Cow::Borrowed(run);
     let mut owners = Vec::new();
     let mut gaps = Vec::new();
@@ -2112,6 +2112,9 @@ pub(crate) struct FlowCheckpoint {
     page: usize,
     cursor_block: f32,
     bottom_inset: f32,
+    // Percentage block sizes in a local context keep their original
+    // basis when the containing page or its open insets change.
+    page_reference: f32,
     floats: Vec<FloatRect>,
     pending_floats: Vec<floats::PendingFloat>,
     local_resume: Option<orthogonal::Local>,
@@ -2720,6 +2723,7 @@ impl<'a> FlowBuilder<'a> {
             page: self.page,
             cursor_block: self.cursor_block,
             bottom_inset: self.bottom_inset,
+            page_reference: self.page_reference,
             floats: self.floats.clone(),
             pending_floats: self.pending_floats.clone(),
             local_resume: self.local_resume.clone(),
@@ -2774,6 +2778,7 @@ impl<'a> FlowBuilder<'a> {
         self.page = cp.page;
         self.cursor_block = cp.cursor_block;
         self.bottom_inset = cp.bottom_inset;
+        self.page_reference = cp.page_reference;
         self.floats = cp.floats;
         self.pending_floats = cp.pending_floats;
         self.local_resume = cp.local_resume;
@@ -3203,6 +3208,15 @@ impl<'a> FlowBuilder<'a> {
                 self.advance_floats(control)?;
                 return Ok(());
             }
+            if let Some(parent) = idx.checked_sub(1)
+                && !self.frames[parent].batch_held
+                && !self.frames[parent].inline_batch.is_empty()
+            {
+                self.hold_batch(parent, control)?;
+                if self.resume.is_some() {
+                    return Ok(());
+                }
+            }
             let raw = self.source.style(node_idx).clone();
             if self.layout_float(node_idx, avail_x, avail_w, &raw, control)? {
                 self.frames.pop();
@@ -3378,7 +3392,6 @@ impl<'a> FlowBuilder<'a> {
     fn stream_frame_children(&mut self, idx: usize, control: Option<&Control<'_>>) -> Result<()> {
         check_cancelled(control)?;
         let node_idx = self.frames[idx].node;
-        let st = self.frames[idx].st.clone();
         let inner_x = self.frames[idx].inner_x;
         let inner_w = self.frames[idx].inner_w;
         let next_child = match self.frames[idx].phase {
@@ -3401,22 +3414,7 @@ impl<'a> FlowBuilder<'a> {
                 if cst.float_side == FloatSide::None {
                     self.flush_batch(idx, false, control)?;
                 } else if !self.frames[idx].inline_batch.is_empty() {
-                    let behind = self.han_behind(node_idx, following);
-                    self.bidi_around = self.text_around(node_idx, &self.frames[idx].inline_batch);
-                    let frame = &mut self.frames[idx];
-                    frame.batch_han[1] = behind;
-                    frame.batch_held = true;
-                    self.inline_mode = InlineMode {
-                        first_line: frame.batch_first,
-                        before: frame.batch_before,
-                        hold: true,
-                        soft: true,
-                        han: frame.batch_han,
-                    };
-                    let atoms = frame.inline_batch.clone();
-                    self.layout_inline_atoms(
-                        node_idx, &atoms, inner_x, inner_w, &st, None, control,
-                    )?;
+                    self.frames[idx].batch_han[1] = self.han_behind(node_idx, following);
                 }
                 self.frames.push(FlowFrame::new(c, inner_x, inner_w, cst));
             } else if self.frames[idx].inline_batch.is_empty()
@@ -3443,6 +3441,27 @@ impl<'a> FlowBuilder<'a> {
         Ok(())
     }
 
+    /// Fit the inline batch against the floats on this page, leaving
+    /// its unfinished line for the float to anchor to. A page break
+    /// before the float can change the available room on a retry.
+    fn hold_batch(&mut self, idx: usize, control: Option<&Control<'_>>) -> Result<()> {
+        let node = self.frames[idx].node;
+        self.bidi_around = self.text_around(node, &self.frames[idx].inline_batch);
+        let frame = &mut self.frames[idx];
+        frame.batch_held = true;
+        self.inline_mode = InlineMode {
+            first_line: frame.batch_first,
+            before: frame.batch_before,
+            hold: true,
+            soft: true,
+            han: frame.batch_han,
+        };
+        let (x, width) = (frame.inner_x, frame.inner_w);
+        let atoms = frame.inline_batch.clone();
+        let st = frame.st.clone();
+        self.layout_inline_atoms(node, &atoms, x, width, &st, None, control)
+    }
+
     /// Place the collected inline content of a block. `soft` breaks its last
     /// line although the paragraph continues behind a float.
     fn flush_batch(&mut self, idx: usize, soft: bool, control: Option<&Control<'_>>) -> Result<()> {
@@ -3457,7 +3476,6 @@ impl<'a> FlowBuilder<'a> {
         let before = std::mem::replace(&mut frame.batch_before, last);
         let han = frame.batch_han;
         frame.batch_han = [soft && cjk::ends_in_han(&atoms, han[0]), false];
-        frame.pending = 0.;
         if atoms.is_empty() {
             return Ok(());
         }
@@ -3558,9 +3576,9 @@ impl<'a> FlowBuilder<'a> {
             frame.inline_batch = atoms;
             frame.batch_before = before;
             frame.batch_first = held.map_or(first, |line| line.first_line);
-            frame.pending = held.map_or(0., |line| line.width + line.indent);
+            return held.map_or(0., |line| line.width + line.indent);
         }
-        self.frames[idx].pending
+        0.
     }
 
     /// Whether the inline text of a paragraph from `node` on contains Han.
@@ -4969,6 +4987,7 @@ impl<'a> FlowBuilder<'a> {
             let mut end = cursor;
             let mut extent = 0.0f32;
             let mut fit = cjk::Fit::default();
+            let mut overflow_at = None;
             let mut unit = cursor;
             let mut last_break: Option<usize> = None;
             let mut forced_break = false;
@@ -5029,6 +5048,7 @@ impl<'a> FlowBuilder<'a> {
                         east_asian,
                     );
                 if overflows {
+                    overflow_at = Some(end);
                     let mut line = hyphen::Overflow {
                         start: cursor,
                         floor: last_break.unwrap_or(cursor),
@@ -5120,6 +5140,23 @@ impl<'a> FlowBuilder<'a> {
                 self.unfit = true;
                 return Err(fragment::too_small());
             }
+            // A float can still precede this whole line. Save the pending
+            // text before searching for a corridor, which can move the
+            // block cursor below earlier floats.
+            if mode.hold && end == items.len() && !forced_break && !raw_end {
+                self.held = Some(HeldLine {
+                    start: items[cursor].glyph.cluster_start,
+                    width: cjk::line_width(
+                        &items[cursor..end],
+                        self.font.as_deref(),
+                        f32::INFINITY,
+                        east_asian,
+                    ),
+                    first_line: is_first_line,
+                    indent,
+                });
+                break;
+            }
             if beside && attempts < RETRY_LINES {
                 // The slot must hold the finished line at its own height and
                 // at least its first cluster. Fitting starts over if either
@@ -5169,20 +5206,6 @@ impl<'a> FlowBuilder<'a> {
             attempts = 0;
             // A title or an ornament ends with its text.
             forced_break |= end == items.len() && raw_end;
-            if mode.hold && end == items.len() && !forced_break {
-                self.held = Some(HeldLine {
-                    start: items[cursor].glyph.cluster_start,
-                    width: cjk::line_width(
-                        &items[cursor..end],
-                        self.font.as_deref(),
-                        f32::INFINITY,
-                        east_asian,
-                    ),
-                    first_line: is_first_line,
-                    indent,
-                });
-                break;
-            }
             // Pagination check.
             // Compare line edges directly. The tolerance above applies
             // only to rejecting a line taller than the available page.
@@ -5200,6 +5223,8 @@ impl<'a> FlowBuilder<'a> {
                             && matches!(frame.phase, FramePhase::Exit | FramePhase::Children(_))
                     })
                 {
+                    let scanned = overflow_at.unwrap_or(end - 1).min(items.len() - 1);
+                    self.note_float_read(&items[scanned..]);
                     // Splicing discretionary breaks can double a vector's
                     // capacity. Avoid retaining unused space in checkpoints.
                     if self.config.hyphenator.is_some()

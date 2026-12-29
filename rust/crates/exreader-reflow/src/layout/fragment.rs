@@ -155,9 +155,11 @@ impl FlowBuilder<'_> {
         self.used_inline = self.used_inline.max(end + self.inline_end);
     }
 
-    /// Block extent of the page around all local contexts.
+    /// Paginated fragments keep the containing page's size across retries.
+    /// A whole unpaginated unit measures against its own available room,
+    /// after the containing block's insets.
     fn block_reference(&self) -> f32 {
-        if self.page_reference > 0. {
+        if self.allow_breaks && self.page_reference > 0. {
             self.page_reference
         } else {
             self.flow_room()
@@ -583,7 +585,6 @@ impl FlowFrame {
             batch_before: [None; 2],
             batch_han: [false; 2],
             batch_held: false,
-            pending: 0.,
         }
     }
 }

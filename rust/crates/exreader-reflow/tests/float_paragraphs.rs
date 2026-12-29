@@ -37,10 +37,14 @@ fn layout_at(font: &str, [width, height]: [f32; 2], css: &str, body: &str) -> La
     };
     let all = Layout::create_ex(&doc, Some(Arc::clone(&font)), &config, None).unwrap();
     let mut pager = Pager::create(doc, Some(font), &config).unwrap();
+    let mut ranges = Vec::new();
     let mut paged = Vec::new();
     while let Some(page) = pager.next(None).unwrap() {
+        ranges.extend(page.pages().iter().map(|p| (p.start, p.end)));
         paged.extend((page.lines().iter()).map(|line| (line.start, line.end, line.x, line.y)));
     }
+    let full_ranges: Vec<_> = all.pages().iter().map(|p| (p.start, p.end)).collect();
+    assert_eq!(ranges, full_ranges);
     let whole = all.lines().iter();
     let whole: Vec<_> = whole
         .map(|line| (line.start, line.end, line.x, line.y))
@@ -254,6 +258,104 @@ fn a_float_never_lands_in_front_of_the_text_before_it() {
     let text = letters('m').map(|g| g.page).max().expect("text");
     let float = letters('b').map(|g| g.page).min().expect("float");
     assert!(float >= text, "float on page {float}, text on page {text}");
+}
+
+#[test]
+fn waiting_for_a_float_does_not_advance_the_unfinished_line() {
+    // The ten pixels beside X cannot fit W. Y belongs just below X,
+    // before the line containing W gets its own position.
+    let body = r#"<span style="float:right;height:40px">X</span>W<span style="float:left;height:60px">Y</span>"#;
+    let horizontal = layout_at(LATIN, [200., 180.], "span{width:190px}", body);
+    check(
+        &horizontal,
+        &[(0, 1, 10., 0.), (2, 3, 0., 40.), (1, 2, 0., 100.)],
+    );
+
+    let css = "html{writing-mode:vertical-rl}span{height:190px}";
+    let vertical = layout_at(LATIN, [180., 200.], css, &body.replace("height", "width"));
+    check(
+        &vertical,
+        &[(0, 1, 152., 10.), (2, 3, 112., 0.), (1, 2, 52., 0.)],
+    );
+}
+
+#[test]
+fn a_resumed_float_keeps_its_percentage_basis_for_nested_floats() {
+    // Y is first encountered on page two. The padding of Z on that
+    // page must not change the size of its preceding sibling's contents.
+    let body =
+        r#"<div><span style="height:90%">X</span><span style="height:25%">Y</span></div><p>Z</p>"#;
+    let css = "div{float:right;width:190px}span{float:left;width:190px}p{margin:0;padding:20px}";
+    let horizontal = layout_at(LATIN, [200., 320.], css, body);
+    assert_eq!(horizontal.lines()[2].page, 1);
+    assert_eq!(horizontal.lines()[2].y, 80.);
+
+    let css = format!(
+        "html{{writing-mode:vertical-lr}}{}",
+        css.replace("width", "height")
+    );
+    let vertical = layout_at(LATIN, [320., 200.], &css, &body.replace("height", "width"));
+    assert_eq!(vertical.lines()[2].page, 1);
+    assert_eq!(vertical.lines()[2].x, 80.);
+}
+
+#[test]
+fn continued_floats_include_the_shaped_run_in_page_ranges() {
+    let ranges = |height, text: &str| {
+        let body = format!("<span>{text}</span>");
+        let page = layout_at(LATIN, [200., height], "span{float:right;width:20px}", &body);
+        page.pages()
+            .iter()
+            .map(|p| (p.start, p.end))
+            .collect::<Vec<_>>()
+    };
+    // The first slice paints three letters. On the next page the
+    // shaper has read the entire word, including letters painted later.
+    assert_eq!(ranges(90., "XXXXXXXXX"), [(0, 3), (3, 9), (6, 9)]);
+    // Reading stops at the scalar that starts the next shaping run.
+    let words = ranges(90., "ABC DEF GHI JK LMNO PQRS");
+    assert_eq!(&words[..3], [(0, 4), (4, 9), (8, 13)]);
+    // The first scalar of the following ffi ligature ends at byte 12.
+    let ligatures = ranges(60., "W fi fi fi ffi ffi XXXXXX");
+    assert_eq!(ligatures[1], (5, 12));
+}
+
+#[test]
+fn a_row_can_defer_a_pending_line_and_its_float_together() {
+    let body = concat!(
+        "<table><tr><td>W<br/>W</td></tr>",
+        r#"<tr><td>A<span style="float:left;width:40px">Z</span>B</td>"#,
+        "<td>W</td></tr></table>",
+    );
+    // The first row leaves 16 pixels. Neither A nor Z fits, but the
+    // unbroken line fits on a fresh page, so the cell can be retried.
+    let page = layout_at(LATIN, [300., 72.], "table{margin:0}td{padding:0}", body);
+    let letters: Vec<_> = page
+        .glyphs()
+        .iter()
+        .filter_map(|g| {
+            let ch = char::from_u32(g.codepoint)?;
+            matches!(ch, 'A' | 'Z' | 'B').then_some((ch, g.page))
+        })
+        .collect();
+    assert_eq!(letters, [('A', 1), ('Z', 1), ('B', 2)]);
+}
+
+#[test]
+fn centering_a_tall_row_measures_its_float_inside_the_table_border() {
+    let body = concat!(
+        r#"<span style="float:right;height:40px;width:80px">A</span>"#,
+        r#"<table><tr><td style="vertical-align:middle">X</td>"#,
+        r#"<td><span style="float:left;height:25%;width:35px">Z</span>"#,
+        "Y<br/>Y<br/>Y<br/>Y<br/>Y<br/>Y</td></tr></table>",
+    );
+    let css = "table{border:4px solid}td{padding:0}";
+    let horizontal = layout_at(LATIN, [320., 200.], css, body);
+    assert_eq!(horizontal.pages().len(), 2);
+    // The row is measured without breaks, then painted in two fragments.
+    // The bottom border subtracts four pixels from the measurement basis.
+    assert_eq!(horizontal.lines()[1].y, 98.5, "{:?}", horizontal.lines());
+    assert_eq!(horizontal.lines()[3].y, 54.);
 }
 
 #[test]
