@@ -1,0 +1,5 @@
+interface:
+  display_name: "EXReader 界面设计"
+  short_description: "按阅读器设计规范修改页面，并核对不同窗口和缩放下的前后截图"
+  brand_color: "#BD4028"
+  default_prompt: "请用 $exreader-design 检查目标页面，沿用业务逻辑完成修改并提供多尺寸截图对照。"

@@ -128,7 +128,9 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
             for(const auto &[k,b]:images)if(k.page==page && k.type==kind && b.bitmap && !b.error && b.nonwhite)return true;
             return false;
         };
-        shot(out/"01-home.png");
+        resize(810,520,1);shot(out/"01-home-narrow.png");
+        resize(1698,1062,1.5f);shot(out/"01-home-hidpi.png");
+        resize(1336,838,1);shot(out/"01-home.png");
         click(Action::Guide);
         if(!check(settle() && doc && doc->total()==6,"Chinese filename and six-page document"))return 5;
         log<<"Guide title "<<utf8(doc->title)<<", fallback faces "<<doc->fontCount<<std::endl;
@@ -232,6 +234,8 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
         auto expected=offsetY;
         closeBook();settle();
         check(settings.items.size()==1 && settings.items.front().page==4,"recent file position");
+        // Keep build paths out of screenshot evidence. Restore the saved record below.
+        if(!settings.items.empty())settings.items.front().path=fs::path(L"示例文档")/guide.filename();
         shot(out/"11-recent.png");
         settings.items.clear();settings.load();
         check(settings.items.size()==1 && settings.items.front().marks.contains(2),"saved bookmarks reload");
@@ -252,6 +256,10 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
         }
         check(popup==Popup::More && moreTools,
               "narrow toolbar overflow exposes new reader tools in More menu");
+        check(!hits.empty() && std::all_of(hits.begin(),hits.end(),[&](const Hit &item){
+            return item.rect.height()>=ui::target && item.rect.l>=0 && item.rect.r<=W &&
+                   item.rect.t>=0 && item.rect.b<=H;
+        }),"short window keeps More menu rows at least 32 DIP and inside the window");
         shot(out/"14-more-narrow.png");
         doAction(Action::Cancel);
         doAction(Action::Keys);paint();

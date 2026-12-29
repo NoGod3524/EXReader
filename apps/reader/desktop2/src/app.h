@@ -271,7 +271,7 @@ class App {
     double libContentH=0;
     Rect libBody{},libSearchEdit{},metaEdits[5]{};
     Draw d;
-    Palette colors;
+    Palette colors=Palette::withTheme(false);
     fs::path guide;
     u64 generation=0,findToken=0,frame=0,relayoutToken=0;
     int wpx=0,hpx=0;
@@ -432,6 +432,7 @@ class App {
     int failedCode=0;
     int activeMatch=-1,matchScan=0,matchSkipped=0;
     int matchToRestore=0; // Ordinal for the same query after repagination.
+    bool followSearchHit=false; // Move to the result when the scan reaches it.
     bool searching=false,matchCapped=false,findPending=false;
     vector<Match> matches;
     vector<UndoPosition> jumps;
@@ -628,6 +629,9 @@ class App {
     void notification();
     // Cover library views, organization, import, and background cache management.
     void homeHeader();
+    void dimBackground();
+    void panelSurface(Rect r, bool dialog=false);
+    void fieldSurface(Rect r, bool focused, bool error=false);
     void libraryView();
     void paintBookCard(int idx,const LibraryItem &item,Rect card,bool focused);
     void paintLibraryPopup();

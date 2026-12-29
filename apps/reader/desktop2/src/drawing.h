@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "reader.h"
+#include "design.h"
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wincodec.h>
@@ -9,20 +10,7 @@
 
 namespace desk {
 using Microsoft::WRL::ComPtr;
-using Color=unsigned;
 using Bitmap=ComPtr<ID2D1Bitmap>;
-struct Palette {
-    Color background=0xf7f6f3,panel=0xffffff,side=0xfdfcfb,canvas=0xe5e6e8;
-    Color ink=0x20242b,muted=0x626973,hint=0x89909a,border=0xe7e6e3;
-    Color hover=0xf1f1ef,pressed=0xe9e9e7,focus=0xffede7,accent=0xcf4c34;
-    Color brand=0xd65239,sheet=0xfff7ee,rail=0xc4c7ca,popup=0xffffff;
-    static Palette withTheme(bool dark){
-        if(!dark)return {};
-        return {0x181b20,0x23262c,0x202329,0x15181c,0xf1f2f4,0xb4bac3,0x9099a4,
-                0x373b43,0x30343b,0x383e46,0x452d2b,0xff937d,0xd65239,0x362b29,
-                0x565d66,0x292d34};
-    }
-};
 enum class Icon {
     None,Home,Open,Sun,Moon,Help,More,Settings,Search,Bookmark,Marked,Sidebar,
     Prev,Next,Up,Down,Plus,Minus,Rotate,Fit,Width,Clock,Close,Full,ExitFull,

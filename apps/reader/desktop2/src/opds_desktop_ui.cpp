@@ -185,21 +185,18 @@ void App::paintOpds() {
     bool browse = !s.page.url.empty(), waiting = s.worker.busy();
     s.urlBox = s.userBox = s.passwordBox = s.queryBox = {};
     hits.clear();
-    d.fill(box(0,0,W,H),0x172329,0,settings.dark ? .62f : .34f);
+    dimBackground();
     float w = min(browse ? 756.f : 596.f, W-28), h = min(browse ? 662.f : 406.f, H-28);
     Rect p = box((W-w)/2,(H-h)/2,w,h);
     popupRect = p;
-    d.shadow(p,16,2);
-    d.fill(p,c.panel,16);
-    d.border(p,c.border,16);
+    panelSurface(p,true);
     float x = p.l+24, y = p.t+19, inner = w-48, right = p.r-24;
     d.symbol(Icon::Globe,x+11,y+15,21,c.accent);
-    d.text(browse ? s.page.title : L"添加在线书源",box(x+32,y,inner-202,30),19,c.ink,650);
+    d.text(browse ? s.page.title : L"添加在线书源",box(x+32,y,inner-202,30),ui::subtitle,c.ink,ui::strong);
     if (browse && !waiting) action(box(right-145,y,106,32),L"切换书源",Icon::None,Action::OpdsChange);
     control(box(right-32,y,32,32),Icon::Close,Action::Cancel,L"关闭并清除本次登录  Esc");
     auto field = [&](Rect r, Edit e, Rect &target, const wstring &hint) {
-        d.fill(r,c.panel,8);
-        d.border(r,editSelection==int(e)?c.accent:c.border,8,1.2f);
+        fieldSurface(r,editSelection==int(e));
         if (!waiting) target = r.pad(12,6);
         if (!interactive() || waiting) d.text(hint,r.pad(12,5),13,c.hint);
         if (!waiting) addHit(r,Action::OpdsInput,L"",int(e));
@@ -216,7 +213,7 @@ void App::paintOpds() {
         field(box(x,y+26,half,40),Edit::OpdsUser,s.userBox,L"公开目录可留空");
         field(box(x+half+14,y+26,half,40),Edit::OpdsPass,s.passwordBox,L"仅本次使用");
         y += 86;
-        d.fill(box(x,y,inner,43),c.hover,9);
+        d.fill(box(x,y,inner,43),c.side,ui::overlayRadius);
         d.symbol(Icon::Lock,x+20,y+21,16,c.muted);
         d.text(L"仅在操作时访问同一 HTTPS 书源。关闭面板即清除登录信息。",box(x+38,y,inner-50,43),12,c.muted);
         if (!waiting) action(box(right-126,p.b-60,126,37),L"浏览目录",Icon::Go,Action::OpdsLoad,true);
@@ -250,9 +247,12 @@ void App::paintOpds() {
         for (int i=s.offset; i<min(int(rows.size()),s.offset+s.visible); ++i) {
             auto &row = s.page.rows[rows[i]];
             bool nav = row.kind==opds::Kind::Feed, blocked = row.kind==opds::Kind::Blocked;
-            if (i==s.selected) d.fill(box(x-5,y,inner+10,60),c.focus,8);
+            if (i==s.selected) {
+                d.fill(box(x-8,y,inner+16,60),c.focus,ui::controlRadius);
+                d.fill(box(x-8,y+14,3,32),c.accent,1.5f);
+            }
             d.fill(box(x,y,inner,1),c.border);
-            d.fill(box(x+1,y+10,40,40),nav?c.focus:c.hover,9);
+            d.fill(box(x+1,y+10,40,40),nav?c.focus:c.hover,ui::controlRadius);
             d.symbol(nav?Icon::Folder:Icon::Book,x+21,y+30,20,nav?c.accent:c.muted);
             d.text(row.title,box(x+54,y+6,inner-206,25),14,c.ink,600);
             wstring detail = formatName(row.kind);
@@ -276,6 +276,6 @@ void App::paintOpds() {
     wstring message = s.status;
     if (browse && message.empty()) message = L"仅获取同源、公开或直接授权的 EPUB、PDF 和 CBZ，保存至 data\\books。";
     d.text(message,box(x,p.b-(browse?44:62),inner-(waiting||!browse?142:0),36),12,
-           s.failed ? c.accent : c.muted);
+           s.failed ? c.danger : c.muted);
 }
 } // namespace desk

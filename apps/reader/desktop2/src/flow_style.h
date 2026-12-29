@@ -28,9 +28,10 @@ struct TextPos {
     size_t offset = 0;
     unsigned image = 0; // One-based illustration in this part, independent of the text bytes.
     bool valid() const { return part >= 0; }
-    bool matches(int pagePart, size_t start, size_t end, unsigned pageImage) const {
+    bool matches(int pagePart, size_t start, size_t end, unsigned pageImage,
+                 const vector<unsigned> &otherImages) const {
         if (part != pagePart) return false;
-        if (image) return image == pageImage;
+        if (image) return image == pageImage || std::binary_search(otherImages.begin(), otherImages.end(), image);
         return offset >= start && (offset < end || (start == end && offset == start));
     }
     auto operator<=>(const TextPos &) const = default;

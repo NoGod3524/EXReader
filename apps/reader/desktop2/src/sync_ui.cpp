@@ -5,7 +5,6 @@
 
 namespace desk {
 namespace {
-constexpr Color white = 0xffffff;
 
 wstring syncModeLabel(SyncBackend b) {
     switch (b) {
@@ -718,7 +717,7 @@ void App::paintSyncPopup() {
     syncUrlEdit = {};
     syncUserEdit = {};
     syncPassEdit = {};
-    d.fill(box(0, 0, W, H), 0x172329, 0, settings.dark ? .62f : .34f);
+    dimBackground();
 
     bool busySync = syncWorker && syncWorker->isBusy();
     bool isDav = (syncDraftBackend == SyncBackend::WebDAV);
@@ -727,55 +726,54 @@ void App::paintSyncPopup() {
     float ph = isDav ? min(596.f + histExtra, H - 28.f) : min(496.f + histExtra, H - 28.f);
     Rect panel = box((W - pw) * .5f, (H - ph) * .5f, pw, ph);
     popupRect = panel;
-    d.shadow(panel, 16, 2.2f);
-    d.fill(panel, c.panel, 16);
-    d.border(panel, c.border, 16);
+    panelSurface(panel,true);
 
-    float x = panel.l + 26, y = panel.t + 22, innerW = pw - 52;
+    const bool compact = isDav && ph < 580.f + histExtra;
+    float x = panel.l + ui::xl, y = panel.t + (compact ? ui::lg : ui::xl), innerW = pw - 2 * ui::xl;
     d.symbol(Icon::Sync, x + 11, y + 15, 21, c.accent);
-    d.text(L"跨设备同步（WebDAV / NAS）", box(x + 30, y, innerW - 140, 30), 18.5f, c.ink, 650);
+    d.text(L"跨设备同步（WebDAV / NAS）", box(x + 30, y, innerW - 140, 30), ui::subtitle, c.ink, ui::strong);
 
     // Status pill
     wstring pillText = busySync ? L"同步中…" :
                        !sync.lastError.empty() ? L"连接异常" :
                        sync.config.enabled ? L"已就绪" : L"未启用";
     Color pillBg = busySync ? c.focus :
-                   !sync.lastError.empty() ? (settings.dark ? 0x4b2626 : 0xfde8e8) :
-                   sync.config.enabled ? (settings.dark ? 0x203a2f : 0xe7f5ee) : c.hover;
+                   !sync.lastError.empty() ? c.dangerBg :
+                   sync.config.enabled ? c.successBg : c.hover;
     Color pillFg = busySync ? c.accent :
-                   !sync.lastError.empty() ? (settings.dark ? 0xff9e9e : 0xb42318) :
-                   sync.config.enabled ? (settings.dark ? 0x7fdca8 : 0x1e6b46) : c.muted;
+                   !sync.lastError.empty() ? c.danger :
+                   sync.config.enabled ? c.success : c.muted;
     float pillW = max(66.f, d.measure(pillText, 12, 600) + 20);
     Rect pill = box(panel.r - 58 - pillW, y + 3, pillW, 24);
     d.fill(pill, pillBg, 12);
     d.text(pillText, pill, 12, pillFg, 600, Align::Center);
     control(box(panel.r - 48, y - 2, 33, 33), Icon::Close, Action::Cancel, L"关闭  Esc", false, true, 0, 19);
 
-    y += 38;
-    d.text(L"手动触发、按需同步；启动与阅读时不会自动联网。", box(x, y, innerW, 22), 12.2f, c.muted);
-    y += 30;
+    y += compact ? 32 : 38;
+    d.text(L"手动同步，启动和阅读时不会自动联网。", box(x, y, innerW, 22), ui::caption, c.muted);
+    y += compact ? 24 : 30;
 
     // Mode segmented control
     Rect seg = box(x, y, innerW, 38);
-    d.fill(seg, c.hover, 9);
+    d.fill(seg, c.side, ui::controlRadius);
     float half = (innerW - 6) * .5f;
     Rect tabFolder = box(seg.l + 3, seg.t + 3, half, 32);
     Rect tabDav = box(seg.l + 3 + half, seg.t + 3, half, 32);
-    if (!isDav) { d.fill(tabFolder, c.panel, 7); d.border(tabFolder, c.border, 7); }
-    if (isDav) { d.fill(tabDav, c.panel, 7); d.border(tabDav, c.border, 7); }
+    const auto activeMode = isDav ? tabDav : tabFolder;
+    d.fill(activeMode, c.focus, ui::controlRadius);
+    d.fill(box(activeMode.cx()-16, activeMode.b-2, 32, 2), c.accent, 1);
     d.text(L"本地 / NAS 文件夹", tabFolder, 13, !isDav ? c.accent : c.muted, !isDav ? 650 : 500, Align::Center);
     d.text(L"WebDAV (HTTPS)", tabDav, 13, isDav ? c.accent : c.muted, isDav ? 650 : 500, Align::Center);
     addHit(tabFolder, Action::SyncModeSet, L"使用本地磁盘、映射盘符或 UNC 共享目录", 0);
     addHit(tabDav, Action::SyncModeSet, L"使用支持 HTTPS 的 WebDAV 服务器子目录", 1);
-    y += 52;
+    y += compact ? 46 : 52;
 
     auto drawField = [&](const wstring &label, Rect &outRect, Edit which, Action act,
-                         const wstring &fallbackText, bool isPass = false, float rightBtnW = 0) {
-        d.text(label, box(x, y, innerW, 22), 12.5f, c.ink, 600);
-        y += 24;
-        Rect f = box(x, y, innerW - rightBtnW, 38);
-        d.fill(f, c.side, 7);
-        d.border(f, editSelection == int(which) ? c.accent : c.border, 7, 1.2f);
+                         const wstring &fallbackText, bool isPass = false, float rightBtnW = 0, float inset = 0) {
+        const float fieldW=innerW-rightBtnW-inset;
+        d.text(label, box(x+inset, y, fieldW, 22), ui::caption, c.ink, ui::strong);
+        Rect f = box(x+inset, y+24, fieldW, 38);
+        fieldSurface(f,editSelection==int(which));
         float rightPad = isPass ? 40.f : 10.f;
         outRect = {f.l + 10, f.t + 7, f.r - rightPad, f.b - 7};
         if (testing || !interactive()) {
@@ -800,30 +798,32 @@ void App::paintSyncPopup() {
         Rect f = drawField(L"同步文件夹（支持本地、映射盘符如 Z:\\ 或 UNC \\\\server\\share\\dir）",
                            syncPathEdit, Edit::SyncPath, Action::SyncPathInput,
                            sync.config.folderPath, false, 102);
-        action(box(f.r + 8, y, 94, 38), L"浏览…", Icon::Folder, Action::SyncBrowseFolder);
-        y += 50;
+        action(box(f.r + 8, f.t, 94, 38), L"浏览…", Icon::Folder, Action::SyncBrowseFolder);
+        y = f.b + ui::md;
     } else {
         drawField(L"服务器子目录 URL（必须使用 https://，不含密码或查询参数）",
                   syncUrlEdit, Edit::SyncUrl, Action::SyncUrlInput, sync.config.webdavUrl);
-        y += 48;
-        drawField(L"用户名（可选）", syncUserEdit, Edit::SyncUser, Action::SyncUserInput, sync.config.username);
-        y += 48;
+        y += 72;
+        const float passwordX = compact ? 192.f : 0.f;
+        drawField(L"用户名（可选）", syncUserEdit, Edit::SyncUser, Action::SyncUserInput, sync.config.username,
+                  false, compact ? innerW-passwordX+ui::md : 0.f);
+        if (!compact) y += 72;
         wstring passLabel = sync.config.hasStoredCredential
             ? L"密码 / 应用专用密码（绑定当前地址与用户名，留空保留）"
             : !syncSessionPass.empty()
               ? L"密码 / 应用专用密码（仅本次会话内存有效）"
               : L"密码 / 应用专用密码（仅存于 Windows 凭据管理器）";
-        drawField(passLabel, syncPassEdit, Edit::SyncPass, Action::SyncPassInput, L"", true);
-        y += 50;
+        drawField(passLabel, syncPassEdit, Edit::SyncPass, Action::SyncPassInput, L"", true, 0, passwordX);
+        y += 74;
     }
 
     // Security & privacy scope banner
     Rect scopeBox = box(x, y, innerW, settings.remember ? 44.f : 62.f);
-    d.fill(scopeBox, settings.dark ? 0x262b33 : 0xf4f3ef, 8);
-    d.border(scopeBox, c.border, 8);
+    d.fill(scopeBox, c.side, ui::overlayRadius);
+    d.border(scopeBox, c.border, ui::overlayRadius);
     d.symbol(Icon::Lock, scopeBox.l + 18, scopeBox.t + 22, 15, c.muted);
     d.text(L"凭据绑定服务器与用户名 · 不上传书籍原文件、本机路径或受限引文",
-           box(scopeBox.l + 34, scopeBox.t + 7, scopeBox.width() - 44, 28), 11.8f, c.ink, 500);
+           box(scopeBox.l + 34, scopeBox.t + 7, scopeBox.width() - 44, 28), ui::caption, c.ink, 500);
     if (!settings.remember) {
         d.text(L"已关闭“保存阅读记录”：本次同步跳过阅读进度与书签，仅同步批注与书库元数据。",
                box(scopeBox.l + 34, scopeBox.t + 32, scopeBox.width() - 44, 22), 11.3f, c.accent, 500);
@@ -833,19 +833,19 @@ void App::paintSyncPopup() {
     // Status / result / error card
     Rect resBox = box(x, y, innerW, 88);
     bool hasErr = !sync.lastError.empty();
-    d.fill(resBox, hasErr ? (settings.dark ? 0x3b2323 : 0xfef2f2) : c.side, 9);
-    d.border(resBox, hasErr ? (settings.dark ? 0x7c3b3b : 0xf5c2c2) : c.border, 9);
+    d.fill(resBox, hasErr ? c.dangerBg : c.side, ui::overlayRadius);
+    d.border(resBox, hasErr ? c.danger : c.border, ui::overlayRadius);
     wstring metaLine = L"设备 " + shortDevId(sync.config.deviceId) +
                        L"  ·  " + syncModeLabel(sync.config.backend);
     if (sync.lastSyncAt > 0) metaLine += L"  ·  上次同步 " + formatLocalTime(sync.lastSyncAt);
     if (!sync.conflicts.empty()) metaLine += L"  ·  已保留冲突 " + to_wstring(sync.conflicts.size()) + L" 项";
-    d.text(metaLine, box(resBox.l + 14, resBox.t + 9, resBox.width() - 28, 22), 11.5f, c.muted, 500);
+    d.text(metaLine, box(resBox.l + 14, resBox.t + 9, resBox.width() - 28, 22), ui::caption, c.muted, 500);
     wstring bodyMsg = !syncStatusText.empty() ? syncStatusText :
                       hasErr ? sync.lastError :
                       !sync.lastSummary.empty() ? sync.lastSummary :
                       L"尚未执行同步。先点击“测试连接”，确认无误后再点击“立即同步”。";
     d.textWrap(bodyMsg, box(resBox.l + 14, resBox.t + 33, resBox.width() - 28, 48), 12.2f,
-               hasErr ? (settings.dark ? 0xffa6a6 : 0xb42318) : c.ink, 500, Align::Left, false, true);
+               hasErr ? c.danger : c.ink, 500, Align::Left, false, true);
 
     // Bottom action bar
     float by = panel.b - 56;
@@ -854,31 +854,29 @@ void App::paintSyncPopup() {
                          !sync.config.folderPath.empty() || !sync.config.webdavUrl.empty();
     if (canDisconnect) {
         Rect disc = box(x, by, 108, 36);
-        d.fill(disc, highlight(disc) ? (settings.dark ? 0x422626 : 0xfee4e2) : c.panel, 8);
-        d.border(disc, settings.dark ? 0x6f3939 : 0xf0c2c2, 8);
-        d.text(L"断开并忘记", disc, 12.5f, settings.dark ? 0xff9e9e : 0xb42318, 600, Align::Center);
+        d.fill(disc, highlight(disc) ? c.dangerBg : c.panel, ui::controlRadius);
+        d.border(disc, c.danger, ui::controlRadius, 1, .5f);
+        d.text(L"断开并忘记", disc, 12.5f, c.danger, 600, Align::Center);
         addHit(disc, Action::SyncDisconnectAsk, L"清除凭据与同步设置（保留本机书籍与批注）");
     }
     if (busySync) {
-        action(box(panel.r - 26 - 110, by, 110, 36), L"取消操作", Icon::Close, Action::SyncCancelOp);
+        action(box(panel.r - ui::xl - 110, by, 110, 36), L"取消操作", Icon::Close, Action::SyncCancelOp);
     } else {
-        action(box(panel.r - 26 - 236, by, 112, 36), L"测试连接", Icon::Globe, Action::SyncTest);
-        action(box(panel.r - 26 - 112, by, 112, 36), L"立即同步", Icon::Sync, Action::SyncNow, true);
+        action(box(panel.r - ui::xl - 236, by, 112, 36), L"测试连接", Icon::Globe, Action::SyncTest);
+        action(box(panel.r - ui::xl - 112, by, 112, 36), L"立即同步", Icon::Sync, Action::SyncNow, true);
     }
 }
 
 void App::paintSyncDisconnectPopup() {
     const auto &c = colors;
     hits.clear();
-    d.fill(box(0, 0, W, H), 0x172329, 0, settings.dark ? .65f : .38f);
+    dimBackground();
     float pw = min(440.f, W - 32.f), ph = 212.f;
     Rect r = popupRect = box((W - pw) * .5f, (H - ph) * .5f, pw, ph);
-    d.shadow(r, 16, 2);
-    d.fill(r, c.panel, 16);
-    d.border(r, c.border, 16);
+    panelSurface(r,true);
     float x = r.l + 26, y = r.t + 22;
     d.symbol(Icon::Warning, x + 10, y + 14, 20, c.accent);
-    d.text(L"断开同步并清除凭据？", box(x + 28, y, pw - 96, 30), 17.5f, c.ink, 650);
+    d.text(L"断开同步并清除凭据？", box(x + 28, y, pw - 96, 30), ui::subtitle, c.ink, ui::strong);
     d.textWrap(L"将尝试从 Windows 凭据管理器删除已保存的密码，清空内存密码、同步地址与合并游标。本机书籍、阅读记录、书库元数据与批注均完整保留。",
                box(x, y + 42, pw - 52, 68), 13, c.muted, 400, Align::Left, false, true);
     action(box(r.r - 230, r.b - 58, 86, 36), L"取消", Icon::None, Action::SyncOpen);

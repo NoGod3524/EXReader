@@ -118,7 +118,8 @@ void App::resize(int width,int height,float scale){
         if(flowDoc()){
             if(novelFlow())activeFlow=activeStyle();
             auto next=currentFlowParams();
-            if(!next.sameLayout(doc->flowParams))scheduleRelayout(false,false);
+            // The in-flight layout can differ even when the window returns to its original size.
+            if(reflowing || !next.sameLayout(doc->flowParams))scheduleRelayout(false,false);
         }
     }
     redraw();
@@ -314,7 +315,7 @@ void App::fontEdits(){
     if(editBrush)DeleteObject(editBrush);
     auto c=colors.panel;
     editBrush=CreateSolidBrush(RGB(c>>16,(c>>8)&255,c&255));
-    editFont=CreateFontW(-int(13.5f*dpi+.5f),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+    editFont=CreateFontW(-int(ui::body*dpi+.5f),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
                          OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
     for(auto w:edits)SendMessageW(w,WM_SETFONT,WPARAM(editFont),TRUE);
     if(old)DeleteObject(old);

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EXReader · 书库改版对照</title>
+<style>
+  :root{color-scheme:light dark;--ink:#20242b;--muted:#565d67;--paper:#f6f6f5;--surface:#fff;--edge:#babdc2;--accent:#ad3823}
+  @media(prefers-color-scheme:dark){:root{--ink:#f4f4f5;--muted:#bfc4cd;--paper:#1c1f24;--surface:#23262c;--edge:#686f79;--accent:#ffa68e}}
+  body{max-width:2780px;margin:auto;padding:clamp(12px,2vw,32px);font:14px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif;color:var(--ink);background:var(--paper)}
+  header,nav,figcaption{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+  h1{font-size:20px;margin:0}h1 span,a{color:var(--accent)}
+  select,button{font:inherit;padding:6px 12px;border:1px solid var(--edge);border-radius:4px;color:inherit;background:var(--surface);cursor:pointer}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+  main{display:grid;gap:24px;grid-template-columns:repeat(2,minmax(0,1fr))}
+  main.stacked{grid-template-columns:1fr}figure{margin:0;min-width:0}figcaption{padding:8px 0;font-weight:600}
+  small,footer,p{color:var(--muted);font-size:14px;font-weight:400}
+  img{display:block;width:100%;height:auto;outline:1px solid var(--edge)}
+  footer{margin-top:20px}
+  @media(max-width:900px){main{grid-template-columns:1fr}button{display:none}}
+</style>
+<header>
+  <h1><span>EXReader</span>　书库改版对照</h1>
+  <nav aria-label="比较设置">
+    <label>场景
+      <select id="scene">
+        <option value="light" data-note="筛选移到左侧。相同窗口里，原来只能看到第一排的书名和进度，现在两排都能看全。">宽窗 · 1336 × 838</option>
+        <option value="narrow" data-note="保留横排筛选，导入文件和文件夹共用一个菜单。第一排进度与更多操作均位于底栏上方。">窄窗 · 810 × 520</option>
+        <option value="medium" data-note="中等窗口保留横排筛选，导入文件与文件夹分开显示。">中等窗口 · 980 × 640</option>
+        <option value="long-filter" data-note="原版的长系列名挤掉了顶栏的「标签」和「重置筛选」。新版为两个操作留出位置，鼠标悬停在系列名上可读全名。">长系列名 · 810 × 520</option>
+        <option value="dark" data-note="检查深色背景上的焦点、已读和文件未找到等状态。">深色 · 1336 × 838</option>
+        <option value="high-dpi" data-note="在 150% 缩放下，有效区域为 1132 × 708。用原图检查文字、图标和焦点边缘。">150% 缩放 · 1698 × 1062</option>
+        <option value="filtered" data-note="筛选出同样的三本收藏，检查各状态的数目与重置入口。">收藏 · 1336 × 838</option>
+        <option value="empty" data-note="空书库使用阅读器已有的书本插图，仍可选择导入文件、导入文件夹或直接拖入。">空书库 · 1336 × 838</option>
+      </select>
+    </label>
+    <button type="button" id="direction" aria-pressed="false">上下对照</button>
+  </nav>
+</header>
+<p id="note" aria-live="polite"></p>
+<main>
+  <figure data-path="before">
+    <figcaption>修改前 <a href="before/light.png">查看原图</a></figcaption>
+    <a href="before/light.png"><img src="before/light.png" alt="修改前的宽窗书库"></a>
+  </figure>
+  <figure data-path="after">
+    <figcaption>修改后 <a href="after/light.png">查看原图</a></figcaption>
+    <a href="after/light.png"><img src="after/light.png" alt="修改后的宽窗书库"></a>
+  </figure>
+</main>
+<footer>EXReader Desktop 2.0 原生自测截图 · 同一组测试文件与字体。首本漫画使用彩色测试图。<a href="../../../DESIGN.md">阅读设计规范</a></footer>
+<script>
+  const scene = document.querySelector('#scene')
+  const direction = document.querySelector('#direction')
+  function showScene() {
+    const choice = scene.selectedOptions[0]
+    document.querySelector('#note').textContent = choice.dataset.note
+    for (const figure of document.querySelectorAll('figure')) {
+      const path = figure.dataset.path + '/' + choice.value + '.png'
+      for (const link of figure.querySelectorAll('a')) link.href = path
+      const shot = figure.querySelector('img')
+      shot.src = path
+      shot.alt = figure.dataset.path === 'after' ? '修改后 ' + choice.text : '修改前 ' + choice.text
+    }
+  }
+  scene.addEventListener('change', showScene)
+  direction.addEventListener('click', () => {
+    const stacked = document.querySelector('main').classList.toggle('stacked')
+    direction.setAttribute('aria-pressed', String(stacked))
+    direction.textContent = stacked ? '并排对照' : '上下对照'
+  })
+  showScene()
+</script>
+</html>

@@ -164,7 +164,8 @@ Point Paper::inverse(Point p,int a) const{
     }
 }
 size_t PageText::memory() const{
-    size_t bytes=plain.capacity()*2+glyphs.capacity()*sizeof(Glyph)+links.capacity()*sizeof(Link);
+    size_t bytes=(plain.capacity()+separatorAfter.capacity())*sizeof(wchar_t)+
+                 glyphs.capacity()*sizeof(Glyph)+links.capacity()*sizeof(Link);
     for(auto &link:links)bytes+=link.uri.capacity()*2;
     return bytes;
 }

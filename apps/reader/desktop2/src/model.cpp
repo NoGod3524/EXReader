@@ -72,7 +72,7 @@ void restoreImagePositions(std::istream &in,std::map<wstring,FlowBookState> &sta
     if(std::any_of(images.begin(),images.end(),[](unsigned n){return n>maxFlowPages;}))return;
     size_t i=0;
     auto apply=[&](TextPos &pos){
-        if(pos.valid() && !pos.offset)pos.image=images[i];
+        if(pos.valid())pos.image=images[i];
         ++i;
     };
     for(auto &[key,state]:states){
@@ -609,6 +609,7 @@ void App::resetDisplay(){
     pageNoteBadges.clear();activeNoteId.clear();editingNoteId.clear();deleteNoteId.clear();contextNoteId.clear();
     noteJumpPending=false;noteResults.clear();noteSearchEdit={};noteTextEdit={};
     activeMatch=-1;matchToRestore=0;findPending=false;matchScan=0;matchSkipped=0;
+    followSearchHit=false;
     transUrlEdit={};transKeyEdit={};translateResult.clear();translateError.clear();translateStatus.clear();
     pages.clear();totalHeight=0;widest=0;offsetX=0;offsetY=0;sidebarY=0;
     spreads.clear();crops.clear();cropStamps.clear();comic={};
@@ -665,6 +666,8 @@ TextPos App::currentTextPos()const{
     if(!flowDoc() || current<0 || current>=doc->total())return {};
     const auto &p=doc->pages[current];
     if(p.part<0)return {};
+    // A taller viewport can combine images that used to have their own pages.
+    if(pinnedTextPos.image && p.contains(pinnedTextPos))return pinnedTextPos;
     // A reflow can place the same byte in the middle of a new page. Preserve
     // it across successive style changes until navigation changes the location.
     size_t off=p.textStart;
@@ -689,14 +692,17 @@ TextPos App::currentTextPos()const{
 }
 // Resolve the same text or illustration for bookmarks, history and back navigation.
 static std::pair<int,bool> pageForTextPos(const Book &book,TextPos pos){
-    int lastInPart=-1;
+    int lastInPart=-1,emptyMatch=-1;
     for(int i=0;i<book.total();++i){
         const auto &p=book.pages[i];
         if(p.part==pos.part){
             lastInPart=i;
-            if(p.contains(pos))return {i,true};
+            if(!p.contains(pos))continue;
+            if(pos.image || p.textStart<p.textEnd)return {i,true};
+            if(emptyMatch<0)emptyMatch=i;
         }else if(p.part>pos.part && lastInPart<0)return {i,true};
     }
+    if(emptyMatch>=0)return {emptyMatch,true};
     return {max(0,lastInPart),false};
 }
 void App::syncFlowMarksPages(){
@@ -713,6 +719,9 @@ void App::scheduleRelayout(bool colorOnly,bool immediate){
     if(immediate || colorOnly){
         if(hwnd)KillTimer(hwnd,8);
         relayoutQueued=false;
+        // A previous layout can already be committed in the worker but not yet
+        // in the UI. Rebuild the page geometry when superseding that request.
+        colorOnly=colorOnly && !reflowing;
         reflowing=true;
         relayoutToken=worker->relayout(currentFlowParams(),currentTextPos(),flowMarks,colorOnly);
         redraw();
@@ -916,6 +925,10 @@ void App::collect(){
             if(r.code==EXR_OK && r.book){
                 stopSpeech();
                 bool wasSearch=(tab==Tab::Search && !query.empty());
+                // A page jump may have left the selected hit behind. Preserve its
+                // ordinal, but only follow it if the reader was still on that page.
+                const bool followHit=activeMatch<0 ? followSearchHit :
+                    activeMatch<int(matches.size()) && matches[activeMatch].page==current;
                 const auto here=currentTextPos();
                 doc=std::move(r.book);
                 record.pages=doc->total();
@@ -948,6 +961,7 @@ void App::collect(){
                     if(wasSearch){
                         // Keep a pending ordinal across consecutive resizes before the scan finishes.
                         if(activeMatch>=0)matchToRestore=activeMatch;
+                        followSearchHit=followHit;
                         ++findToken;matches.clear();activeMatch=-1;matchScan=0;matchSkipped=0;
                         findPending=false;matchCapped=false;
                         searching=true;worker->search(query,findToken);
@@ -1017,7 +1031,8 @@ void App::collect(){
             // Results arrive one page at a time. Wait for the old occurrence, or
             // the final batch if a change of page boundaries removed some hits.
             if(activeMatch<0 && !matches.empty() && (matchToRestore<int(matches.size()) || r.complete))
-                goMatch(min(matchToRestore,int(matches.size())-1));
+                goMatch(min(matchToRestore,int(matches.size())-1),followSearchHit);
+            else if(r.complete)followSearchHit=false;
             if(r.code!=EXR_OK)notice(L"部分页面的文字无法读取。");
             break;
         case Event::Cropped:
@@ -1126,7 +1141,7 @@ void App::recompute(){
     visibleSidebar=doc && (sideWanted() || tab==Tab::Search) && W>=700;
     sidebarW=visibleSidebar ? (tab==Tab::Search ? clamp(W*.255f,246.f,342.f) :
                              clamp(W*.184f,206.f,270.f)) : 0;
-    viewport={sidebarW,56,W,max(100.f,H-(focusView()?4.f:30.f))};
+    viewport={sidebarW,ui::toolbar,W,max(100.f,H-(focusView()?ui::xs:ui::footer))};
     if(!doc)return;
     const int n=doc->total();
     pages.assign(size_t(n),LayoutPage{});
@@ -1422,7 +1437,11 @@ void App::setOffsets(double y,float x,bool focusSide){
             current=pageAt(offsetY+viewport.height()*.5);
         }
     }
-    if(current!=old)pinnedTextPos={};
+    if(current!=old){
+        pinnedTextPos={};
+        followSearchHit=false;
+        findPending=false;
+    }
     if(current!=old || focusSide){sideFocus();buildWindowTitle();}
     if(current!=old && tracker.hasDocument()){
         tracker.onPageChanged(current,ReadingTracker::systemNow());
@@ -1487,6 +1506,10 @@ void App::jump(int page,bool keep){
     if(keep && page!=current){
         jumps.push_back({offsetY,offsetX,current,currentTextPos()});
         if(jumps.size()>80)jumps.erase(jumps.begin());
+    }
+    if(page!=current){
+        followSearchHit=false;
+        findPending=false;
     }
     pinnedTextPos={};
     current=page;
@@ -1561,7 +1584,7 @@ void App::toggleSide(bool force){
     if(focusView())focusSide=force||!focusSide; // temporary, the usual sidebar choice stays
     else settings.sidebar=force||!settings.sidebar;
     reflow();sideFocus();queueSave();redraw();
-    if(flowDoc() && was!=visibleSidebar)scheduleRelayout(false,false);
+    if(flowDoc() && (reflowing || was!=visibleSidebar))scheduleRelayout(false,false);
 }
 void App::chooseTab(Tab next){
     if(!doc)return;
@@ -1581,7 +1604,8 @@ void App::bookmark(int n){
             wstring snip;
             auto tx=texts.find(n);
             if(tx!=texts.end() && tx->second.text)snip=oneLine(tx->second.text->plain,24);
-            flowMarks.push_back({p.startPos(),n,std::move(snip)});
+            auto pos=n==current && pinnedTextPos.image && p.contains(pinnedTextPos)?pinnedTextPos:p.startPos();
+            flowMarks.push_back({pos,n,std::move(snip)});
             std::sort(flowMarks.begin(),flowMarks.end(),[](const FlowBookmark &a,const FlowBookmark &b){return a.pos<b.pos;});
             syncFlowMarksPages();
             notice((settings.remember?L"已添加书签":L"临时书签 · 已关闭阅读记录")+wstring(L" · 第 ")+to_wstring(n+1)+L" 页");
@@ -1603,7 +1627,7 @@ void App::beginSearch(){
         priorTab=tab;tab=Tab::Search;sidebarY=0;
         reflow();sideFocus();
         // The search panel is wider even when the sidebar was already open.
-        if(flowDoc() && (was!=visibleSidebar || !currentFlowParams().sameLayout(doc->flowParams)))
+        if(flowDoc() && (reflowing || was!=visibleSidebar || !currentFlowParams().sameLayout(doc->flowParams)))
             scheduleRelayout(false,false);
     }
     requestEdit(Edit::Search);
@@ -1615,6 +1639,7 @@ void App::find(const wstring &needle){
     ++findToken;
     matches.clear();activeMatch=-1;matchScan=0;matchSkipped=0;
     matchCapped=false;findPending=false;searching=!query.empty();sidebarY=0;
+    followSearchHit=searching;
     worker->search(query,findToken);
     redraw();
 }
@@ -1624,7 +1649,7 @@ void App::endSearch(){
     if(hwnd)KillTimer(hwnd,4);
     clearFocus();setEntry(Edit::Search,L"");find({});
     tab=priorTab;sidebarY=0;settings.sidebar=sidebarWasOpen;reflow();sideFocus();redraw();
-    if(flowDoc() && (was!=visibleSidebar || !currentFlowParams().sameLayout(doc->flowParams)))
+    if(flowDoc() && (reflowing || was!=visibleSidebar || !currentFlowParams().sameLayout(doc->flowParams)))
         scheduleRelayout(false,false);
 }
 void App::goMatch(int index,bool move){
@@ -1633,8 +1658,10 @@ void App::goMatch(int index,bool move){
     activeMatch=((index%n)+n)%n;
     auto &m=matches[activeMatch];
     if(move && m.page!=current)jump(m.page,false);
-    findPending=true;
-    focusMatch();sideFocus();redraw();
+    followSearchHit=false;
+    findPending=move;
+    if(move)focusMatch();
+    sideFocus();redraw();
 }
 void App::focusMatch(){
     if(activeMatch<0 || activeMatch>=int(matches.size()) || !doc)return;
@@ -1680,13 +1707,26 @@ const Link *App::hitLink(Point point)const{
 wstring App::copiedText()const{
     if(!doc || !doc->canCopy || !selection.active)return {};
     int first=min(selection.start.page,selection.end.page),last=max(selection.start.page,selection.end.page);
+    if(first<0 || last>=doc->total())return {};
     wstring result;
+    int previous=-1;
     for(int p=first;p<=last;++p){
         if(!texts.contains(p))return {};
         auto range=selected(p);if(!range || range->end<=range->start)continue;
         auto &s=texts.at(p).text->plain;
-        if(!result.empty())result+=L"\r\n";
+        // Join adjacent chapter slices using the original whitespace. The
+        // gutter of a spread need not coincide with a paragraph boundary.
+        if(previous>=0){
+            const auto &left=doc->pages[previous], &right=doc->pages[p];
+            const auto &gap=texts.at(previous).text->separatorAfter;
+            if(flowDoc() && p==previous+1 && left.part>=0 && left.part==right.part &&
+               (left.textEnd==right.textStart || !gap.empty()))
+                result+=gap;
+            else
+                result+=L"\r\n";
+        }
         result+=s.substr(range->start,range->end-range->start);
+        previous=p;
     }
     std::replace(result.begin(),result.end(),L'\0',L'\ufffd');
     return result;

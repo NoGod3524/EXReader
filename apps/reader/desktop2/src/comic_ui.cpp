@@ -200,22 +200,20 @@ void App::paintComicMenuPopup() {
     const float y = clamp(54.f, 8.f, H - ph - 8.f);
     Rect panel = box(x, y, pw, ph);
     popupRect = panel;
-    d.shadow(panel, 12, 1.8f);
-    d.fill(panel, c.popup, 12);
-    d.border(panel, c.border, 12);
+    panelSurface(panel);
 
     float cx = panel.l + 16.f;
     float cw = pw - 32.f;
     float cy = panel.t + 12.f;
 
-    d.text(L"阅读版式与裁边", box(cx, cy, cw - 32.f, 28), 14.5f, c.ink, 700);
+    d.text(L"阅读版式与裁边", box(cx, cy, cw - 32.f, 28), 16, c.ink, ui::strong);
     control(box(panel.r - 36.f, cy + 1.f, 26.f, 26.f), Icon::Close, Action::Cancel, L"关闭  Esc", false, true, 0, 15.f);
     cy += 34.f;
     d.fill(box(cx, cy, cw, 1), c.border);
     cy += 10.f;
 
     // 1. Page Mode segmented control
-    d.text(L"阅读模式", box(cx, cy, 80, 20), 11.5f, c.muted, 600);
+    d.text(L"阅读模式", box(cx, cy, 80, 20), ui::caption, c.muted, 600);
     d.text(L"P / D / V", box(cx + cw - 70, cy, 70, 20), 10.5f, c.hint, 400, Align::Right);
     cy += 24.f;
     const wchar_t *modeLabels[] = {L"连续", L"单页", L"双页", L"条漫"};
@@ -224,23 +222,23 @@ void App::paintComicMenuPopup() {
     for (int i = 0; i < 4; ++i) {
         Rect r = box(cx + i * (segW + segGap), cy, segW, 30.f);
         bool on = (int(comic.mode) == i);
-        d.fill(r, on ? c.focus : (highlight(r) ? c.hover : c.side), 7);
-        d.border(r, on ? c.accent : c.border, 7, on ? 1.3f : 1.f);
+        d.fill(r, on ? c.focus : (highlight(r) ? c.hover : c.side), ui::controlRadius);
+        d.border(r, on ? c.accent : c.border, ui::controlRadius, on ? 1.3f : 1.f);
         d.text(modeLabels[i], r, 12.5f, on ? c.accent : c.ink, on ? 650 : 500, Align::Center);
         addHit(r, Action::ComicModeSet, wstring(modeLabels[i]) + L"模式", i);
     }
     cy += 40.f;
 
     // 2. Reading Direction
-    d.text(L"翻页方向", box(cx, cy, 80, 20), 11.5f, c.muted, 600);
+    d.text(L"翻页方向", box(cx, cy, 80, 20), ui::caption, c.muted, 600);
     d.text(L"Shift + D", box(cx + cw - 70, cy, 70, 20), 10.5f, c.hint, 400, Align::Right);
     cy += 24.f;
     const float halfW = (cw - 6.f) * .5f;
     for (int i = 0; i < 2; ++i) {
         Rect r = box(cx + i * (halfW + 6.f), cy, halfW, 30.f);
         bool on = (int(comic.dir) == i);
-        d.fill(r, on ? c.focus : (highlight(r) ? c.hover : c.side), 7);
-        d.border(r, on ? c.accent : c.border, 7, on ? 1.3f : 1.f);
+        d.fill(r, on ? c.focus : (highlight(r) ? c.hover : c.side), ui::controlRadius);
+        d.border(r, on ? c.accent : c.border, ui::controlRadius, on ? 1.3f : 1.f);
         d.symbol(i == 0 ? Icon::DirectionLTR : Icon::DirectionRTL, r.l + 18.f, r.cy(), 15.f, on ? c.accent : c.muted);
         d.text(i == 0 ? L"左→右 (LTR)" : L"右→左 (RTL)", box(r.l + 30.f, r.t, r.width() - 36.f, r.height()),
                12.f, on ? c.accent : c.ink, on ? 650 : 500, Align::Center);
@@ -251,12 +249,12 @@ void App::paintComicMenuPopup() {
     // 3. First cover alone (for Dual spread)
     auto toggleRow = [&](const wstring &label, const wstring &hint, bool on, Action act, bool enabled = true) {
         Rect r = box(cx, cy, cw, 30.f);
-        if (enabled && highlight(r)) d.fill(r, c.hover, 6);
+        if (enabled && highlight(r)) d.fill(r, c.hover, ui::controlRadius);
         d.text(label, box(r.l + 2, r.t, cw - 92, r.height()), 12.5f, enabled ? c.ink : c.hint, 500);
         if (!hint.empty()) d.text(hint, box(r.r - 102, r.t, 54, r.height()), 10.5f, c.hint, 400, Align::Right);
         Rect pill = box(r.r - 40.f, r.cy() - 9.5f, 36.f, 19.f);
         d.fill(pill, on && enabled ? c.brand : (enabled ? c.border : c.hover), 9.5f);
-        d.dot(on && enabled ? pill.r - 9.5f : pill.l + 9.5f, pill.cy(), 7.f, 0xffffff);
+        d.dot(on && enabled ? pill.r - 9.5f : pill.l + 9.5f, pill.cy(), 7.f, on && enabled ? c.onBrand : c.panel);
         addHit(r, act, label, 0, enabled);
         cy += 33.f;
     };
@@ -275,15 +273,15 @@ void App::paintComicMenuPopup() {
     Rect minusBtn = box(safetyRow.r - 116.f, safetyRow.t + 2.f, 28.f, 26.f);
     Rect valBox = box(safetyRow.r - 84.f, safetyRow.t + 2.f, 52.f, 26.f);
     Rect plusBtn = box(safetyRow.r - 28.f, safetyRow.t + 2.f, 28.f, 26.f);
-    d.fill(minusBtn, safetyOn && highlight(minusBtn) ? c.hover : c.side, 6);
-    d.border(minusBtn, c.border, 6);
+    d.fill(minusBtn, safetyOn && highlight(minusBtn) ? c.hover : c.side, ui::controlRadius);
+    d.border(minusBtn, c.border, ui::controlRadius);
     d.symbol(Icon::Minus, minusBtn.cx(), minusBtn.cy(), 13.f, safetyOn && comic.cropSafety > 0.001f ? c.ink : c.rail);
     addHit(minusBtn, Action::ComicCropSafety, L"减小安全边距", -1, safetyOn && comic.cropSafety > 0.001f);
 
     d.text(fmtPct(comic.cropSafety), valBox, 12.f, safetyOn ? c.ink : c.hint, 600, Align::Center);
 
-    d.fill(plusBtn, safetyOn && highlight(plusBtn) ? c.hover : c.side, 6);
-    d.border(plusBtn, c.border, 6);
+    d.fill(plusBtn, safetyOn && highlight(plusBtn) ? c.hover : c.side, ui::controlRadius);
+    d.border(plusBtn, c.border, ui::controlRadius);
     d.symbol(Icon::Plus, plusBtn.cx(), plusBtn.cy(), 13.f, safetyOn && comic.cropSafety < 0.079f ? c.ink : c.rail);
     addHit(plusBtn, Action::ComicCropSafety, L"增大安全边距", 1, safetyOn && comic.cropSafety < 0.079f);
     cy += 34.f;
@@ -306,7 +304,7 @@ void App::paintComicMenuPopup() {
         }
     }
     Rect statusBox = box(cx, cy, cw, 26.f);
-    d.fill(statusBox, c.side, 6);
+    d.fill(statusBox, c.side, ui::overlayRadius);
     d.text(cropStatus, statusBox.pad(8, 0), 11.2f, comic.autoCrop ? c.accent : c.muted, 500, Align::Center);
     cy += 34.f;
 
@@ -315,10 +313,10 @@ void App::paintComicMenuPopup() {
     const float qW = (cw - qGap * 2.f) / 3.f;
     auto qBtn = [&](int idx, const wstring &label, Icon ic, Action a) {
         Rect r = box(cx + idx * (qW + qGap), cy, qW, 28.f);
-        d.fill(r, highlight(r) ? c.hover : c.side, 6);
-        d.border(r, c.border, 6);
+        d.fill(r, highlight(r) ? c.hover : c.side, ui::controlRadius);
+        d.border(r, c.border, ui::controlRadius);
         d.symbol(ic, r.l + 15.f, r.cy(), 13.f, c.ink);
-        d.text(label, box(r.l + 24.f, r.t, r.width() - 28.f, r.height()), 11.5f, c.ink, 500, Align::Center);
+        d.text(label, box(r.l + 24.f, r.t, r.width() - 28.f, r.height()), ui::caption, c.ink, 500, Align::Center);
         addHit(r, a, label);
     };
     qBtn(0, L"适页", Icon::Fit, Action::FitPage);
@@ -327,9 +325,9 @@ void App::paintComicMenuPopup() {
     cy += 36.f;
 
     Rect resetBtn = box(cx, cy, cw, 28.f);
-    d.fill(resetBtn, highlight(resetBtn) ? c.hover : c.panel, 6);
-    d.border(resetBtn, c.border, 6);
-    d.text(L"恢复本书默认版式", resetBtn, 11.8f, c.muted, 500, Align::Center);
+    d.fill(resetBtn, highlight(resetBtn) ? c.hover : c.panel, ui::controlRadius);
+    d.border(resetBtn, c.border, ui::controlRadius);
+    d.text(L"恢复本书默认版式", resetBtn, ui::caption, c.muted, 500, Align::Center);
     addHit(resetBtn, Action::ComicReset, L"恢复本书默认阅读版式");
 }
 
@@ -518,21 +516,21 @@ void App::viewButton(Rect r, bool label) {
         control(r, Icon::Book, Action::ViewOpen, tip, open);
         return;
     }
-    d.fill(r, open ? c.focus : highlight(r) ? c.hover : c.side, 8);
-    d.border(r, open ? c.accent : c.border, 8);
+    d.fill(r, open ? c.focus : highlight(r) ? c.hover : c.side, ui::controlRadius);
+    d.border(r, open ? c.accent : c.border, ui::controlRadius);
     d.symbol(across ? Icon::PagedMode : Icon::ScrollMode, r.l + 17.f, r.cy(), 15.f, c.accent);
     wstring text = across ? L"横向" : L"纵向";
     if (focusView()) text = wstring(readModeName(bookView.mode)) + L" · " + text;
     d.text(text, {r.l + 30.f, r.t, r.r - 18.f, r.b}, 12.5f, c.ink, 600);
-    d.symbol(Icon::Down, r.r - 11.f, r.cy(), 11.f, c.muted);
+    d.symbol(Icon::Down, r.r - 11.f, r.cy(), ui::caption, c.muted);
     addHit(r, Action::ViewOpen, tip);
 }
 
 // Novel and comic modes keep only what reading needs. Esc or 标准 brings the full bar back.
 void App::toolbarFocus() {
     auto &c = colors;
-    d.fill(box(0, 0, W, 56), c.panel);
-    d.fill(box(0, 55, W, 1), c.border);
+    d.fill(box(0, 0, W, ui::toolbar), c.panel);
+    d.fill(box(0, ui::toolbar-1, W, 1), c.border);
     auto button = [&](float x, Icon icon, Action a, const wstring &tip, bool selected = false, bool enabled = true) {
         control(box(x, 10, 36, 36), icon, a, tip, selected, enabled);
     };
@@ -552,13 +550,13 @@ void App::toolbarFocus() {
     const int at = fixedPaged() ? activeSpread() : current / step;
     const int last = fixedPaged() ? int(spreads.size()) - 1 : (doc->total() - 1) / step;
     const bool rtl = isRTL();
+    d.fill(box(start, 10, 219, 36), c.side, ui::controlRadius);
     float x = start;
     button(x, Icon::Prev, Action::Prev, rtl ? L"下一页  ←" : L"上一页  ←", false, rtl ? at < last : at > 0);
     x += 42;
-    pageEdit = box(x, 13, 48, 30);
-    d.fill(pageEdit, c.side, 6);
-    d.border(pageEdit, editSelection == 0 ? c.accent : c.border, 6);
-    if (testing || editSelection != 0) d.text(to_wstring(current + 1), pageEdit, 13, c.ink, 600, Align::Center);
+    pageEdit = box(x, 12, 48, 32);
+    fieldSurface(pageEdit,editSelection==0);
+    if (testing || editSelection != 0) d.text(to_wstring(current + 1), pageEdit, ui::body, c.ink, ui::strong, Align::Center);
     addHit(pageEdit, Action::Page, L"跳转页码  Ctrl + G");
     x += 53;
     d.text(L"/  " + to_wstring(doc->total()), box(x, 10, 82, 36), 13, c.muted);
@@ -569,8 +567,8 @@ void App::toolbarFocus() {
     viewButton(box(x, 12, 122, 32), true);
     x += 128;
     Rect back = box(x, 12, 58, 32);
-    d.fill(back, highlight(back) ? c.hover : c.side, 8);
-    d.border(back, c.border, 8);
+    d.fill(back, highlight(back) ? c.hover : c.side, ui::controlRadius);
+    d.border(back, c.outline, ui::controlRadius);
     d.text(L"标准", back, 12.5f, c.ink, 600, Align::Center);
     addHit(back, Action::ViewMode, L"返回标准模式  Esc", int(ReadMode::Standard));
     x += 64;
@@ -589,28 +587,26 @@ void App::paintViewPopup() {
     const float pw = min(372.f, W - 20.f), ph = 342.f;
     Rect panel = popupRect = box(clamp((viewX > 0 ? viewX : W) - pw * .5f, 10.f, W - pw - 10.f),
                                  clamp(54.f, 8.f, max(8.f, H - ph - 8.f)), pw, ph);
-    d.shadow(panel, 13, 1.8f);
-    d.fill(panel, c.popup, 13);
-    d.border(panel, c.border, 13);
+    panelSurface(panel);
 
     const float lx = panel.l + 16.f, cw = pw - 32.f;
-    d.text(L"阅读方式", box(lx + 1, panel.t + 8, 100, 32), 15.5f, c.ink, 650);
-    d.text(L"Ctrl + Shift + V", box(panel.r - 176, panel.t + 8, 128, 32), 11.f, c.hint, 400, Align::Right);
+    d.text(L"阅读方式", box(lx + 1, panel.t + 8, 100, 32), 16, c.ink, ui::strong);
+    d.text(L"Ctrl + Shift + V", box(panel.r - 176, panel.t + 8, 128, 32), ui::caption, c.hint, 400, Align::Right);
     control(box(panel.r - 40, panel.t + 10, 28, 28), Icon::Close, Action::Cancel, L"关闭  Esc", false, true, 0, 16);
     d.fill(box(panel.l + 12, panel.t + 45, pw - 24, 1), c.border);
 
     float y = panel.t + 54.f;
     auto section = [&](const wstring &name, const wstring &keys) {
-        d.text(name, box(lx, y, 120, 20), 11.5f, c.muted, 600);
+        d.text(name, box(lx, y, 120, 20), ui::caption, c.muted, 600);
         d.text(keys, box(lx + cw - 120, y, 120, 20), 10.5f, c.hint, 400, Align::Right);
         y += 24.f;
     };
     auto card = [&](Rect r, bool on, Action act, int arg, const wstring &tip, bool enabled = true) {
-        d.fill(r, on ? c.focus : enabled && highlight(r) ? c.hover : c.side, 10);
-        d.border(r, on ? c.accent : c.border, 10, on ? 1.5f : 1.f);
+        d.fill(r, on ? c.focus : enabled && highlight(r) ? c.hover : c.side, ui::overlayRadius);
+        d.border(r, on ? c.accent : c.border, ui::overlayRadius, on ? 1.5f : 1.f);
         if (on) {
             d.dot(r.r - 14.f, r.t + 14.f, 7.f, c.brand);
-            d.symbol(Icon::Check, r.r - 14.f, r.t + 14.f, 9.f, 0xffffff);
+            d.symbol(Icon::Check, r.r - 14.f, r.t + 14.f, 9.f, c.onBrand);
         }
         addHit(r, act, tip, arg, enabled);
     };
@@ -633,7 +629,7 @@ void App::paintViewPopup() {
             d.symbol(Icon::Down, r.l + 33.f, r.cy() + 11.f, 10.f, fg);
         }
         d.text(i == 0 ? L"横向" : L"纵向", box(r.l + 64, r.t + 13, 60, 24), 15.f, on ? c.accent : c.ink, 650);
-        d.text(i == 0 ? L"左右翻页" : L"上下连续阅读", {r.l + 64, r.t + 37, r.r - 6, r.t + 57}, 11.5f, c.muted);
+        d.text(i == 0 ? L"左右翻页" : L"上下连续阅读", {r.l + 64, r.t + 37, r.r - 6, r.t + 57}, ui::caption, c.muted);
     }
     y += 82.f;
 
@@ -663,25 +659,25 @@ void App::paintViewPopup() {
         for (int i = 0; i < 2; ++i) {
             Rect r = box(lx + 76.f + i * (segW + 4.f), y, segW, 30.f);
             const bool on = int(comic.dir) == i;
-            d.fill(r, on ? c.focus : highlight(r) ? c.hover : c.side, 7);
-            d.border(r, on ? c.accent : c.border, 7, on ? 1.3f : 1.f);
+            d.fill(r, on ? c.focus : highlight(r) ? c.hover : c.side, ui::controlRadius);
+            d.border(r, on ? c.accent : c.border, ui::controlRadius, on ? 1.3f : 1.f);
             d.text(i == 0 ? L"左 → 右" : L"右 → 左（日漫）", r, 12.f, on ? c.accent : c.ink, on ? 650 : 500, Align::Center);
             addHit(r, Action::ComicDirSet, i == 0 ? L"从左到右翻页" : L"从右到左翻页", i);
         }
     } else {
         // Writing direction is typography and stays independent of the turning direction.
         d.text(wstring(L"文字书写：") + (activeFlow.verticalRL ? L"竖排" : L"横排 / 原书") + L"，不受翻页方向影响",
-               box(lx, y, cw - 86.f, 30), 11.5f, c.muted);
+               box(lx, y, cw - 86.f, 30), ui::caption, c.muted);
         Rect r = box(lx + cw - 80.f, y, 80.f, 30.f);
-        d.fill(r, highlight(r) ? c.hover : c.side, 7);
-        d.border(r, c.border, 7);
+        d.fill(r, highlight(r) ? c.hover : c.side, ui::controlRadius);
+        d.border(r, c.border, ui::controlRadius);
         d.text(L"排版设置", r, 12.f, c.ink, 500, Align::Center);
         addHit(r, Action::TypoOpen, L"字号、主题与竖排  Ctrl + T");
     }
     y += 38.f;
     d.text(!settings.remember ? L"阅读记录已关闭，仅本次打开有效" :
            focusView() ? L"自动记住本书的选择 · 阅读时按 Esc 返回标准" : L"自动记住本书的选择，不影响其他书籍",
-           box(lx, y, cw, 20), 11.f, c.hint);
+           box(lx, y, cw, 20), ui::caption, c.hint);
 }
 
 } // namespace desk

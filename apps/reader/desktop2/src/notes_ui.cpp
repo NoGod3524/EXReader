@@ -670,8 +670,7 @@ void App::notesSidebar(float top) {
     auto &c = colors;
     // Search box (edits[Edit::NoteSearch])
     Rect field = box(10, top + 6, sidebarW - 22, 32);
-    d.fill(field, c.panel, 7);
-    d.border(field, editSelection == int(Edit::NoteSearch) ? c.accent : c.border, 7);
+    fieldSurface(field,editSelection==int(Edit::NoteSearch));
     d.symbol(Icon::Search, field.l + 14, field.cy(), 14.5f, c.muted);
     noteSearchEdit = field.pad(26, 3);
     if (testing) {
@@ -718,7 +717,7 @@ void App::notesSidebar(float top) {
     auto allForBook = notes.indicesForBook(currentBookKey());
     wstring countLabel = to_wstring(noteResults.size()) +
         (noteResults.size() != allForBook.size() ? (L"/" + to_wstring(allForBook.size())) : L"") + L" 条";
-    d.text(countLabel, box(12, ay, 56, 24), 11.f, c.muted, 500);
+    d.text(countLabel, box(12, ay, 56, 24), ui::caption, c.muted, 500);
 
     float rx = sidebarW - 12.f;
     auto miniBtn = [&](const wstring &label, Action act, const wstring &tip, bool enabled = true) {
@@ -754,7 +753,7 @@ void App::notesSidebar(float top) {
                box(12, mid + 34, sidebarW - 24, 26), 13, c.ink, 600, Align::Center);
         d.text(blocked ? (notes.wasCorruptOnLoad() ? L"批注文件已损坏，请从备份恢复" : L"批注文件被占用，将自动重试") :
                filtering ? L"尝试清除筛选关键词" : (doc && !doc->canAnnotate ? L"此文档限制添加批注" : L"选字按 Ctrl + H 高亮，Ctrl + N 笔记"),
-               box(10, mid + 62, sidebarW - 20, 22), 11.f, c.muted, 400, Align::Center);
+               box(10, mid + 62, sidebarW - 20, 22), ui::caption, c.muted, 400, Align::Center);
         d.releaseClip();
         return;
     }
@@ -769,8 +768,8 @@ void App::notesSidebar(float top) {
         if (card.b < sideBody.t) continue;
         bool active = (a.id == activeNoteId);
         bool over = highlight(card);
-        d.fill(card, active ? c.focus : (over ? c.hover : c.panel), 8);
-        d.border(card, active ? c.accent : c.border, 8, active ? 1.2f : 0.8f);
+        d.fill(card, active ? c.focus : (over ? c.hover : c.panel), ui::overlayRadius);
+        d.border(card, active ? c.accent : c.border, ui::overlayRadius, active ? 1.2f : 0.8f);
         // Color stripe
         d.fill(box(card.l + 1, card.t + 8, 4, card.height() - 16), ci.stroke, 2);
 
@@ -795,9 +794,9 @@ void App::notesSidebar(float top) {
         }
         // Note preview
         if (!a.note.empty()) {
-            d.text(oneLine(a.note, 52), box(card.l + 11, textY, card.width() - 18, 19), 11.5f, c.muted, 400);
+            d.text(oneLine(a.note, 52), box(card.l + 11, textY, card.width() - 18, 19), ui::caption, c.muted, 400);
         } else if (a.kind == NoteKind::PageNote) {
-            d.text(L"（无文字内容，点击编辑）", box(card.l + 11, textY, card.width() - 18, 19), 11.5f, c.hint, 400);
+            d.text(L"（无文字内容，点击编辑）", box(card.l + 11, textY, card.width() - 18, 19), ui::caption, c.hint, 400);
         }
 
         // Bottom row: color swatches + edit + delete
@@ -842,23 +841,21 @@ void App::paintNoteEditorPopup() {
     const auto *a = notes.find(editingNoteId);
     if (!a) { popup = Popup::None; popupRect = {}; return; }
 
-    d.fill(box(0, 0, W, H), 0x172329, 0, settings.dark ? .6f : .32f);
+    dimBackground();
     float width = min(500.f, W - 32.f);
     bool hasQuote = a->kind == NoteKind::Highlight && (!a->quote.empty() || a->quoteRedacted);
     float height = min(H - 40.f, hasQuote ? 392.f : 326.f);
     auto r = popupRect = box((W - width) / 2.f, (H - height) / 2.f, width, height);
-    d.shadow(r, 15, 2.f);
-    d.fill(r, c.panel, 15);
-    d.border(r, c.border, 15);
+    panelSurface(r,true);
 
     float x = r.l + 22.f;
     float cw = width - 44.f;
     float y = r.t + 16.f;
     wstring title = a->kind == NoteKind::PageNote ? L"页面笔记" : L"高亮与批注";
-    d.text(title, box(x, y, cw - 60, 28), 17.5f, c.ink, 650);
+    d.text(title, box(x, y, cw - 60, 28), ui::subtitle, c.ink, ui::strong);
     control(box(r.r - 44, r.t + 12, 30, 30), Icon::Close, Action::Cancel, L"取消  Esc", false, true, 0, 17);
     y += 30.f;
-    d.text(noteWhereLabel(*a), box(x, y, cw, 20), 11.8f, c.muted, 500);
+    d.text(noteWhereLabel(*a), box(x, y, cw, 20), ui::caption, c.muted, 500);
     y += 24.f;
 
     if (hasQuote) {
@@ -888,12 +885,11 @@ void App::paintNoteEditorPopup() {
     y += 36.f;
 
     // Multi-line Unicode note box
-    d.text(L"批注内容（支持多行中文、Emoji，Ctrl + Enter 保存）", box(x, y, cw, 19), 11.5f, c.muted, 500);
+    d.text(L"批注内容（支持多行中文、Emoji，Ctrl + Enter 保存）", box(x, y, cw, 19), ui::caption, c.muted, 500);
     y += 22.f;
     float editH = max(90.f, r.b - 68.f - y);
     Rect field = box(x, y, cw, editH);
-    d.fill(field, c.side, 8);
-    d.border(field, editSelection == int(Edit::NoteText) ? c.accent : c.border, 8, 1.2f);
+    fieldSurface(field,editSelection==int(Edit::NoteText));
     noteTextEdit = field.pad(8, 8);
     if (testing) {
         d.textWrap(editingNoteDraft.empty() ? L"输入你的想法或摘录笔记…" : editingNoteDraft,
@@ -904,11 +900,11 @@ void App::paintNoteEditorPopup() {
     // Footer metadata + buttons
     wstring meta = L"r" + to_wstring(a->revision);
     if (a->updatedAt) meta += L" · " + formatLocalTime(a->updatedAt);
-    d.text(meta, box(x, r.b - 48, 170, 26), 11.f, c.hint, 400);
+    d.text(meta, box(x, r.b - 48, 170, 26), ui::caption, c.hint, 400);
 
     Rect delBtn = box(r.r - 292.f, r.b - 52.f, 74.f, 34.f);
-    d.fill(delBtn, highlight(delBtn) ? c.hover : c.panel, 8);
-    d.border(delBtn, c.border, 8);
+    d.fill(delBtn, highlight(delBtn) ? c.hover : c.panel, ui::controlRadius);
+    d.border(delBtn, c.border, ui::controlRadius);
     d.text(L"删除", delBtn, 12.5f, c.accent, 600, Align::Center);
     addHit(delBtn, Action::NoteDeleteAsk, L"删除这条批注", notes.indexById(editingNoteId));
 
@@ -922,14 +918,12 @@ void App::paintDeleteNotePopup() {
     const auto *a = notes.find(deleteNoteId);
     if (!a) { popup = Popup::None; popupRect = {}; return; }
 
-    d.fill(box(0, 0, W, H), 0x172329, 0, settings.dark ? .6f : .32f);
+    dimBackground();
     float width = 420.f, height = 212.f;
     auto r = popupRect = box((W - width) / 2.f, (H - height) / 2.f, width, height);
-    d.shadow(r, 15, 2.f);
-    d.fill(r, c.panel, 15);
-    d.border(r, c.border, 15);
+    panelSurface(r,true);
     float x = r.l + 24.f, y = r.t + 20.f;
-    d.text(L"删除这条批注？", box(x, y, width - 74, 30), 18.f, c.ink, 650);
+    d.text(L"删除这条批注？", box(x, y, width - 74, 30), ui::subtitle, c.ink, ui::strong);
     control(box(r.r - 46, r.t + 14, 32, 32), Icon::Close, Action::Cancel, L"取消  Esc", false, true, 0, 18);
     wstring preview = !a->quote.empty() ? oneLine(a->quote, 44) : (!a->note.empty() ? oneLine(a->note, 44) : noteWhereLabel(*a));
     d.text(preview, box(x, y + 40, width - 48, 26), 13.f, c.ink, 500);
@@ -942,26 +936,24 @@ void App::paintDeleteNotePopup() {
 void App::paintExportNotesPopup() {
     auto &c = colors;
     hits.clear();
-    d.fill(box(0, 0, W, H), 0x172329, 0, settings.dark ? .6f : .32f);
+    dimBackground();
     float width = 440.f, height = 258.f;
     auto r = popupRect = box((W - width) / 2.f, (H - height) / 2.f, width, height);
-    d.shadow(r, 15, 2.f);
-    d.fill(r, c.panel, 15);
-    d.border(r, c.border, 15);
+    panelSurface(r,true);
     float x = r.l + 24.f, y = r.t + 18.f;
     size_t count = notes.indicesForBook(currentBookKey()).size();
-    d.text(L"导出本书批注", box(x, y, width - 74, 30), 18.f, c.ink, 650);
+    d.text(L"导出本书批注", box(x, y, width - 74, 30), ui::subtitle, c.ink, ui::strong);
     control(box(r.r - 46, r.t + 14, 32, 32), Icon::Close, Action::Cancel, L"关闭  Esc", false, true, 0, 18);
     d.text(L"共 " + to_wstring(count) + L" 条批注，保存为 UTF-8 文件且不会覆盖原文档。",
-           box(x, y + 34, width - 48, 24), 12.2f, c.muted);
+           box(x, y + 34, width - 48, 24), ui::caption, c.muted);
 
     auto optCard = [&](float cy, const wstring &title, const wstring &desc, int fmt) {
         Rect card = box(x, cy, width - 48, 58.f);
-        d.fill(card, highlight(card) ? c.focus : c.side, 10);
-        d.border(card, highlight(card) ? c.accent : c.border, 10);
+        d.fill(card, highlight(card) ? c.focus : c.side, ui::overlayRadius);
+        d.border(card, highlight(card) ? c.accent : c.border, ui::overlayRadius);
         d.symbol(Icon::Export, card.l + 24, card.cy(), 20, c.accent);
         d.text(title, box(card.l + 46, card.t + 9, card.width() - 60, 22), 13.5f, c.ink, 650);
-        d.text(desc, box(card.l + 46, card.t + 31, card.width() - 60, 19), 11.5f, c.muted);
+        d.text(desc, box(card.l + 46, card.t + 31, card.width() - 60, 19), ui::caption, c.muted);
         addHit(card, Action::NoteExportFormat, title, fmt);
     };
     optCard(y + 72.f, L"Markdown 文档 (.md)", L"适合阅读、整理与笔记软件导入（含引用块与多行笔记）", int(ExportFormat::Markdown));

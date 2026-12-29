@@ -5,7 +5,6 @@
 
 namespace desk {
 namespace {
-constexpr Color white=0xffffff;
 constexpr u64 maxCoverCacheBytes = 40ull * 1024 * 1024;
 constexpr size_t maxCoverCacheItems = 144;
 
@@ -43,23 +42,21 @@ wstring progressBadge(const LibraryItem &it){
 
 void App::homeHeader(){
     const auto &c=colors;
-    d.fill(box(0,0,W,66),c.panel);
-    d.fill(box(0,65,W,1),c.border);
-    d.logo(box(27,16,34,34));
-    d.text(L"EXReader",box(72,10,117,46),21,c.ink,700);
-    // Compact view switch: 首页 | 书库
-    float tabX=192;
+    d.fill(box(0,0,W,ui::header),c.panel);
+    d.fill(box(0,ui::header-1,W,1),c.border);
+    d.logo(box(24,16,34,34));
+    d.text(L"EXReader",box(70,10,116,46),ui::subtitle,c.ink,700);
+    float tabX=188;
     auto navTab=[&](const wstring &label,Icon icon,bool active,Action act,const wstring &tip){
-        float tw=d.measure(label,13,active?650:500);
-        float w=tw+48;
-        Rect r=box(tabX,15,w,36);
-        if(active)d.fill(r,c.focus,8);
-        else if(highlight(r))d.fill(r,c.hover,8);
+        const float tw=d.measure(label,ui::body,ui::strong);
+        Rect r=box(tabX,15,tw+48,ui::controlHeight);
+        if(active || highlight(r))d.fill(r,primaryDown(r)?c.pressed:active?c.focus:c.hover,ui::controlRadius);
         auto fg=active?c.accent:c.muted;
-        d.symbol(icon,r.l+19,r.cy(),16.5f,fg);
-        d.text(label,box(r.l+34,r.t,tw+4,36),13,active?c.accent:c.ink,active?650:500);
+        d.symbol(icon,r.l+20,r.cy(),17,fg);
+        d.text(label,box(r.l+36,r.t,tw+4,r.height()),ui::body,active?c.accent:c.ink,active?ui::strong:ui::regular);
+        if(active)d.fill(box(r.cx()-12,r.b-2,24,2),c.accent,1);
         addHit(r,act,tip);
-        tabX+=w+6;
+        tabX=r.r+ui::xs;
     };
     wstring libLabel=library.items.empty()?L"书库":L"书库 "+to_wstring(library.items.size());
     navTab(L"首页",Icon::Home,homeView==HomeView::Overview,Action::HomeOverview,L"首页与最近阅读");
@@ -71,7 +68,7 @@ void App::homeHeader(){
     bool showKeys=W>=tabX+226;
     if(showKeys){
         Rect keys=box(W-218,15,102,36);
-        if(highlight(keys))d.fill(keys,c.hover,7);
+        if(highlight(keys))d.fill(keys,c.hover,ui::controlRadius);
         d.symbol(Icon::Keyboard,keys.l+18,keys.cy(),19,c.muted);
         d.text(L"快捷键",box(keys.l+36,keys.t,66,36),13,c.ink,500);
         addHit(keys,Action::Keys,L"键盘快捷键  F1");
@@ -362,7 +359,7 @@ void App::ensureFocusedVisible(){
     if(pos<0)return;
     int row=pos/max(1,libCols);
     double rowTop=double(row)*(libCardH+libGapY);
-    double rowBot=rowTop+libCardH;
+    double rowBot=rowTop+ui::shelf::gridInset+libCardH;
     if(rowTop<homeY)homeY=rowTop;
     if(rowBot>homeY+libBody.height())homeY=rowBot-libBody.height();
     homeY=clamp(homeY,0.,max(0.,libContentH-libBody.height()));
@@ -380,10 +377,8 @@ void App::focusLibraryCard(int delta){
 }
 
 void App::paintBookCard(int idx,const LibraryItem &item,Rect card,bool focused){
-    const auto &c=colors;
     Rect cover=box(card.l,card.t,card.width(),libCoverH);
     bool over=highlight(card);
-    bool coverOver=highlight(cover);
     // Track visible card for background cover worker.
     coversInView.insert(item.id);
     Bitmap bm;
@@ -405,47 +400,26 @@ void App::paintBookCard(int idx,const LibraryItem &item,Rect card,bool focused){
         }
     }
 
-    // Subtle lift shadow on hover/focus.
-    d.shadow(cover,6,over||focused?(settings.dark?2.4f:1.6f):(settings.dark?1.6f:0.9f));
-    if(bm && (!art.empty() || !item.preferDesigned()))d.bitmapCover(bm,cover,6,settings.dark?0x2b2f36:white);
+    // Keep metadata outside the original art. Focus must remain visible on any cover.
+    const auto &t=ui::theme(settings.dark);
+    const float rad=ui::coverRadius;
+    d.shadow(cover,rad,over?1.35f:.70f);
+    if(bm && (!art.empty() || !item.preferDesigned()))d.bitmapCover(bm,cover,rad,t.surface);
     else d.typoCover(cover,item.title,item.author,formatBadgeText(item.path),settings.dark);
+    d.border(cover,t.ink,rad,1,.14f);
+    if(primaryDown(cover) && down.act==Action::LibBookOpen)d.fill(cover,0x000000,rad,.12f);
+    if(focused){
+        d.border(cover.pad(-2,-2),t.surface,rad+2,3);
+        d.border(cover.pad(-3,-3),t.accent,rad+3,ui::focusStroke);
+    }else if(over)d.border(cover,t.accent,rad,1.5f);
 
-    // Subtle border & clear keyboard focus ring.
-    if(focused)d.border(cover.pad(-1.5f,-1.5f),c.accent,7.5f,2.f);
-    else if(over)d.border(cover,c.accent,6,1.2f,.65f);
-    else d.border(cover,settings.dark?0x454a54:0xdcd8d1,6,.7f);
-
-    // Thin bottom progress strip inside the cover frame.
-    if(item.started() && item.pages>0 && !item.missing){
-        float p=item.progress();
-        Rect track=box(cover.l+1,cover.b-4,cover.width()-2,3);
-        d.fill(track,0x000000,0,.22f);
-        d.fill(box(track.l,track.t,max(4.f,track.width()*p),3),c.brand,0,.95f);
-    }
-
-    // Series volume pill at top-left.
-    if(item.seriesIndex>0 && !item.series.empty()){
-        wstring vol=L"#"+to_wstring(item.seriesIndex);
-        float vw=max(26.f,d.measure(vol,10,700)+10);
-        Rect vp=box(cover.l+7,cover.t+7,vw,19);
-        d.fill(vp,0x1b222a,5,.82f);
-        d.text(vol,vp,10,white,700,Align::Center);
-    }
-
-    // Missing file warning pill placed bottom-right so it stays clear of the author line.
-    if(item.missing){
-        Rect wp=box(cover.r-58,cover.b-32,51,20);
-        d.fill(wp,0x993022,5,.94f);
-        d.text(L"未找到",wp,10,white,600,Align::Center);
-    }
-
-    // Favorite toggle button at top-right (always visible when favorited, otherwise on hover/focus).
-    bool showFav=item.favorite || coverOver || over || focused;
-    Rect favRect=box(cover.r-31,cover.t+6,25,25);
+    // Series number is already in the caption. Don't obscure page titles with a second badge.
+    const bool showFav=item.favorite || over || focused;
+    Rect favRect=box(cover.r-36,cover.t+4,ui::target,ui::target);
     if(showFav){
-        d.fill(favRect,item.favorite?0xfff3ef:0x1b222a,12.5f,item.favorite?.94f:.56f);
-        d.symbol(item.favorite?Icon::StarFilled:Icon::Star,favRect.cx(),favRect.cy(),14,
-                 item.favorite?c.brand:white);
+        d.dot(favRect.cx(),favRect.cy(),14,primaryDown(favRect)?t.pressed:t.surface,.97f);
+        d.symbol(item.favorite?Icon::StarFilled:Icon::Star,favRect.cx(),favRect.cy(),16,
+                 item.favorite || highlight(favRect)?t.accent:t.secondary);
     }
 
     // Primary card hit target (opens book).
@@ -458,174 +432,190 @@ void App::paintBookCard(int idx,const LibraryItem &item,Rect card,bool focused){
     if(showFav && favRect.t>=libBody.t && favRect.b<=libBody.b)
         addHit(favRect,Action::LibBookFav,item.favorite?L"取消收藏":L"加入收藏",idx);
 
-    // Uncluttered typography below cover.
-    float ty=cover.b+8;
-    d.text(item.title,box(card.l+1,ty,card.width()-2,20),13,c.ink,650);
-    wstring sub=!item.series.empty()
+    const float ty=cover.b+ui::sm;
+    const auto sub=!item.series.empty()
         ?(item.seriesIndex>0?item.series+L" · #"+to_wstring(item.seriesIndex):item.series)
         :!item.author.empty()?item.author
         :formatBadgeText(item.path)+L"  ·  "+sizeString(item.size);
-    d.text(sub,box(card.l+1,ty+20,card.width()-2,17),11.3f,c.muted,400);
-    wstring meta=progressBadge(item);
-    if(!item.tags.empty() && card.width()>=138)meta+=L"  ·  "+item.tags.front();
-    d.text(meta,box(card.l+1,ty+39,card.width()-28,16),10.8f,item.missing?c.accent:c.hint,500);
-
-    // Per-item action button (`⋯`) shown cleanly at bottom-right.
-    Rect moreBtn=box(card.r-26,ty+35,26,22);
+    d.text(item.title,box(card.l,ty,card.width(),20),ui::body,t.ink,ui::strong);
+    d.text(sub,box(card.l,ty+22,card.width(),18),ui::caption,t.secondary);
+    Rect moreBtn=box(card.r-ui::target,ty+32,ui::target,ui::target);
+    const bool progress=item.started() && item.pages>0 && !item.missing;
+    const auto meta=progressBadge(item);
+    float tx=card.l;
+    if(item.missing || item.finished()){
+        d.symbol(item.missing?Icon::Warning:Icon::Check,tx+7,ty+50,14,item.missing?t.danger:t.success);
+        tx+=18;
+    }else if(progress){
+        d.fill(box(tx,ty+48,40,4),t.edge,2);
+        d.fill(box(tx,ty+48,max(4.f,40*item.progress()),4),t.accent,2);
+        tx+=48;
+    }
+    const auto label=item.tags.empty()?meta:meta+L"  ·  "+item.tags.front();
+    d.text(label,{tx,ty+40,moreBtn.l-2,ty+60},ui::caption,
+           item.missing?t.danger:item.finished()?t.success:progress?t.accent:t.secondary);
     if(moreBtn.t>=libBody.t && moreBtn.b<=libBody.b){
-        if(over || focused || highlight(moreBtn) || (popup==Popup::BookMenu && menuBookId==item.id)){
-            if(highlight(moreBtn) || (popup==Popup::BookMenu && menuBookId==item.id))
-                d.fill(moreBtn,c.hover,5);
-            d.symbol(Icon::More,moreBtn.cx(),moreBtn.cy(),16,c.muted);
-        }
+        bool active=popup==Popup::BookMenu && menuBookId==item.id;
+        if(highlight(moreBtn) || active)d.fill(moreBtn,primaryDown(moreBtn)?t.pressed:t.hover,ui::controlRadius);
+        d.symbol(Icon::More,moreBtn.cx(),moreBtn.cy(),16,t.secondary);
         addHit(moreBtn,Action::LibBookMenu,L"更多操作  Shift + F10",idx);
     }
 }
 
 void App::libraryView(){
-    const auto &c=colors;
+    const auto &t=ui::theme(settings.dark);
+    const bool pane=ui::shelf::hasPane(W,H), split=W>=ui::shelf::splitImport;
+    const bool shortView=H<580;
+    const float inset=pane?ui::xl:ui::lg;
+    const float padX=(pane?ui::shelf::paneWidth:0.f)+inset, right=W-inset;
+    const float contentW=right-padX, barY=ui::header+(shortView?ui::sm:pane?ui::xl:ui::lg);
+    const float barH=ui::controlHeight, chipY=barY+barH+(shortView?ui::xs:ui::sm);
+    const float shelfTop=pane?barY+barH+ui::lg:chipY+ui::target+(shortView?ui::xs:ui::sm);
+    const float shelfBottom=H-ui::footer;
+    const float radius=ui::controlRadius;
     homeHeader();
+    d.fill({0,ui::header,W,H},t.surface);
 
-    bool narrow=W<920;
-    bool shortView=H<580;
-    float padX=narrow?20.f:min(44.f,max(24.f,(W-1280.f)*.5f+28.f));
-    float contentW=W-padX*2;
-    float barY=shortView?72.f:78.f;
-
-    // Toolbar Row: Search input + Sort + Import folder/files
-    float importW=narrow?92.f:104.f;
-    float folderW=narrow?0.f:98.f;
-    float sortW=narrow?108.f:122.f;
-    float rightControls=importW+(folderW?folderW+8:0)+sortW+12;
-    float searchW=clamp(contentW-rightControls-12,160.f,420.f);
-    Rect searchBox=box(padX,barY,searchW,36);
-    d.fill(searchBox,c.panel,8);
-    d.border(searchBox,editSelection==int(Edit::LibSearch)?c.accent:c.border,8);
-    d.symbol(Icon::Search,searchBox.l+18,searchBox.cy(),16,c.muted);
-    libSearchEdit={searchBox.l+34,searchBox.t+4,searchBox.r-(libQuery.search.empty()?10.f:32.f),searchBox.b-4};
+    auto stateColor=[&](Rect r,Action a,Color base){
+        if(down.act==a && primaryDown(r))return t.pressed;
+        return highlight(r)?t.hover:base;
+    };
+    // Keep the edit HWND aligned with its Direct2D outline, including the clear action.
+    Rect importBtn=box(right-(split?112:92),barY,split?112:92,barH);
+    Rect folderBtn=box(importBtn.l-108,barY,100,barH);
+    Rect sortBtn=box((split?folderBtn.l:importBtn.l)-136,barY,128,barH);
+    Rect searchBox=box(padX,barY,min(440.f,sortBtn.l-padX-ui::lg),barH);
+    const bool searching=editSelection==int(Edit::LibSearch);
+    fieldSurface(searchBox,searching);
+    d.symbol(Icon::Search,searchBox.l+18,searchBox.cy(),17,t.secondary);
+    libSearchEdit={searchBox.l+36,searchBox.t+4,searchBox.r-(libQuery.search.empty()?12.f:36.f),searchBox.b-4};
     if(testing)d.text(libQuery.search.empty()?L"搜索书名、作者、系列或标签":libQuery.search,
-                      libSearchEdit,12.5f,libQuery.search.empty()?c.hint:c.ink);
+                      libSearchEdit,ui::body,libQuery.search.empty()?t.secondary:t.ink);
     addHit(searchBox,Action::LibSearchInput,L"搜索书库  Ctrl + F");
     if(!libQuery.search.empty())
-        control(box(searchBox.r-28,searchBox.cy()-12,24,24),Icon::Close,Action::LibSearchClear,L"清除搜索",false,true,0,14);
+        control(box(searchBox.r-34,searchBox.cy()-16,32,32),Icon::Close,Action::LibSearchClear,L"清除搜索",false,true,0,14);
+    action(importBtn,split?L"导入文件":L"导入",Icon::Open,split?Action::ImportFiles:Action::ImportMenu,true);
+    if(split)action(folderBtn,L"文件夹",Icon::PlusFolder,Action::ImportFolder);
 
-    // Sort button + direction toggle
-    float rx=W-padX-importW;
-    Rect importBtn=box(rx,barY,importW,36);
-    action(importBtn,narrow?L"导入":L"导入文件",Icon::Open,narrow?Action::ImportMenu:Action::ImportFiles,true);
-    rx-=folderW?folderW+8:0;
-    if(folderW>0){
-        Rect folderBtn=box(rx,barY,folderW,36);
-        action(folderBtn,L"文件夹",Icon::PlusFolder,Action::ImportFolder,false);
-    }
-    rx-=sortW+8;
-    Rect sortBtn=box(rx,barY,sortW,36);
     bool sortOpen=popup==Popup::Sort;
-    d.fill(sortBtn,sortOpen?c.focus:highlight(sortBtn)?c.hover:c.panel,8);
-    d.border(sortBtn,sortOpen?c.accent:c.border,8);
-    d.symbol(Icon::Sort,sortBtn.l+16,sortBtn.cy(),16,sortOpen?c.accent:c.muted);
+    d.fill(sortBtn,sortOpen?t.selected:stateColor(sortBtn,Action::LibSortMenu,t.surface),radius);
+    d.symbol(Icon::Sort,sortBtn.l+14,sortBtn.cy(),17,sortOpen?t.accent:t.secondary);
     d.text(sortLabel(libQuery.sort)+wstring(libQuery.ascending?L" ↑":L" ↓"),
-           box(sortBtn.l+29,sortBtn.t,sortBtn.width()-46,sortBtn.height()),12.2f,c.ink,500);
-    d.symbol(Icon::Down,sortBtn.r-12,sortBtn.cy(),12,c.muted);
+           box(sortBtn.l+28,barY,80,barH),ui::body,t.ink);
+    d.symbol(Icon::Down,sortBtn.r-12,sortBtn.cy(),12,t.secondary);
     addHit(sortBtn,Action::LibSortMenu,L"排序方式");
 
-    // Filter Chip Row
+    // One set of commands. Move to a horizontal strip when the rail would crowd the books.
     int total=0,favs=0,reading=0,unread=0,finished=0;
     library.countStates(total,favs,reading,unread,finished);
-    float chipY=barY+(shortView?42.f:46.f),cx=padX;
-    auto chip=[&](const wstring &label,bool active,Action act,int arg,Icon icon=Icon::None,bool drop=false){
-        float extra=(icon!=Icon::None?18:0)+(drop?14:0);
-        float cw=d.measure(label,12,active?650:500)+22+extra;
-        if(cx+cw>W-padX+2)return false;
-        Rect r=box(cx,chipY,cw,28);
-        if(active)d.fill(r,c.focus,14);
-        else if(highlight(r))d.fill(r,c.hover,14);
-        else d.fill(r,c.panel,14);
-        d.border(r,active?c.accent:c.border,14);
-        float tx=r.l+11;
-        if(icon!=Icon::None){d.symbol(icon,tx+6,r.cy(),13,active?c.accent:c.muted);tx+=18;}
-        d.text(label,box(tx,r.t,cw-22-extra+4,r.height()),12,active?c.accent:c.ink,active?650:500);
-        if(drop)d.symbol(Icon::Down,r.r-12,r.cy(),11,active?c.accent:c.muted);
-        addHit(r,act,{},arg);
-        cx+=cw+7;
-        return true;
+    const bool hasSeries=!library.allSeries().empty(), hasTags=!library.allTags().empty();
+    const bool reset=libQuery.filter!=LibraryFilter::All || !libQuery.search.empty();
+    const int facets=int(hasSeries)+int(hasTags);
+    const float rowH=40, paneEnd=ui::shelf::paneWidth-ui::md;
+    float x=pane?ui::md:padX, y=pane?barY+barH+ui::lg:chipY;
+    if(pane){
+        d.fill({0,ui::header,ui::shelf::paneWidth,shelfBottom},t.pane);
+        d.fill(box(ui::shelf::paneWidth-1,ui::header,1,shelfBottom-ui::header),t.edge);
+        d.text(L"我的书库",box(ui::xl,barY,152,barH),ui::subtitle,t.ink,ui::strong);
+    }
+    // Reserve the end of the row before measuring any user-supplied series or tag.
+    const float resetW=reset?104.f:0.f;
+    const float facetW=facets?clamp((contentW-432-resetW)/facets,84.f,144.f):0;
+    const float filtersEnd=right-resetW-facets*facetW-ui::sm;
+    const float tabW=min(96.f,(filtersEnd-padX)/5);
+    auto nav=[&](const wstring &label,Icon icon,Action a,int arg,bool active,int count=-1){
+        const bool dropdown=a==Action::LibSeriesMenu || a==Action::LibTagMenu;
+        const float width=pane?paneEnd-x:dropdown?facetW:count<0?resetW:tabW;
+        Rect r=box(x,y,width,pane?rowH:ui::target);
+        if(pane && active)d.fill(r,t.selected,radius);
+        else if(highlight(r))d.fill(r,stateColor(r,a,t.hover),radius);
+        const Color fg=active?t.accent:t.ink;
+        if(active){
+            if(pane)d.fill(box(r.l,r.cy()-9,3,18),t.accent,1.5f);
+            else d.fill(box(r.l+8,r.b-3,min(40.f,r.width()-16),3),t.accent,1.5f);
+        }
+        float tx=r.l+(pane?ui::md:ui::sm);
+        if(pane || dropdown || count<0){
+            d.symbol(icon,tx+8,r.cy(),pane?18:15,active?t.accent:t.secondary);
+            tx+=pane?28:20;
+        }
+        float end=r.r-ui::sm;
+        if(dropdown){d.symbol(Icon::Down,end-5,r.cy(),12,fg);end-=16;}
+        if(count>=0){
+            const auto n=to_wstring(count);
+            const float nw=d.measure(n,ui::caption,ui::regular)+2;
+            const float last=pane?end-4:tx+d.measure(label,ui::body,ui::strong)+6+nw;
+            if(pane || last<=end+2){
+                d.text(n,{last-nw,r.t,last,r.b},ui::caption,active?t.accent:t.secondary,ui::regular,Align::Right);
+                end=last-nw-2;
+            }
+        }
+        d.text(label,{tx,r.t,end,r.b},ui::body,fg,active?ui::strong:ui::regular);
+        addHit(r,a,dropdown?label:L"",arg);
+        if(pane)y+=rowH+ui::xs;
+        else x+=width;
     };
-    chip(L"全部 "+to_wstring(total),libQuery.filter==LibraryFilter::All,Action::LibFilterSet,int(LibraryFilter::All));
-    chip(L"收藏"+(favs?L" "+to_wstring(favs):L""),libQuery.filter==LibraryFilter::Favorites,Action::LibFilterSet,int(LibraryFilter::Favorites),Icon::StarFilled);
-    chip(L"在读"+(reading?L" "+to_wstring(reading):L""),libQuery.filter==LibraryFilter::Reading,Action::LibFilterSet,int(LibraryFilter::Reading));
-    if(W>=660)chip(L"未读"+(unread?L" "+to_wstring(unread):L""),libQuery.filter==LibraryFilter::Unread,Action::LibFilterSet,int(LibraryFilter::Unread));
-    if(W>=740)chip(L"已读"+(finished?L" "+to_wstring(finished):L""),libQuery.filter==LibraryFilter::Finished,Action::LibFilterSet,int(LibraryFilter::Finished));
+    auto filter=[&](LibraryFilter f,const wchar_t *label,Icon icon,int count){
+        nav(label,icon,Action::LibFilterSet,int(f),libQuery.filter==f,count);
+    };
+    filter(LibraryFilter::All,pane?L"全部图书":L"全部",Icon::Library,total);
+    filter(LibraryFilter::Favorites,L"收藏",Icon::Star,favs);
+    filter(LibraryFilter::Reading,L"在读",Icon::Book,reading);
+    filter(LibraryFilter::Unread,L"未读",Icon::Bookmark,unread);
+    filter(LibraryFilter::Finished,L"已读",Icon::Check,finished);
+    if(pane && facets){
+        d.fill(box(ui::xl,y+ui::sm,ui::shelf::paneWidth-2*ui::xl,1),t.edge);
+        d.text(L"分类",box(ui::xl,y+20,120,20),ui::caption,t.secondary,ui::strong);
+        y+=48;
+    }
+    if(!pane)x=right-resetW-facets*facetW;
+    auto facet=[&](LibraryFilter f,const wchar_t *name,const wstring &value,Icon icon,Action a){
+        const bool active=libQuery.filter==f;
+        nav(active && !value.empty()?value:name,icon,a,0,active);
+    };
+    if(hasSeries)facet(LibraryFilter::Series,L"系列",libQuery.activeSeries,Icon::Series,Action::LibSeriesMenu);
+    if(hasTags)facet(LibraryFilter::Tag,L"标签",libQuery.activeTag,Icon::Tag,Action::LibTagMenu);
+    if(reset)nav(L"重置筛选",Icon::Close,Action::LibClearFilter,0,false);
+    if(!pane)d.fill(box(padX,chipY+ui::target-1,contentW,1),t.edge);
 
-    auto seriesList=library.allSeries();
-    auto tagList=library.allTags();
-    if(!seriesList.empty() || !tagList.empty()){
-        if(cx+16<W-padX){d.fill(box(cx+2,chipY+6,1,16),c.border);cx+=12;}
-    }
-    if(!seriesList.empty()){
-        wstring sl=libQuery.filter==LibraryFilter::Series && !libQuery.activeSeries.empty()
-            ? libQuery.activeSeries : L"系列";
-        chip(sl,libQuery.filter==LibraryFilter::Series,Action::LibSeriesMenu,0,Icon::Series,true);
-    }
-    if(!tagList.empty()){
-        wstring tl=libQuery.filter==LibraryFilter::Tag && !libQuery.activeTag.empty()
-            ? libQuery.activeTag : L"标签";
-        chip(tl,libQuery.filter==LibraryFilter::Tag,Action::LibTagMenu,0,Icon::Tag,true);
-    }
-    if(libQuery.filter!=LibraryFilter::All || !libQuery.search.empty()){
-        chip(L"重置筛选",false,Action::LibClearFilter,0,Icon::Close);
-    }
-
-    float shelfTop=chipY+(shortView?34.f:40.f);
-    float shelfBottom=H-(shortView?32.f:36.f);
-    libBody={padX-8,shelfTop,W-padX+8,shelfBottom};
+    libBody={padX-ui::sm,shelfTop,right+ui::sm,shelfBottom};
     homeBody=libBody;
 
     coversInView.clear();
     coverQueue.clear();
 
-    if(library.items.empty()){
-        // Clean empty library onboarding state.
-        Rect card=box(padX,shelfTop+clamp((shelfBottom-shelfTop-260)*.3f,14.f,56.f),contentW,252);
-        d.fill(card,c.sheet,18);
-        d.border(card,settings.dark?0x4d3931:0xeedfd4,18);
-        d.dot(card.cx(),card.t+64,28,c.focus);
-        d.symbol(Icon::Library,card.cx(),card.t+64,26,c.accent);
-        d.text(L"建立你的本地封面书库",box(card.l+20,card.t+102,card.width()-40,34),20,c.ink,700,Align::Center);
-        d.text(L"支持多选文件、导入文件夹或直接拖入文档。仅在本机保存索引与封面，不自动扫描个人目录。",
-               box(card.l+24,card.t+138,card.width()-48,26),13,c.muted,400,Align::Center);
-        float bw=132,gap=12,bx=card.cx()-(bw*2+gap)/2;
-        action(box(bx,card.t+184,bw,40),L"导入文件",Icon::Open,Action::ImportFiles,true);
-        action(box(bx+bw+gap,card.t+184,bw,40),L"导入文件夹",Icon::PlusFolder,Action::ImportFolder,false);
-    }else if(libResults.empty()){
-        float mid=shelfTop+min(120.f,(shelfBottom-shelfTop)*.35f);
-        d.dot(W*.5f,mid,28,c.hover);
-        d.symbol(Icon::Search,W*.5f,mid,24,c.muted);
-        d.text(L"没有匹配的图书",box(padX,mid+38,contentW,28),17,c.ink,650,Align::Center);
-        d.text(L"试试更换关键词、筛选条件或重置筛选。",box(padX,mid+68,contentW,22),13,c.muted,400,Align::Center);
-        action(box(W*.5f-56,mid+102,112,34),L"重置筛选",Icon::None,Action::LibClearFilter,false);
-    }else{
-        // Responsive cover grid geometry.
-        libGapX=narrow?14.f:22.f;
-        libGapY=narrow?18.f:26.f;
-        float targetW=narrow?148.f:168.f;
-        libCols=max(2,int((contentW+libGapX)/(targetW+libGapX)));
-        if(contentW<520)libCols=min(libCols,3);
-        libCardW=(contentW-libGapX*(libCols-1))/libCols;
-        libCardW=clamp(libCardW,110.f,220.f);
-        libCoverH=std::round(libCardW*1.42f);
-        // On short windows (e.g. 810x520), fit one complete row with all metadata
-        // lines comfortably visible above the footer on initial scroll.
-        float maxRowH=max(168.f,libBody.height()-16.f);
-        if(H<600 && libCoverH+62.f>maxRowH){
-            libCoverH=max(106.f,std::round(maxRowH-64.f));
-            libCardW=min(libCardW,std::round(libCoverH/1.28f));
+    if(library.items.empty() || libResults.empty()){
+        const bool empty=library.items.empty();
+        const float mid=padX+contentW/2;
+        const float top=shelfTop+max(ui::sm,(libBody.height()-264)*.38f);
+        if(empty)d.art(box(mid-100,top,200,115),settings.dark);
+        else{
+            d.dot(mid,top+64,36,t.pane);
+            d.symbol(Icon::Search,mid,top+64,32,t.secondary);
         }
-        float usedW=libCols*libCardW+libGapX*(libCols-1);
-        libLeft=padX+(contentW-usedW)*.5f;
-        libCardH=libCoverH+62.f;
+        d.text(empty?L"建立你的本地书库":L"没有匹配的图书",box(padX,top+128,contentW,32),
+               ui::subtitle,t.ink,ui::strong,Align::Center);
+        d.text(empty?L"拖入文件或文件夹即可添加。只在本机保存索引和封面，不自动扫描目录。"
+                    :L"试试其他关键词，或重置筛选查看全部图书。",
+               box(padX,top+168,contentW,24),ui::body,t.secondary,ui::regular,Align::Center);
+        if(empty){
+            action(box(mid-138,top+216,132,40),L"导入文件",Icon::Open,Action::ImportFiles,true);
+            action(box(mid+6,top+216,132,40),L"导入文件夹",Icon::PlusFolder,Action::ImportFolder);
+        }else action(box(mid-60,top+216,120,40),L"重置筛选",Icon::None,Action::LibClearFilter);
+    }else{
+        // Keep progress and book actions above the status line even on short monitors.
+        libGapX=pane?ui::xl:ui::lg;
+        libGapY=pane?ui::xxl:ui::lg;
+        const float minWidth=pane?156.f:152.f;
+        libCols=max(2,int((contentW+libGapX)/(minWidth+libGapX)));
+        libCardW=(contentW-libGapX*(libCols-1))/libCols;
+        const float available=libBody.height()-2*ui::shelf::gridInset-ui::shelf::bookInfo;
+        libCoverH=min(std::round(libCardW*1.42f),max(106.f,available));
+        libCardH=libCoverH+ui::shelf::bookInfo;
+        libLeft=padX;
 
         int rows=(int(libResults.size())+libCols-1)/libCols;
-        libContentH=rows*(libCardH+libGapY)-libGapY+18.f;
+        libContentH=rows*(libCardH+libGapY)-libGapY+2*ui::shelf::gridInset;
         homeHeight=libContentH;
         homeY=clamp(homeY,0.,max(0.,libContentH-libBody.height()));
 
@@ -634,7 +624,7 @@ void App::libraryView(){
 
         d.clip(libBody);
         for(int r=firstRow;r<=lastRow;++r){
-            float y=libBody.t+(shortView?4.f:8.f)+float(r*(libCardH+libGapY)-homeY);
+            float y=libBody.t+ui::shelf::gridInset+float(r*(libCardH+libGapY)-homeY);
             if(y>libBody.b || y+libCardH<libBody.t)continue;
             for(int col=0;col<libCols;++col){
                 int pos=r*libCols+col;
@@ -649,15 +639,16 @@ void App::libraryView(){
         scrollBar(2,{W-14,libBody.t+2,W-3,libBody.b-2},homeY,libContentH,libBody.height());
     }
 
-    // Footer status strip
-    float infoY=H-30;
-    d.fill(box(0,infoY-1,W,31),c.background);
-    d.dot(padX+4,infoY+11,3.5f,0x53977e);
-    wstring status=settings.remember?L"本地书库 · 进度同步":L"本地书库 · 已暂停记录阅读进度";
-    d.text(status,box(padX+15,infoY+1,260,20),11.5f,c.muted);
-    wstring rightStatus=library.items.empty()?L"EXReader  "+fromUTF8(exr_version())
-        :L"显示 "+to_wstring(libResults.size())+L" / "+to_wstring(library.items.size())+L" 本  ·  EXReader "+fromUTF8(exr_version());
-    d.text(rightStatus,box(W-padX-260,infoY+1,260,20),11.5f,c.muted,400,Align::Right);
+    const float infoY=shelfBottom;
+    d.fill(box(0,infoY,W,ui::footer),t.pane);
+    d.fill(box(0,infoY,W,1),t.edge);
+    d.dot(inset+4,infoY+16,3.5f,settings.remember?t.success:t.secondary);
+    const wstring status=settings.remember?L"本地书库 · 自动记录阅读进度":L"本地书库 · 已暂停记录阅读进度";
+    d.text(status,box(inset+16,infoY,300,ui::footer),ui::caption,t.secondary);
+    const wstring count=library.items.empty()?L"":L"显示 "+to_wstring(libResults.size())+L" / "+
+                        to_wstring(library.items.size())+L" 本  ·  ";
+    d.text(count+L"EXReader "+fromUTF8(exr_version()),box(right-300,infoY,300,ui::footer),
+           ui::caption,t.secondary,ui::regular,Align::Right);
     scheduleCovers();
 }
 
@@ -669,7 +660,7 @@ void App::paintLibraryPopup(){
         float height=float(rows.size())*rowH+12;
         Rect panel=box(clamp(x,8.f,W-width-8),clamp(y,8.f,H-height-8),width,height);
         popupRect=panel;
-        d.shadow(panel,11,1.7f);d.fill(panel,c.popup,11);d.border(panel,c.border,11);
+        panelSurface(panel);
         float ry=panel.t+6;
         for(const auto &r:rows){
             menuRow(box(panel.l+6,ry,panel.width()-12,rowH),r.icon,r.label,r.hint,r.act,r.arg,r.enable);
@@ -742,16 +733,16 @@ void App::paintLibraryPopup(){
     }
 
     // Modal dialogs: EditBook / RemoveBook
-    d.fill(box(0,0,W,H),0x172329,0,settings.dark?.6f:.32f);
+    dimBackground();
     if(popup==Popup::RemoveBook){
         int idx=library.indexById(menuBookId);
         if(idx<0){popup=Popup::None;return;}
         const auto &it=library.items[idx];
         float width=min(430.f,W-32),height=210;
         Rect r=popupRect=box((W-width)/2,(H-height)/2,width,height);
-        d.shadow(r,16,2);d.fill(r,c.panel,16);d.border(r,c.border,16);
+        panelSurface(r,true);
         float x=r.l+26,y=r.t+22;
-        d.text(L"从书库移除这本书？",box(x,y-2,width-76,32),18,c.ink,650);
+        d.text(L"从书库移除这本书？",box(x,y-2,width-76,32), ui::subtitle, c.ink, ui::strong);
         d.text(it.title,box(x,y+38,width-52,24),13.5f,c.ink,600);
         d.text(L"仅移除书库记录与本地缓存封面，原文件不会被删除。",box(x,y+70,width-52,24),12.5f,c.muted);
         action(box(r.r-221,r.b-60,86,36),L"取消",Icon::None,Action::Cancel);
@@ -764,15 +755,14 @@ void App::paintLibraryPopup(){
         if(!it){popup=Popup::None;return;}
         float width=min(490.f,W-32),height=406;
         Rect r=popupRect=box((W-width)/2,(H-height)/2,width,height);
-        d.shadow(r,16,2);d.fill(r,c.panel,16);d.border(r,c.border,16);
+        panelSurface(r,true);
         float x=r.l+26,y=r.t+22;
-        d.text(L"编辑图书信息",box(x,y-3,width-76,32),18,c.ink,650);
-        d.text(it->path.filename().wstring(),box(x,y+30,width-52,20),11.5f,c.muted);
+        d.text(L"编辑图书信息",box(x,y-3,width-76,32), ui::subtitle, c.ink, ui::strong);
+        d.text(it->path.filename().wstring(),box(x,y+30,width-52,20),ui::caption,c.muted);
 
         auto field=[&](int slot,const wstring &label,Rect boxRect,const wstring &placeholder){
             d.text(label,box(boxRect.l,boxRect.t-20,boxRect.width(),18),12,c.muted,600);
-            d.fill(boxRect,c.side,7);
-            d.border(boxRect,editSelection==int(Edit::MetaTitle)+slot?c.accent:c.border,7,1.2f);
+            fieldSurface(boxRect,editSelection==int(Edit::MetaTitle)+slot);
             metaEdits[slot]=boxRect.pad(10,5);
             if(testing)d.text(placeholder,metaEdits[slot],12.5f,c.ink);
         };
@@ -788,8 +778,8 @@ void App::paintLibraryPopup(){
 
         // Favorite toggle row
         Rect favBtn=box(x,r.b-60,116,36);
-        d.fill(favBtn,editBookFav?c.focus:highlight(favBtn)?c.hover:c.side,8);
-        d.border(favBtn,editBookFav?c.accent:c.border,8);
+        d.fill(favBtn,editBookFav?c.focus:highlight(favBtn)?c.hover:c.side, ui::controlRadius);
+        d.border(favBtn,editBookFav?c.accent:c.border, ui::controlRadius);
         d.symbol(editBookFav?Icon::StarFilled:Icon::Star,favBtn.l+19,favBtn.cy(),16,editBookFav?c.brand:c.muted);
         d.text(editBookFav?L"已收藏":L"收藏本书",box(favBtn.l+34,favBtn.t,76,36),12.5f,editBookFav?c.accent:c.ink,550);
         addHit(favBtn,Action::LibEditFav);
@@ -802,12 +792,20 @@ void App::paintLibraryPopup(){
 
 bool App::handleLibraryAction(Action a,int arg,Popup prev){
     auto validIdx=[&](int i){return i>=0 && size_t(i)<library.items.size();};
+    // Anchor flyouts to the rendered command in either layout, also for keyboard activation.
+    auto menuOrigin=[&](bool facet){
+        for(const auto &h:hits)if(h.act==a){
+            if(facet && ui::shelf::hasPane(W,H))return Point{h.rect.r+ui::xs,h.rect.t};
+            return Point{facet?h.rect.l:h.rect.cx(),h.rect.b+ui::xs};
+        }
+        return mouse;
+    };
     switch(a){
     case Action::HomeOverview:homeView=HomeView::Overview;clearFocus();homeY=0;redraw();return true;
     case Action::HomeLibrary:
         homeView=HomeView::Library;clearFocus();library.refreshMissing();refreshLibraryView(true);redraw();return true;
     case Action::ImportMenu:
-        popupAt={W-68,118};setPopup(Popup::Import);return true;
+        popupAt=menuOrigin(false);setPopup(Popup::Import);return true;
     case Action::ImportFiles:importFilesDialog();return true;
     case Action::ImportFolder:importFolderDialog();return true;
     case Action::LibSearchInput:requestEdit(Edit::LibSearch);return true;
@@ -819,7 +817,7 @@ bool App::handleLibraryAction(Action a,int arg,Popup prev){
         if(libQuery.filter!=LibraryFilter::Tag)libQuery.activeTag.clear();
         refreshLibraryView(true);redraw();return true;
     case Action::LibSortMenu:
-        popupAt={W-(W<920?180.f:280.f),118};setPopup(Popup::Sort);return true;
+        popupAt=menuOrigin(false);setPopup(Popup::Sort);return true;
     case Action::LibSortSet:{
         auto next=LibrarySort(arg);
         if(libQuery.sort==next)libQuery.ascending=!libQuery.ascending;
@@ -832,7 +830,7 @@ bool App::handleLibraryAction(Action a,int arg,Popup prev){
     case Action::LibSortDir:
         libQuery.ascending=!libQuery.ascending;refreshLibraryView(true);redraw();return true;
     case Action::LibSeriesMenu:
-        popupAt={clamp(mouse.x-80,16.f,W-252),160};setPopup(Popup::SeriesMenu);return true;
+        popupAt=menuOrigin(true);setPopup(Popup::SeriesMenu);return true;
     case Action::LibSeriesPick:{
         if(arg<0){libQuery.filter=LibraryFilter::All;libQuery.activeSeries.clear();}
         else{
@@ -842,7 +840,7 @@ bool App::handleLibraryAction(Action a,int arg,Popup prev){
         refreshLibraryView(true);redraw();return true;
     }
     case Action::LibTagMenu:
-        popupAt={clamp(mouse.x-80,16.f,W-252),160};setPopup(Popup::TagMenu);return true;
+        popupAt=menuOrigin(true);setPopup(Popup::TagMenu);return true;
     case Action::LibTagPick:{
         if(arg<0){libQuery.filter=LibraryFilter::All;libQuery.activeTag.clear();}
         else{

@@ -20,8 +20,8 @@ const wchar_t *weekdayFull(int w) {
 
 // Consistent 5-step color scale used identically by both heatmap cells and legend.
 Color statsHeatColor(int level, bool dark) {
-    static constexpr Color light[5] = {0xefece7, 0xf6d7cb, 0xe9a089, 0xdc6e52, 0xc4432c};
-    static constexpr Color darkP[5] = {0x2b2f37, 0x4d2c26, 0x7a372b, 0xaa4331, 0xd9553c};
+    static constexpr Color light[5] = {0xf0efee, 0xfbe6de, 0xf4ae96, 0xbd4028, 0x8c2c1b};
+    static constexpr Color darkP[5] = {0x343940, 0x4b302b, 0x713526, 0x983622, 0xbd4028};
     int idx = clamp(level, 0, 4);
     return dark ? darkP[idx] : light[idx];
 }
@@ -292,13 +292,13 @@ bool App::statsKey(UINT vk, bool ctrl, bool shift, bool /*alt*/, int /*edit*/) {
 
 void App::statsHomeView() {
     homeHeader();
-    Rect area{0, 66, W, H};
+    Rect area{0, ui::header, W, H};
     paintStatsDashboard(area, false);
 }
 
 void App::paintStatsPopup() {
     const auto &c = colors;
-    d.fill(box(0, 0, W, H), 0x172329, 0, settings.dark ? .62f : .34f);
+    dimBackground();
     float marginX = W >= 960 ? 44.f : 18.f;
     float marginY = H >= 660 ? 34.f : 18.f;
     float pw = clamp(W - marginX * 2, min(W - 16.f, 680.f), 1080.f);
@@ -306,25 +306,23 @@ void App::paintStatsPopup() {
     Rect panel = box((W - pw) * .5f, (H - ph) * .5f, pw, ph);
     popupRect = panel;
     hits.clear();
-    d.shadow(panel, 16, 2.2f);
-    d.fill(panel, c.background, 16);
+    d.shadow(panel, ui::overlayRadius, 2.2f);
+    d.fill(panel, c.background, ui::overlayRadius);
     d.clip(panel.pad(2, 2));
     paintStatsDashboard(panel, true);
     d.releaseClip();
-    d.border(panel, c.border, 16);
+    d.border(panel, c.border, ui::overlayRadius);
 }
 
 void App::paintStatsResetPopup() {
     const auto &c = colors;
-    d.fill(box(0, 0, W, H), 0x172329, 0, settings.dark ? .65f : .38f);
+    dimBackground();
     float pw = min(430.f, W - 32.f), ph = 212.f;
     Rect r = popupRect = box((W - pw) * .5f, (H - ph) * .5f, pw, ph);
     hits.clear();
-    d.shadow(r, 16, 2.f);
-    d.fill(r, c.panel, 16);
-    d.border(r, c.border, 16);
+    panelSurface(r,true);
     float x = r.l + 26, y = r.t + 22;
-    d.text(L"清空阅读统计？", box(x, y - 3, pw - 78, 32), 18, c.ink, 650);
+    d.text(L"清空阅读统计？", box(x, y - 3, pw - 78, 32), ui::subtitle, c.ink, ui::strong);
     d.text(L"将删除所有每日时长、翻页次数、日历与热力图记录。",
            box(x, y + 38, pw - 52, 26), 13, c.ink);
     d.text(L"书库、批注与原始文档都会保留，建议先导出备份。",
@@ -336,25 +334,23 @@ void App::paintStatsResetPopup() {
 
 void App::paintStatsExportPopup() {
     const auto &c = colors;
-    d.fill(box(0, 0, W, H), 0x172329, 0, settings.dark ? .62f : .34f);
+    dimBackground();
     float pw = min(420.f, W - 32.f), ph = 228.f;
     Rect r = popupRect = box((W - pw) * .5f, (H - ph) * .5f, pw, ph);
     hits.clear();
-    d.shadow(r, 16, 2.f);
-    d.fill(r, c.panel, 16);
-    d.border(r, c.border, 16);
+    panelSurface(r,true);
     float x = r.l + 26, y = r.t + 22;
-    d.text(L"导出阅读统计", box(x, y - 3, pw - 78, 32), 18, c.ink, 650);
+    d.text(L"导出阅读统计", box(x, y - 3, pw - 78, 32), ui::subtitle, c.ink, ui::strong);
     d.text(L"导出内容仅包含聚合时长、翻页与书名，不含文档正文。",
            box(x, y + 34, pw - 52, 24), 12.5f, c.muted);
     control(box(r.r - 48, r.t + 14, 33, 33), Icon::Close, Action::Cancel, L"关闭  Esc", false, true, 0, 18);
     auto rowCard = [&](float ry, const wstring &title, const wstring &desc, int fmtArg) {
         Rect cr = box(x, ry, pw - 52, 54);
-        d.fill(cr, highlight(cr) ? c.focus : c.side, 10);
-        d.border(cr, highlight(cr) ? c.accent : c.border, 10);
+        d.fill(cr, highlight(cr) ? c.focus : c.side, ui::overlayRadius);
+        d.border(cr, highlight(cr) ? c.accent : c.border, ui::overlayRadius);
         d.symbol(Icon::Export, cr.l + 24, cr.cy(), 18, c.accent);
         d.text(title, box(cr.l + 46, cr.t + 7, cr.width() - 58, 22), 13.5f, c.ink, 600);
-        d.text(desc, box(cr.l + 46, cr.t + 29, cr.width() - 58, 18), 11.5f, c.muted);
+        d.text(desc, box(cr.l + 46, cr.t + 29, cr.width() - 58, 18), ui::caption, c.muted);
         addHit(cr, Action::StatsExportFormat, title, fmtArg);
     };
     rowCard(y + 68, L"Markdown 报告（.md）", L"适合归档、打印或笔记软件阅读", 0);
@@ -369,13 +365,13 @@ void App::paintStatsDashboard(Rect area, bool modal) {
     const int goalMin = stats.dailyGoalMinutes();
     const u64 goalSec = u64(goalMin) * 60ull;
 
-    float padX = clamp(area.width() * .034f, 18.f, 38.f);
-    float innerW = min(1020.f, area.width() - padX * 2 - 12.f);
+    float padX = area.width() < ui::shelf::large ? ui::lg : ui::xl;
+    float innerW = min(ui::contentMax, area.width() - padX * 2 - 12.f);
     float left = area.cx() - innerW * .5f;
-    float headerH = 68.f;
+    float headerH = 72.f;
     Rect hdr = box(area.l, area.t, area.width(), headerH);
     if (modal) {
-        d.fill(hdr.pad(1, 1), c.panel, 14);
+        d.fill(hdr.pad(1, 1), c.panel, ui::overlayRadius);
         d.fill(box(hdr.l + 1, hdr.t + 20, hdr.width() - 2, hdr.height() - 20), c.panel);
         d.fill(box(hdr.l, hdr.b - 1, hdr.width(), 1), c.border);
     }
@@ -384,12 +380,12 @@ void App::paintStatsDashboard(Rect area, bool modal) {
     float titleRight = left + innerW - (modal ? 44.f : 0.f);
     bool compactHdr = innerW < 760.f;
     d.symbol(Icon::Stats, left + 12, hdr.t + 27, 22, c.accent);
-    d.text(L"阅读统计", box(left + 32, hdr.t + 11, 140, 30), 19, c.ink, 700);
+    d.text(L"阅读统计", box(left + 32, hdr.t + 11, 140, 30), ui::subtitle, c.ink, ui::strong);
     if (!compactHdr) {
         d.text(L"仅记录本机有效前台阅读，不含文档正文",
-               box(left + 32, hdr.t + 39, 300, 18), 11.5f, c.muted);
+               box(left + 32, hdr.t + 39, 300, 18), ui::caption, c.muted);
     } else {
-        d.text(L"本机有效阅读统计", box(left + 32, hdr.t + 39, 200, 18), 11.5f, c.muted);
+        d.text(L"本机有效阅读统计", box(left + 32, hdr.t + 39, 200, 18), ui::caption, c.muted);
     }
 
     float bx = titleRight;
@@ -397,8 +393,8 @@ void App::paintStatsDashboard(Rect area, bool modal) {
         bx -= w;
         Rect r = box(bx, hdr.t + 18, w, 32);
         bool over = highlight(r);
-        d.fill(r, over ? (danger ? (settings.dark ? 0x4b2420 : 0xffeae6) : c.hover) : c.panel, 8);
-        d.border(r, over ? (danger ? c.accent : c.hint) : c.border, 8);
+        d.fill(r, over ? (danger ? c.dangerBg : c.hover) : c.panel, ui::controlRadius);
+        d.border(r, over ? (danger ? c.accent : c.hint) : c.border, ui::controlRadius);
         Color fg = danger && over ? c.accent : c.ink;
         float tw = d.measure(label, 12.2f, 500);
         float lx = r.cx() - (tw + (icon != Icon::None ? 20.f : 0.f)) * .5f;
@@ -418,13 +414,13 @@ void App::paintStatsDashboard(Rect area, bool modal) {
     float goalW = compactHdr ? 132.f : 156.f;
     bx -= goalW;
     Rect goalPill = box(bx, hdr.t + 18, goalW, 32);
-    d.fill(goalPill, c.panel, 8);
-    d.border(goalPill, c.border, 8);
-    control(box(goalPill.l + 2, goalPill.t + 2, 28, 28), Icon::Minus, Action::StatsGoalStep,
+    d.fill(goalPill, c.panel, ui::controlRadius);
+    d.border(goalPill, c.border, ui::controlRadius);
+    control(box(goalPill.l, goalPill.t, 32, 32), Icon::Minus, Action::StatsGoalStep,
             L"每日目标减少 5 分钟", false, goalMin > minDailyGoalMinutes, -5, 13);
     d.text((compactHdr ? L"目标 " : L"每日 ") + to_wstring(goalMin) + L"分",
            box(goalPill.l + 30, goalPill.t, goalW - 60, 32), 12.f, c.ink, 600, Align::Center);
-    control(box(goalPill.r - 30, goalPill.t + 2, 28, 28), Icon::Plus, Action::StatsGoalStep,
+    control(box(goalPill.r - 32, goalPill.t, 32, 32), Icon::Plus, Action::StatsGoalStep,
             L"每日目标增加 5 分钟", false, goalMin < maxDailyGoalMinutes, 5, 13);
 
     // Scrollable body
@@ -443,14 +439,14 @@ void App::paintStatsDashboard(Rect area, bool modal) {
         if (!settings.remember) {
             Rect banner = box(left, y, innerW, 42);
             if (!measureOnly && banner.intersects(body)) {
-                d.fill(banner, settings.dark ? 0x3b2a24 : 0xfff0ea, 10);
-                d.border(banner, c.accent, 10, 1, .6f);
+                d.fill(banner, c.focus, ui::overlayRadius);
+                d.border(banner, c.accent, ui::overlayRadius, 1, .6f);
                 d.symbol(Icon::Lock, banner.l + 19, banner.cy(), 16, c.accent);
                 d.text(L"已关闭“保存阅读记录”，暂停统计新的时长与翻页（已有数据保持不变）。",
-                       box(banner.l + 36, banner.t, banner.width() - 134, banner.height()), 12.2f, c.ink, 500);
+                       box(banner.l + 36, banner.t, banner.width() - 134, banner.height()), ui::caption, c.ink, 500);
                 Rect enableBtn = box(banner.r - 92, banner.t + 7, 82, 28);
-                d.fill(enableBtn, highlight(enableBtn) ? 0xc7442e : c.brand, 7);
-                d.text(L"开启记录", enableBtn, 12.f, white, 600, Align::Center);
+                d.fill(enableBtn, c.button(primaryDown(enableBtn),highlight(enableBtn),true), ui::controlRadius);
+                d.text(L"开启记录", enableBtn, ui::caption, c.onBrand, 600, Align::Center);
                 hitSafe(enableBtn, Action::StatsToggleHistory, L"重新开启本地阅读记录");
             }
             y += 54.f;
@@ -458,8 +454,8 @@ void App::paintStatsDashboard(Rect area, bool modal) {
         if (stats.wasCorruptOnLoad()) {
             Rect banner = box(left, y, innerW, 38);
             if (!measureOnly && banner.intersects(body)) {
-                d.fill(banner, settings.dark ? 0x3a3220 : 0xfff8e1, 10);
-                d.border(banner, settings.dark ? 0x806a30 : 0xe6c875, 10);
+                d.fill(banner, settings.dark ? 0x3a3220 : 0xfff8e1, ui::overlayRadius);
+                d.border(banner, settings.dark ? 0x806a30 : 0xe6c875, ui::overlayRadius);
                 d.symbol(Icon::Warning, banner.l + 19, banner.cy(), 16, settings.dark ? 0xffcb6b : 0xa67000);
                 d.text(L"原统计文件格式异常，已安全保留未被覆盖；点击“重置”可重新开始。",
                        box(banner.l + 36, banner.t, banner.width() - 48, banner.height()), 12.f, c.ink, 500);
@@ -469,9 +465,9 @@ void App::paintStatsDashboard(Rect area, bool modal) {
 
         // Row 1: KPI summary cards (4 columns on wide, 2x2 on narrow)
         int kpiCols = innerW >= 740.f ? 4 : 2;
-        float kpiGap = 12.f;
+        float kpiGap = ui::md;
         float kpiW = (innerW - kpiGap * (kpiCols - 1)) / kpiCols;
-        float kpiH = 92.f;
+        float kpiH = 100.f;
         struct KpiItem { wstring label, value, sub; Icon icon; float progress; Color tint; };
         float todayPct = clamp(float(sum.todaySeconds) / float(max<u64>(60, goalSec)), 0.f, 1.f);
         KpiItem kpis[4] = {
@@ -493,29 +489,29 @@ void App::paintStatsDashboard(Rect area, bool modal) {
             int col = i % kpiCols, row = i / kpiCols;
             Rect card = box(left + col * (kpiW + kpiGap), y + row * (kpiH + kpiGap), kpiW, kpiH);
             if (!measureOnly && card.intersects(body)) {
-                d.fill(card, c.panel, 12);
-                d.border(card, c.border, 12);
+                d.fill(card, i==0 ? c.focus : c.panel, ui::overlayRadius);
+                d.border(card, c.border, ui::overlayRadius);
                 d.symbol(kpis[i].icon, card.r - 24, card.t + 24, 17, kpis[i].tint);
                 d.text(kpis[i].label, box(card.l + 16, card.t + 12, card.width() - 50, 20), 12.f, c.muted, 500);
-                d.text(kpis[i].value, box(card.l + 16, card.t + 34, card.width() - 28, 30), 22.f, c.ink, 700);
+                d.text(kpis[i].value, box(card.l + 16, card.t + 34, card.width() - 28, 30), 22.f, i==0 ? c.accent : c.ink, ui::strong);
                 if (kpis[i].progress >= 0.f) {
                     Rect track = box(card.l + 16, card.b - 13, card.width() - 32, 4);
-                    d.fill(track, settings.dark ? 0x353942 : 0xedeae5, 2);
+                    d.fill(track, c.border, 2);
                     if (kpis[i].progress > 0.001f)
                         d.fill(box(track.l, track.t, max(4.f, track.width() * kpis[i].progress), 4), c.brand, 2);
-                    d.text(kpis[i].sub, box(card.l + 16, card.t + 63, card.width() - 32, 16), 11.f, c.muted);
+                    d.text(kpis[i].sub, box(card.l + 16, card.t + 63, card.width() - 32, 16), ui::caption, c.muted);
                 } else {
-                    d.text(kpis[i].sub, box(card.l + 16, card.t + 66, card.width() - 28, 17), 11.2f, c.muted);
+                    d.text(kpis[i].sub, box(card.l + 16, card.t + 66, card.width() - 28, 17), ui::caption, c.muted);
                 }
             }
         }
         int kpiRows = (4 + kpiCols - 1) / kpiCols;
-        y += kpiRows * kpiH + (kpiRows - 1) * kpiGap + 14.f;
+        y += kpiRows * kpiH + (kpiRows - 1) * kpiGap + ui::lg;
 
         // Row 2: Calendar (left) + Selected date detail (right), or stacked on narrow
         bool sideBySide = innerW >= 780.f;
         float calW = sideBySide ? clamp(innerW * .48f, 320.f, 470.f) : innerW;
-        float detailW = sideBySide ? (innerW - calW - 14.f) : innerW;
+        float detailW = sideBySide ? (innerW - calW - ui::lg) : innerW;
         float cellGap = 4.f;
         float cellW = (calW - 32.f - cellGap * 6.f) / 7.f;
         float cellH = clamp(cellW * .78f, 30.f, 42.f);
@@ -526,8 +522,8 @@ void App::paintStatsDashboard(Rect area, bool modal) {
 
         Rect calCard = box(left, y, calW, calCardH);
         if (!measureOnly && calCard.intersects(body)) {
-            d.fill(calCard, c.panel, 12);
-            d.border(calCard, c.border, 12);
+            d.fill(calCard, c.panel, ui::overlayRadius);
+            d.border(calCard, c.border, ui::overlayRadius);
             d.symbol(Icon::Calendar, calCard.l + 24, calCard.t + 26, 17, c.accent);
             wstring mLabel = to_wstring(statsMonth.year) + L" 年 " + to_wstring(statsMonth.month) + L" 月";
             d.text(mLabel, box(calCard.l + 38, calCard.t + 12, 160, 28), 14.5f, c.ink, 650);
@@ -538,8 +534,8 @@ void App::paintStatsDashboard(Rect area, bool modal) {
             Rect todayBtn = box(calCard.r - 90, calCard.t + 12, 46, 28);
             bool atTodayMonth = (statsMonth.year == today.year && statsMonth.month == today.month &&
                                  statsSelected == today);
-            d.fill(todayBtn, highlight(todayBtn) ? c.hover : (atTodayMonth ? c.focus : c.side), 6);
-            d.border(todayBtn, atTodayMonth ? c.accent : c.border, 6, 1, atTodayMonth ? .6f : 1.f);
+            d.fill(todayBtn, highlight(todayBtn) ? c.hover : (atTodayMonth ? c.focus : c.side), ui::controlRadius);
+            d.border(todayBtn, atTodayMonth ? c.accent : c.border, ui::controlRadius, 1, atTodayMonth ? .6f : 1.f);
             d.text(L"今天", todayBtn, 11.8f, atTodayMonth ? c.accent : c.ink, 500, Align::Center);
             hitSafe(todayBtn, Action::StatsCalToday, L"跳到今天  T");
             control(box(calCard.r - 40, calCard.t + 12, 28, 28), Icon::Next, Action::StatsCalNext,
@@ -549,7 +545,7 @@ void App::paintStatsDashboard(Rect area, bool modal) {
             float wy = calCard.t + 46.f;
             for (int w = 0; w < 7; ++w) {
                 float cx = calCard.l + 16.f + w * (cellW + cellGap);
-                d.text(weekdayShort(w), box(cx, wy, cellW, 20), 11.2f, c.muted, 600, Align::Center);
+                d.text(weekdayShort(w), box(cx, wy, cellW, 20), ui::caption, c.muted, 600, Align::Center);
             }
             float gy = wy + 24.f;
             for (int day = 1; day <= dim; ++day) {
@@ -564,11 +560,11 @@ void App::paintStatsDashboard(Rect area, bool modal) {
                 bool isSel = (ld == statsSelected);
                 bool over = highlight(cell);
                 Color bg = lv > 0 ? statsHeatColor(lv, settings.dark)
-                                  : (over ? c.hover : (settings.dark ? 0x262a31 : 0xf7f5f1));
+                                  : (over ? c.hover : c.side);
                 d.fill(cell, bg, 6);
                 if (isSel) d.border(cell.pad(-.5f, -.5f), c.accent, 6.5f, 2.f);
-                else if (isToday) d.border(cell, c.brand, 6, 1.3f);
-                else if (over) d.border(cell, c.hint, 6, 1.f);
+                else if (isToday) d.border(cell, c.brand, ui::controlRadius, 1.3f);
+                else if (over) d.border(cell, c.hint, ui::controlRadius, 1.f);
                 Color fg = statsHeatTextColor(lv, settings.dark, c);
                 d.text(to_wstring(day), box(cell.l, cell.t + 2, cell.width(), cell.height() - (ds && ds->seconds >= 60 ? 9 : 4)),
                        12.f, fg, (isToday || isSel) ? 700 : 500, Align::Center);
@@ -585,21 +581,21 @@ void App::paintStatsDashboard(Rect area, bool modal) {
         }
 
         // Selected date detail card
-        float detailX = sideBySide ? (left + calW + 14.f) : left;
-        float detailY = sideBySide ? y : (y + calCardH + 14.f);
+        float detailX = sideBySide ? (left + calW + ui::lg) : left;
+        float detailY = sideBySide ? y : (y + calCardH + ui::lg);
         auto dayBooks = stats.sortedDayBooks(statsSelected);
         float detailCardH = sideBySide ? calCardH : clamp(148.f + float(min<size_t>(dayBooks.size(), 5)) * 44.f, 180.f, 360.f);
         Rect detCard = box(detailX, detailY, detailW, detailCardH);
         if (!measureOnly && detCard.intersects(body)) {
-            d.fill(detCard, c.panel, 12);
-            d.border(detCard, c.border, 12);
+            d.fill(detCard, c.panel, ui::overlayRadius);
+            d.border(detCard, c.border, ui::overlayRadius);
             const DayStat *ds = stats.findDay(statsSelected);
             wstring heading = statsSelected.toWLabel() + L" · " + weekdayFull(statsSelected.weekday());
             d.text(heading, box(detCard.l + 18, detCard.t + 14, detCard.width() - 90, 26), 14.5f, c.ink, 650);
             if (statsSelected == today) {
                 Rect tag = box(detCard.r - 62, detCard.t + 16, 44, 22);
                 d.fill(tag, c.focus, 5);
-                d.text(L"今天", tag, 11.f, c.accent, 600, Align::Center);
+                d.text(L"今天", tag, ui::caption, c.accent, 600, Align::Center);
             }
             u64 sec = ds ? ds->seconds : 0;
             int turns = ds ? ds->pageTurns : 0;
@@ -613,7 +609,7 @@ void App::paintStatsDashboard(Rect area, bool modal) {
                 Rect mr = box(detCard.l + 18.f + idx * (mw + 6.f), my, mw, 44);
                 d.fill(mr, c.side, 8);
                 d.text(v, box(mr.l + 10, mr.t + 5, mr.width() - 16, 20), 14.f, c.ink, 700);
-                d.text(k, box(mr.l + 10, mr.t + 25, mr.width() - 16, 15), 11.f, c.muted);
+                d.text(k, box(mr.l + 10, mr.t + 25, mr.width() - 16, 15), ui::caption, c.muted);
             };
             miniMetric(0, L"有效时长", formatDurationShort(sec));
             miniMetric(1, L"翻页次数", to_wstring(turns) + L" 页");
@@ -631,26 +627,26 @@ void App::paintStatsDashboard(Rect area, bool modal) {
                 for (size_t i = 0; i < dayBooks.size(); ++i) {
                     if (ry + 38.f > detCard.b - 6.f) {
                         d.text(L"还有 " + to_wstring(dayBooks.size() - i) + L" 本书籍…",
-                               box(detCard.l + 18, ry, detCard.width() - 36, 20), 11.2f, c.muted);
+                               box(detCard.l + 18, ry, detCard.width() - 36, 20), ui::caption, c.muted);
                         break;
                     }
                     const auto &[bKey, dbs] = dayBooks[i];
                     const BookStat *bs = stats.findBook(bKey);
                     wstring title = bs ? (bs->title.empty() ? bs->fileName : bs->title) : bKey;
                     Rect row = box(detCard.l + 14, ry, detCard.width() - 28, 38);
-                    if (highlight(row)) d.fill(row, c.hover, 7);
+                    if (highlight(row)) d.fill(row, c.hover, ui::controlRadius);
                     d.fileIcon(fs::path(bKey), row.l + 16, row.cy(), 22, c.accent);
                     d.text(title, box(row.l + 32, row.t, row.width() - 156, 38), 12.6f, c.ink, 500);
                     wstring rightStat = formatDurationShort(dbs.seconds);
                     if (dbs.pageTurns > 0) rightStat += L" · " + to_wstring(dbs.pageTurns) + L"页";
-                    d.text(rightStat, box(row.r - 122, row.t, 114, 38), 11.8f, c.muted, 500, Align::Right);
+                    d.text(rightStat, box(row.r - 122, row.t, 114, 38), ui::caption, c.muted, 500, Align::Right);
                     hitSafe(row, Action::StatsDayBookOpen, title, int(i));
                     ry += 42.f;
                 }
                 d.releaseClip();
             }
         }
-        y += sideBySide ? (calCardH + 14.f) : (calCardH + 14.f + detailCardH + 14.f);
+        y += sideBySide ? (calCardH + ui::lg) : (calCardH + ui::lg + detailCardH + ui::lg);
 
         // Row 3: Year Activity Heatmap
         float hmLabelW = 24.f;
@@ -670,17 +666,17 @@ void App::paintStatsDashboard(Rect area, bool modal) {
         float hmCardH = 74.f + 7.f * (hmCell + hmGap) + 22.f;
         Rect hmCard = box(left, y, innerW, hmCardH);
         if (!measureOnly && hmCard.intersects(body)) {
-            d.fill(hmCard, c.panel, 12);
-            d.border(hmCard, c.border, 12);
+            d.fill(hmCard, c.panel, ui::overlayRadius);
+            d.border(hmCard, c.border, ui::overlayRadius);
             wstring hmTitle = weeks >= 52 ? L"年度阅读热力图" : (L"近 " + to_wstring(weeks) + L" 周热力图");
             d.text(hmTitle, box(hmCard.l + 18, hmCard.t + 12, 160, 26), 14.5f, c.ink, 650);
             wstring hmSub = L"近一年 " + formatDurationShort(sum.yearSeconds) + L" · 活跃 " + to_wstring(sum.activeDays) + L" 天";
             if (innerW >= 620.f)
-                d.text(hmSub, box(hmCard.l + 148, hmCard.t + 14, innerW - 330, 22), 11.8f, c.muted);
+                d.text(hmSub, box(hmCard.l + 148, hmCard.t + 14, innerW - 330, 22), ui::caption, c.muted);
 
             // Consistent color scale legend ("少" -> level 0..4 -> "多")
             float legX = hmCard.r - 18.f;
-            d.text(L"多", box(legX - 18, hmCard.t + 14, 18, 20), 11.f, c.muted, 400, Align::Right);
+            d.text(L"多", box(legX - 18, hmCard.t + 14, 18, 20), ui::caption, c.muted, 400, Align::Right);
             legX -= 22.f;
             for (int lv = 4; lv >= 0; --lv) {
                 legX -= 13.f;
@@ -688,7 +684,7 @@ void App::paintStatsDashboard(Rect area, bool modal) {
                 d.fill(sq, statsHeatColor(lv, settings.dark), 2.5f);
                 legX -= 2.f;
             }
-            d.text(L"少", box(legX - 20, hmCard.t + 14, 18, 20), 11.f, c.muted, 400, Align::Right);
+            d.text(L"少", box(legX - 20, hmCard.t + 14, 18, 20), ui::caption, c.muted, 400, Align::Right);
 
             // Align end week to Sunday of today's week so rows are consistently Mon..Sun
             int64_t endWeekStart = today.dayIndex() - today.weekday();
@@ -732,7 +728,7 @@ void App::paintStatsDashboard(Rect area, bool modal) {
             wstring hint = L"颜色分级：无记录 · <25% 目标 · ≥25% · ≥50% · 达成 " + to_wstring(goalMin) + L" 分钟目标";
             d.text(hint, box(hmCard.l + 18, hmCard.b - 22, innerW - 36, 16), 10.6f, c.hint);
         }
-        y += hmCardH + 14.f;
+        y += hmCardH + ui::lg;
 
         // Row 4: Per-book statistics card
         auto allBooks = stats.sortedBooks();
@@ -741,8 +737,8 @@ void App::paintStatsDashboard(Rect area, bool modal) {
         float booksCardH = 48.f + booksBodyH;
         Rect booksCard = box(left, y, innerW, booksCardH);
         if (!measureOnly && booksCard.intersects(body)) {
-            d.fill(booksCard, c.panel, 12);
-            d.border(booksCard, c.border, 12);
+            d.fill(booksCard, c.panel, ui::overlayRadius);
+            d.border(booksCard, c.border, ui::overlayRadius);
             d.text(L"书籍阅读统计", box(booksCard.l + 18, booksCard.t + 12, 180, 26), 14.5f, c.ink, 650);
             d.text(to_wstring(allBooks.size()) + L" 本", box(booksCard.r - 86, booksCard.t + 14, 68, 22),
                    12.f, c.muted, 500, Align::Right);
@@ -760,7 +756,7 @@ void App::paintStatsDashboard(Rect area, bool modal) {
                     const BookStat *b = allBooks[i];
                     Rect row = box(booksCard.l + 12, ry, booksCard.width() - 24, bookRowH - 4);
                     if (row.intersects(body)) {
-                        if (highlight(row)) d.fill(row, c.hover, 8);
+                        if (highlight(row)) d.fill(row, c.hover, ui::controlRadius);
                         else if (i + 1 < limit) d.fill(box(row.l + 8, row.b + 2, row.width() - 16, 1), c.border);
                         d.fileIcon(fs::path(b->bookKey), row.l + 24, row.cy(), 30, c.accent);
                         wstring title = b->title.empty() ? b->fileName : b->title;
@@ -770,22 +766,22 @@ void App::paintStatsDashboard(Rect area, bool modal) {
                         wstring sub = (b->format.empty() ? L"DOC" : b->format);
                         if (!b->lastDate.empty()) sub += L" · 最近 " + fromUTF8(b->lastDate.c_str());
                         if (b->sessions > 0) sub += L" · " + to_wstring(b->sessions) + L" 次阅读";
-                        d.text(sub, box(row.l + 48, row.t + 29, row.width() - rightStatsW - 56, 17), 11.2f, c.muted);
+                        d.text(sub, box(row.l + 48, row.t + 29, row.width() - rightStatsW - 56, 17), ui::caption, c.muted);
 
                         // Progress bar
                         if (wideRow && b->totalPages > 0) {
                             float pct = b->progress();
                             Rect track = box(row.r - 290, row.cy() - 3, 94, 6);
-                            d.fill(track, settings.dark ? 0x353942 : 0xedeae5, 3);
+                            d.fill(track, c.border, 3);
                             d.fill(box(track.l, track.t, max(4.f, track.width() * pct), 6), c.brand, 3);
                             d.text(to_wstring(int(pct * 100.f + .5f)) + L"%",
-                                   box(row.r - 190, row.t, 44, row.height()), 11.5f, c.muted, 500);
+                                   box(row.r - 190, row.t, 44, row.height()), ui::caption, c.muted, 500);
                         }
                         d.text(formatDurationShort(b->totalSeconds),
                                box(row.r - 144, row.t + 7, 132, 20), 13.f, c.ink, 650, Align::Right);
                         d.text(L"翻页 " + to_wstring(b->pageTurns) +
                                (b->totalPages > 0 ? (L" · " + to_wstring(b->maxPage + 1) + L"/" + to_wstring(b->totalPages)) : L""),
-                               box(row.r - 144, row.t + 28, 132, 17), 11.2f, c.muted, 400, Align::Right);
+                               box(row.r - 144, row.t + 28, 132, 17), ui::caption, c.muted, 400, Align::Right);
                         hitSafe(row, Action::StatsBookOpen, title, int(i));
                     }
                     ry += bookRowH;
