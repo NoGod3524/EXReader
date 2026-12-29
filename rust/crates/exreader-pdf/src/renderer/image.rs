@@ -34,7 +34,13 @@ const REPEATED_IMAGES: usize = 128;
 
 /// An image object, the resources which name its colors, its size on the page
 /// and everything else about its painting which decoding reads.
-type Painting = (hayro_syntax::object::ObjectIdentifier, usize, [u64; 2], [bool; 5], u8);
+type Painting = (
+    hayro_syntax::object::ObjectIdentifier,
+    usize,
+    [u64; 2],
+    [bool; 5],
+    u8,
+);
 
 /// Decoded images of a page, the oldest one first in `order`.
 #[derive(Default)]

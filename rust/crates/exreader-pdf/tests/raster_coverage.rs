@@ -272,6 +272,42 @@ fn large_transformed_curves_keep_global_dash_phase_inside_a_tile() {
 }
 
 #[test]
+fn translated_glyphs_use_their_own_color_and_phase() {
+    let mut shape = BezPath::new();
+    shape.move_to((0., 0.));
+    shape.curve_to((35., 720.), (570., 720.), (625., 0.));
+    shape.close_path();
+    let draw = |items: &[(f64, u32)]| {
+        render_canvas(40, 12, |c| {
+            for &(x, fill) in items {
+                let style = PdfPathStyle {
+                    fill,
+                    ..Default::default()
+                };
+                c.type1c_glyph(&shape, [0.012, 0., 0., -0.012, x, 10.], &style, None, true)
+                    .unwrap();
+            }
+        })
+    };
+    let items = [
+        (0.25, 0xff),
+        (10.25, 0xe68749ff),
+        (20.5, 0x17191bff),
+        (30.25, 0xff),
+    ];
+    let row = draw(&items);
+    for (i, &item) in items.iter().enumerate() {
+        let single = draw(&[item]);
+        for x in i as u32 * 10..i as u32 * 10 + 10 {
+            for y in 0..12 {
+                assert_eq!(row.pixel_rgba(x, y), single.pixel_rgba(x, y));
+            }
+        }
+    }
+    assert!(row.pixels.contains(&0));
+}
+
+#[test]
 fn type1c_display_coverage_is_local_to_the_opaque_glyph() {
     use exreader_pdf::renderer::{GROUP_ISOLATED, PdfBlendMode};
     let stem = Rect::new(0., 0., 50., 100.).to_path(0.1);

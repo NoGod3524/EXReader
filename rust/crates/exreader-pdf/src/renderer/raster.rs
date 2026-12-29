@@ -103,9 +103,7 @@ fn flatten(
     // Resolve the vertical phase around the nearest baseline, so exact
     // half-subpixel ties stay unchanged when an integer tile shift moves
     // the pen across zero.
-    let baseline = (ty + 0.5).floor();
-    let pen_y = baseline * 64.0 - ((baseline - ty) * 64.0).round();
-    let pen_x = (tx * 64.0 + 0.5).floor();
+    let [pen_x, pen_y] = glyph_pen(tx, ty);
     let project = |point: Point| match flatness {
         Flatness::Chord(_) | Flatness::Stroke => affine * point,
         Flatness::Glyph | Flatness::TrueType | Flatness::Type1C => {
@@ -880,6 +878,107 @@ fn scanlines(region: Bounds, raw_edges: &[RawEdge], rule: PdfFillRule, lines: u3
     out
 }
 
+/// The scan converter rounds the outline and pen separately. Use the same
+/// fractional pen for the cache and for rasterization, even below zero.
+fn glyph_pen(tx: f64, ty: f64) -> [f64; 2] {
+    let baseline = (ty + 0.5).floor();
+    [
+        (tx * 64.0 + 0.5).floor(),
+        baseline * 64.0 - ((baseline - ty) * 64.0).round(),
+    ]
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum GlyphKind {
+    TrueType,
+    Type1C,
+    Overlapping,
+    Smooth,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct GlyphKey {
+    kind: GlyphKind,
+    scale: [u64; 2],
+    pen: [u64; 2],
+    size: [u32; 2],
+    count: usize,
+    sample: [u64; 2],
+}
+
+struct GlyphMask {
+    path: Box<[PathEl]>,
+    coverage: Vec<u8>,
+}
+
+/// Raw coverage only. Color, transfer curves, clipping and compositing
+/// are applied independently at each placement on the canvas.
+#[derive(Default)]
+pub(super) struct GlyphMasks(std::collections::HashMap<GlyphKey, GlyphMask>);
+
+impl GlyphMasks {
+    pub(super) fn coverage(
+        &mut self,
+        kind: GlyphKind,
+        region: Bounds,
+        path: &BezPath,
+        matrix: [f64; 6],
+        rule: PdfFillRule,
+    ) -> Result<Vec<u8>> {
+        let render = || match kind {
+            GlyphKind::TrueType => truetype_fill(region, path, matrix, rule),
+            GlyphKind::Type1C => type1c_fill(region, path, matrix, rule),
+            GlyphKind::Overlapping => overlapping_fill(region, path, matrix, rule),
+            GlyphKind::Smooth => smooth_fill(region, path, matrix, rule),
+        };
+        let [xx, xy, yx, yy, tx, ty] = matrix;
+        let elements = path.elements();
+        if rule != PdfFillRule::NonZero
+            || xy != 0.
+            || yx != 0.
+            || !(2..=96).contains(&elements.len())
+            || region.area() > 1024
+            || !matrix.iter().all(|v| v.is_finite())
+        {
+            return render();
+        }
+        // Measuring the pen from the clipped region also distinguishes
+        // equally sized left and right fragments of the same glyph.
+        let [x, y] = glyph_pen(tx, ty);
+        let sample = elements[elements.len() / 2].end_point().unwrap_or_default();
+        let key = GlyphKey {
+            kind,
+            scale: [xx.to_bits(), yy.to_bits()],
+            pen: [
+                (x - 64. * f64::from(region.left())).to_bits(),
+                (y - 64. * f64::from(region.top())).to_bits(),
+            ],
+            size: [region.width(), region.height()],
+            count: elements.len(),
+            sample: [sample.x.to_bits(), sample.y.to_bits()],
+        };
+        // The sample only selects a bucket. Compare the actual outline:
+        // two fonts can use the same glyph id for different ink.
+        if let Some(mask) = self.0.get(&key)
+            && &*mask.path == elements
+        {
+            return Ok(mask.coverage.clone());
+        }
+        let coverage = render()?;
+        // At most 512 small masks and 49,152 path elements per canvas.
+        if self.0.len() < 512 {
+            self.0.insert(
+                key,
+                GlyphMask {
+                    path: elements.into(),
+                    coverage: coverage.clone(),
+                },
+            );
+        }
+        Ok(coverage)
+    }
+}
+
 /// Smooth glyph masks resolve fractional positions on a 1/64-pixel grid.
 /// Never pick the sampling density from a clipped glyph's height.
 pub(super) fn smooth_fill(
@@ -946,9 +1045,9 @@ pub(super) fn overlapping_fill(
     if region.width() > 514 || region.height() > 514 {
         return smooth_fill(region, path, matrix, rule);
     }
-    let baseline = (matrix[5] + 0.5).floor();
-    matrix[4] = (matrix[4] * 64. + 0.5).floor() / 64. - f64::from(region.left());
-    matrix[5] = baseline - ((baseline - matrix[5]) * 64.).round() / 64. - f64::from(region.top());
+    let [x, y] = glyph_pen(matrix[4], matrix[5]);
+    matrix[4] = x / 64. - f64::from(region.left());
+    matrix[5] = y / 64. - f64::from(region.top());
     let high = Bounds::full(region.width() * 4, region.height() * 4);
     let samples = truetype_fill(high, path, matrix.map(|v| v * 4.), rule)?;
     let mut output = vec![0u8; region.area()];
@@ -1231,6 +1330,51 @@ mod tests {
     fn cover(path: &BezPath, rule: PdfFillRule) -> Vec<u8> {
         let region = Bounds::full(8, 4);
         fill(region, path, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], rule).unwrap()
+    }
+
+    #[test]
+    fn glyph_masks_compare_the_whole_path_and_keep_the_clipped_pen() {
+        let mut masks = GlyphMasks::default();
+        let region = Bounds::full(4, 8);
+        let shape = |x| {
+            let mut p = BezPath::new();
+            p.move_to((0., 0.));
+            p.line_to((x, 0.));
+            p.line_to((600., 700.));
+            p.line_to((0., 700.));
+            p.close_path();
+            p
+        };
+        let rule = PdfFillRule::NonZero;
+        for kind in [
+            GlyphKind::TrueType,
+            GlyphKind::Type1C,
+            GlyphKind::Overlapping,
+            GlyphKind::Smooth,
+        ] {
+            for x in [500., 150., 500.] {
+                let path = shape(x);
+                // Both sides of the glyph fill the same region. A different
+                // offset, scale or first line must still change the mask.
+                for (dx, scale) in [(0., 0.01), (-2., 0.01), (-2.25, 0.01), (-2.25, 0.011)] {
+                    let m = [scale, 0., 0., -0.01, dx, 7.];
+                    let expected = match kind {
+                        GlyphKind::TrueType => truetype_fill(region, &path, m, rule),
+                        GlyphKind::Type1C => type1c_fill(region, &path, m, rule),
+                        GlyphKind::Overlapping => overlapping_fill(region, &path, m, rule),
+                        GlyphKind::Smooth => smooth_fill(region, &path, m, rule),
+                    }
+                    .unwrap();
+                    for _ in 0..2 {
+                        assert_eq!(
+                            masks.coverage(kind, region, &path, m, rule).unwrap(),
+                            expected
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(masks.0.len(), 16);
     }
 
     #[test]

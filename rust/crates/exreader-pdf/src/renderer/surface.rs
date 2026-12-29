@@ -1326,10 +1326,23 @@ fn sample_layer(
 
 // Match display coverage in linear light. Transparent exports retain
 // geometric alpha for subsequent compositing by their caller.
-fn display_coverage(color: u32, coverage: u8) -> u8 {
+fn display_curve(color: u32) -> &'static [u8; 256] {
+    use std::sync::OnceLock;
+    // The display transfer uses just eight foreground luminances.
+    static CURVES: [OnceLock<[u8; 256]>; 8] = [const { OnceLock::new() }; 8];
     let expand = |level: u32| (level * 255 + 3) / 7;
     let [r, g, b, _] = color.to_be_bytes().map(|v| expand(u32::from(v >> 5)));
-    let fg = f64::from(expand((54 * r + 183 * g + 19 * b) >> 13)) / 255.;
+    let level = (54 * r + 183 * g + 19 * b) >> 13;
+    CURVES[level as usize].get_or_init(|| {
+        let fg = f64::from(expand(level)) / 255.;
+        std::array::from_fn(|i| display_coverage(fg, i as u8))
+    })
+}
+
+fn display_coverage(fg: f64, coverage: u8) -> u8 {
+    if matches!(coverage, 0 | 255) {
+        return coverage;
+    }
     let bg = 1. - fg;
     let linear = |x: f64| {
         if x <= 0.04045 {
@@ -1369,6 +1382,7 @@ pub struct PdfCanvas<'a> {
     span_bytes: usize,
     spare: Vec<Vec<u8>>,
     stroke_masks: raster::StrokeMasks,
+    glyph_masks: raster::GlyphMasks,
     layer_budget: usize,
     layer_bytes: usize,
     work: usize,
@@ -1420,6 +1434,7 @@ impl<'a> PdfCanvas<'a> {
             span_bytes: 0,
             spare: Vec::new(),
             stroke_masks: raster::StrokeMasks::default(),
+            glyph_masks: raster::GlyphMasks::default(),
             layer_budget,
             layer_bytes: 0,
             work: 0,
@@ -2491,27 +2506,30 @@ impl PdfDevice for PdfCanvas<'_> {
             }
             let mut fill = (style.flags & DRAW_FILL != 0)
                 .then(|| {
-                    if c.type1c_glyph {
-                        raster::type1c_fill(r, path, matrix, style.rule)
+                    use raster::GlyphKind;
+                    let kind = if c.type1c_glyph {
+                        GlyphKind::Type1C
                     } else if c.geometric_glyph && c.overlap_glyph {
                         c.charge(r.area().saturating_mul(16))?;
-                        raster::overlapping_fill(r, path, matrix, style.rule)
+                        GlyphKind::Overlapping
                     } else if c.geometric_glyph && c.raster_text() {
-                        raster::truetype_fill(r, path, matrix, style.rule)
+                        GlyphKind::TrueType
                     } else if c.geometric_glyph || c.display_text {
-                        raster::smooth_fill(r, path, matrix, style.rule)
+                        GlyphKind::Smooth
                     } else if c.glyph_outline {
-                        raster::fill_glyph_outline(r, path, matrix, style.rule)
+                        return raster::fill_glyph_outline(r, path, matrix, style.rule);
                     } else {
-                        raster::fill(r, path, matrix, style.rule)
-                    }
+                        return raster::fill(r, path, matrix, style.rule);
+                    };
+                    c.glyph_masks.coverage(kind, r, path, matrix, style.rule)
                 })
                 .transpose()?;
             if c.display_text
                 && let Some(mask) = &mut fill
             {
-                for value in mask.iter_mut().filter(|v| **v != 0 && **v != 255) {
-                    *value = display_coverage(style.fill, *value);
+                let curve = display_curve(style.fill);
+                for value in mask {
+                    *value = curve[usize::from(*value)];
                 }
             }
             let stroke = outline
