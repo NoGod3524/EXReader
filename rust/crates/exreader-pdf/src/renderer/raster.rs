@@ -1132,11 +1132,16 @@ pub(crate) fn stroke_outline(
         Flatness::Chord(FLATTEN_TOLERANCE / (sx + sy).max(1.0)),
         |el| local.push(el),
     )?;
-    if style.dashes.is_empty()
-        && line.width > 0.0
-        && line.cap == PdfLineCap::Butt
-        && line.join == PdfLineJoin::Miter
-    {
+    if style.dashes.is_empty() && line.cap == PdfLineCap::Butt && line.join == PdfLineJoin::Miter {
+        if is_hairline(style) {
+            // Expand a hairline after projecting its centreline. Its radius
+            // is half a device pixel along either axis, even with a skewed pen.
+            return miter_outline(
+                &(pen * local),
+                Affine::IDENTITY,
+                PdfPathStroke { width: 1., ..line },
+            );
+        }
         return miter_outline(&local, pen, line);
     }
     let mut stroke = Stroke::new(if is_hairline(style) {
@@ -1420,6 +1425,28 @@ mod tests {
         corner.line_to((58.31, 97.08));
         corner.line_to((72.73, 79.5));
         assert_eq!(sample(&corner, 0.8, 58, 442), 128);
+        corner.close_path();
+        assert_eq!(sample(&corner, 0., 58, 442), 128);
+    }
+
+    #[test]
+    fn hairline_width_is_one_device_pixel_in_both_directions() {
+        let mut path = BezPath::new();
+        path.move_to((1., 2.));
+        path.line_to((3., 2.));
+        path.line_to((3., 7.));
+        let style = PdfPathStyle {
+            line: PdfPathStroke {
+                width: 0.,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let outline = stroke_outline(&path, [3., 0., 0., 1., 0., 0.], &style).unwrap();
+        let mask = fill_stroke(Bounds::full(12, 8), &outline, PdfFillRule::NonZero).unwrap();
+        let at = |x: usize, y: usize| mask[12 * y + x];
+        assert_eq!([at(4, 1), at(4, 2), at(4, 3)], [128, 128, 0]);
+        assert_eq!([at(7, 4), at(8, 4), at(9, 4)], [0, 128, 128]);
     }
 
     #[test]

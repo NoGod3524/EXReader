@@ -320,6 +320,32 @@ fn decimal_matrix_preserves_half_byte_image_samples() {
 }
 
 #[test]
+fn thin_polygon_joins_round_the_same_over_paper_and_colored_paths() {
+    let doc = open(include_bytes!(
+        "../../../../tests/fixtures/pdf-large/vector-heavy-100.pdf"
+    ));
+    // The 0.8 pt star outlines on page 82 become one-pixel hairlines.
+    // Sample the same half-covered join over three different backdrops.
+    let opts = RenderOptions::default();
+    let page = doc.render(81, 1., &opts, None).unwrap();
+    for (x, y, rgba) in [
+        (58, 442, [150, 150, 149, 255]),
+        (193, 157, [138, 128, 122, 255]),
+        (598, 252, [120, 107, 101, 255]),
+    ] {
+        assert_eq!(page.pixel_rgba(x, y), Some(rgba));
+    }
+    let tile = TileRect {
+        x: 48,
+        y: 432,
+        width: 32,
+        height: 32,
+    };
+    let small = doc.render_tile(81, 1., tile, &opts, None).unwrap();
+    assert_eq!(small.pixel_rgba(10, 10), page.pixel_rgba(58, 442));
+}
+
+#[test]
 fn partial_hairline_endpoints_extend_beyond_the_outline_bounds() {
     let page = with_content(
         Some(500),
