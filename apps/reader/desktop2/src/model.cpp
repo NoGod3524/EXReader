@@ -595,6 +595,41 @@ void App::save(){
     saveNotes();
     saveStats();
 }
+// Consecutive identical rows are common between lines of text. Store one
+// copy per run and its original position, with the original height at the end.
+void CachedImage::keepPixels(Pixels &&source){
+    rowStarts.clear();
+    backing=std::move(source);
+    const size_t stride=size_t(backing.width)*4;
+    try{
+        vector<unsigned> starts{0};
+        for(unsigned y=1;y<backing.height;++y){
+            auto row=backing.bytes.data()+y*stride;
+            if(std::memcmp(row,row-stride,stride))starts.push_back(y);
+        }
+        if(starts.size()*(stride+sizeof(unsigned))+sizeof(unsigned)>=backing.bytes.size())return;
+        Pixels packed{backing.width,unsigned(starts.size()),{}};
+        packed.bytes.resize(starts.size()*stride);
+        for(size_t i=0;i<starts.size();++i)
+            std::memcpy(packed.bytes.data()+i*stride,backing.bytes.data()+starts[i]*stride,stride);
+        starts.push_back(backing.height);
+        rowStarts=std::move(starts);
+        backing=std::move(packed);
+    }catch(const std::bad_alloc &){
+        // The original pixels are still usable if packing needed too much memory.
+    }
+}
+Bitmap CachedImage::restore(Draw &draw)const{
+    if(rowStarts.empty())return draw.create(backing);
+    const size_t stride=size_t(backing.width)*4;
+    Pixels page{backing.width,rowStarts.back(),{}};
+    try{page.bytes.resize(page.height*stride);}
+    catch(const std::bad_alloc &){return {};}
+    for(unsigned i=0;i<backing.height;++i)
+        for(unsigned y=rowStarts[i];y<rowStarts[i+1];++y)
+            std::memcpy(page.bytes.data()+y*stride,backing.bytes.data()+i*stride,stride);
+    return draw.create(page);
+}
 void App::forgetImages(){images.clear();}
 void App::resetDisplay(){
     stopSpeech();
@@ -1021,7 +1056,12 @@ void App::collect(){
                     }
                 }
             }
-            images[r.key]={std::move(bitmap),frame,u64(r.image.bytes.size()),code,nonwhite};
+            auto &image=images[r.key];
+            image={std::move(bitmap),frame,u64(r.image.bytes.size()),code,nonwhite,{},{}};
+            // Direct2D can keep released texture storage for the life of the process.
+            // Keep the worker's pixels for backtracking beyond the current spread.
+            if(code==EXR_OK && r.key.type==Work::Paint && flowDoc() && doc->total()>2)
+                image.keepPixels(std::move(r.image));
             break;
         }
         case Event::Matches:
@@ -1052,7 +1092,10 @@ void App::collect(){
 }
 void App::trim(){
     u64 full=0,small=0,words=0;
-    for(auto &[k,v]:images)(k.type==Work::Thumb?small:full)+=v.cost;
+    for(auto &[k,v]:images){
+        if(v.stamp!=frame && !v.backing.bytes.empty())v.bitmap.Reset();
+        (k.type==Work::Thumb?small:full)+=v.cost;
+    }
     for(auto &[k,v]:texts)if(v.text)words+=v.text->memory();
     constexpr u64 MB=1024*1024;
     while(full>112*MB || small>20*MB || images.size()>192){

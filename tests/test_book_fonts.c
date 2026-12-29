@@ -36,6 +36,12 @@ static void embedded(const char *dir) {
   OK(exr_layout_create_ex(doc,host,&c,&l,&error));
   effective=exr_layout_font(l); CHECK(effective && effective!=host);
   CHECK(exr_font_count(host)==1 && exr_font_count(effective)==5);
+  {
+    exr_font_input base={0};
+    OK(exr_font_source(host,0,&base,&error));
+    OK(exr_font_source(effective,0,&source,&error));
+    CHECK(base.data==source.data && base.size==source.size);
+  }
   g=exr_layout_glyphs(l,&n); CHECK(n==5);
   CHECK(g[0].font_index==1 && near(g[0].advance,18));
   CHECK(g[1].font_index==2 && near(g[1].advance,10) && !(g[1].flags&EXR_GLYPH_BOLD));

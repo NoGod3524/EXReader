@@ -60,7 +60,7 @@ typedef enum {
 } exr_text_orientation;
 
 typedef struct {
-  const void *data; /* Encoded font bytes, copied during create(). */
+  const void *data; /* Encoded font bytes. exr_font_create copies them. */
   size_t size;
   unsigned face_index; /* Face within a font collection, otherwise zero. */
 } exr_font_input;
@@ -110,6 +110,14 @@ EXR_API exr_status exr_font_open(const char *path, exr_font **out, exr_error *er
    of copied font bytes in total. Failure leaves *out NULL. No system font lookup. */
 EXR_API exr_status exr_font_create(const exr_font_input *inputs, size_t count,
                                    exr_font **out, exr_error *error);
+/* Same limits and face order as exr_font_create. The descriptor array is
+   needed only for this call. Keep its byte ranges immutable and readable
+   until release(context), called once after the last font reference dies
+   (including layouts and documents). On failure the caller retains ownership,
+   *out is NULL and release is not called. A release callback is required. */
+EXR_API exr_status exr_font_create_borrowed(const exr_font_input *inputs, size_t count,
+                                           void *context, exr_context_release_fn release,
+                                           exr_font **out, exr_error *error);
 /* Also accepts supported faces without Unicode charmaps, for direct glyph IDs.
    Such faces do not participate in Unicode character lookup. Inputs are copied. */
 EXR_API exr_status exr_font_create_glyphs(const exr_font_input *inputs, size_t count,

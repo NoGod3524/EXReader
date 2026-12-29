@@ -464,6 +464,22 @@ void App::checkFlow(const fs::path &out, const fs::path &fixtures, std::ostream 
     check(doc->sourceTextBytes > 1000 && doc->coveredTextBytes == doc->sourceTextBytes,
           "initial EPUB reflow preserves 100% of source text bytes");
     check(doc->chapters.size() == 4, "EPUB TOC navigation loaded");
+    {
+        jump(pages18 - 1, false);
+        bool reachedEnd = settle(15000) && current == pages18 - 1;
+        auto first = std::find_if(images.begin(), images.end(), [](const auto &entry) {
+            return entry.first.type == Work::Paint && entry.first.page == 0;
+        });
+        bool cached = first != images.end() && !first->second.bitmap && !first->second.rowStarts.empty();
+        check(reachedEnd && cached, "offscreen EPUB page keeps pixels without retaining its Direct2D bitmap");
+        auto renders = worker->renderCount();
+        jump(0, false);
+        check(settle(15000) && current == 0 && worker->renderCount() == renders &&
+              std::any_of(images.begin(), images.end(), [](const auto &entry) {
+                  return entry.first.page == 0 && entry.first.type == Work::Paint && entry.second.bitmap;
+              }),
+              "return to cached EPUB page without rendering it again");
+    }
     check(texts.contains(0) && texts.at(0).text->links.size() >= 1,
           "EPUB first page extracts clickable links");
     if (texts.contains(0)) {
@@ -654,6 +670,7 @@ void App::checkFlow(const fs::path &out, const fs::path &fixtures, std::ostream 
     save();
     closeBook();
     settle(10000);
+    check(images.empty(), "closing the EPUB releases both cached pixels and display bitmaps");
 
     settings.globalFlow = FlowStyle{};
     settings.flowStates.clear();

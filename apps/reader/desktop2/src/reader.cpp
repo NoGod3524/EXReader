@@ -2,6 +2,7 @@
 #include "reader.h"
 #include "epub.h"
 #include "tiles.h"
+#include <bit>
 #include <chrono>
 #include <cwctype>
 #include <cstring>
@@ -234,9 +235,12 @@ class FontCatalog {
     std::weak_ptr<exr_font> last;
     friend exr_font *createFallbackFont();
     exr_font *build(int cjkId,int latinId){
-        // exr_font_create copies its inputs. Map the originals only for this call.
+        // Keep each read handle with the mapping so the backing file cannot
+        // be rewritten while a layout, pager or fixed document still uses it.
+        using File=std::unique_ptr<void,decltype(&CloseHandle)>;
         using View=std::unique_ptr<void,decltype(&UnmapViewOfFile)>;
-        vector<View> data;
+        struct Mapping {File file;View view;};
+        auto data=std::make_unique<vector<Mapping>>();
         vector<exr_font_input> inputs;
         std::set<std::pair<wstring,unsigned>> seen;
         size_t totalBytes=0;
@@ -249,11 +253,11 @@ class FontCatalog {
             HANDLE in=CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
                                   nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
             if(in==INVALID_HANDLE_VALUE)return false;
+            File handle(in,CloseHandle);
             LARGE_INTEGER n{};
             const bool valid=GetFileSizeEx(in,&n) && n.QuadPart>0 && n.QuadPart<=36*1024*1024 &&
                              size_t(n.QuadPart)<=maxBytes-totalBytes;
             HANDLE map=valid?CreateFileMappingW(in,nullptr,PAGE_READONLY,0,0,nullptr):nullptr;
-            CloseHandle(in);
             if(!map)return false;
             const size_t sz=size_t(n.QuadPart);
             View bytes(MapViewOfFile(map,FILE_MAP_READ,0,0,sz),UnmapViewOfFile);
@@ -261,8 +265,8 @@ class FontCatalog {
             if(!bytes)return false;
             seen.insert(std::move(id));
             totalBytes+=sz;
-            data.push_back(std::move(bytes));
-            inputs.push_back({data.back().get(),sz,index});
+            data->push_back({std::move(handle),std::move(bytes)});
+            inputs.push_back({data->back().view.get(),sz,index});
             return true;
         };
         auto addOption=[&](const FontOption &opt){
@@ -311,9 +315,21 @@ class FontCatalog {
         }
         exr_font *font=nullptr;
         exr_error err{};
-        while(!inputs.empty() && exr_font_create(inputs.data(),inputs.size(),&font,&err)!=EXR_OK)
+        // Older 3.42 DLLs still support the original copying constructor.
+        const auto borrow=std::bit_cast<decltype(&exr_font_create_borrowed)>(
+            GetProcAddress(GetModuleHandleW(L"libexreader.dll"),"exr_font_create_borrowed"));
+        auto release=[](void *p){delete static_cast<vector<Mapping>*>(p);};
+        while(!inputs.empty()){
+            auto status=borrow?borrow(inputs.data(),inputs.size(),data.get(),release,&font,&err)
+                              :exr_font_create(inputs.data(),inputs.size(),&font,&err);
+            if(status==EXR_OK){
+                if(borrow)data.release();
+                return font;
+            }
             inputs.pop_back();
-        return font;
+            data->pop_back();
+        }
+        return nullptr;
     }
 public:
     FontCatalog():assetsDir(applicationRoot()/L"assets"/L"fonts"){

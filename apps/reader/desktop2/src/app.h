@@ -160,6 +160,10 @@ struct CachedImage {
     u64 stamp=0,cost=0;
     exr_status error=EXR_OK;
     bool nonwhite=false;
+    Pixels backing;
+    vector<unsigned> rowStarts;
+    void keepPixels(Pixels &&source);
+    Bitmap restore(Draw &draw)const;
 };
 struct CachedText {
     shared_ptr<PageText> text;

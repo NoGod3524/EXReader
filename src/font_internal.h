@@ -40,6 +40,9 @@ struct exr_font {
   exr_face *faces;
   size_t count, base_count, refs;
   struct exr_font *fallback;
+  size_t borrowed_count; /* Prefix backed by fallback or the caller's immutable views. */
+  void *source_context;
+  exr_context_release_fn source_release;
   unsigned manager_order; /* Preserve the manager's explicit base-face chain. */
   struct exr_glyph_cache *raster_cache;
   exr_font_cache_stats cache_stats;
@@ -49,6 +52,8 @@ exr_cached_glyph *exr_glyph_cache_find(exr_font *font,size_t face,uint32_t glyph
 void exr_glyph_cache_store(exr_font *font,size_t face,uint32_t glyph,FT_F26Dot6 size,unsigned flags,
                            FT_GlyphSlot slot,size_t work);
 void exr_font_ref(exr_font *font);
+exr_status exr_font_extend(exr_font *fallback, const exr_font_input *inputs, size_t base,
+                           size_t count, exr_font **out, exr_error *error);
 /* Managed multilingual chains need room for several full CJK collections.
    The public raw-input constructor retains its 128 MiB limit. */
 #define EXR_FONT_MANAGER_MAX_BYTES (2 * EXR_MAX_INPUT)
