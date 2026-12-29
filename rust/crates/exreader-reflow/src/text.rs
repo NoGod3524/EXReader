@@ -1191,7 +1191,7 @@ impl FontSet {
             }
             let raw_axes = fvar
                 .as_ref()
-                .map(|f| f.axes())
+                .map(skrifa::raw::tables::fvar::Fvar::axes)
                 .transpose()
                 .map_err(|_| Error::new(exreader_core::error::Status::Font, "Invalid font axes"))?
                 .unwrap_or_default();

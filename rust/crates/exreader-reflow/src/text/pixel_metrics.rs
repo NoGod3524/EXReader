@@ -14,7 +14,7 @@ use skrifa::{
     instance::{LocationRef, NormalizedCoord, Size},
     outline::{
         DrawSettings, OutlinePen, Target,
-        autohint::{GlyphStyles, Scale, UnscaledStyleMetrics},
+        autohint::{GlyphStyle, GlyphStyles, Scale, UnscaledStyleMetrics},
     },
     raw::{
         TableProvider,
@@ -165,7 +165,7 @@ impl Widths {
             (styles, mapped.collect())
         });
         let style = styles.get(gid).filter(|_| mapped.contains(&gid));
-        let Some(class) = style.and_then(|style| style.style_class()) else {
+        let Some(class) = style.and_then(GlyphStyle::style_class) else {
             return factor;
         };
         let script = (self.scripts.entry((index, class.index)))

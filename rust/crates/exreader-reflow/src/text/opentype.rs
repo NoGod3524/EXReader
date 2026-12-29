@@ -16,10 +16,12 @@ use skrifa::{GlyphId, MetadataProvider as _};
 use unicode_normalization::char::{canonical_combining_class, decompose_canonical};
 
 use super::{
-    FontFace, FontSet, GLYPH_BOLD, GLYPH_HIDDEN, GLYPH_MISSING, GLYPH_SHAPED, GLYPH_VERTICAL,
-    ShapeOptions, ShapedGlyph, SkrifaFontRef, Tag, bidi_mirror, grapheme_indices, hidden,
-    is_selector, ot_tag, pixel_metrics::vertical_units, script,
+    FontSet, GLYPH_BOLD, GLYPH_HIDDEN, GLYPH_MISSING, GLYPH_SHAPED, GLYPH_VERTICAL, ShapeOptions,
+    ShapedGlyph, SkrifaFontRef, Tag, bidi_mirror, grapheme_indices, hidden, is_selector, ot_tag,
+    pixel_metrics::vertical_units, script,
 };
+
+mod anchor;
 
 const MAX_CONTEXT: usize = 256;
 const MAX_DEPTH: u32 = 16;
@@ -460,6 +462,9 @@ struct Scale<'a> {
 struct Run<'a> {
     items: Vec<Item>,
     glyphs: u32,
+    fonts: &'a FontSet,
+    font_index: usize,
+    size: f32,
     gdef: Option<View<'a>>,
     lookups: View<'a>,
     digests: &'a Digests,
@@ -477,12 +482,14 @@ struct Run<'a> {
 
 impl<'a> Run<'a> {
     fn new(
-        face: &'a FontFace,
+        fonts: &'a FontSet,
+        font_index: usize,
         font: &SkrifaFontRef<'a>,
         script: u32,
         options: &ShapeOptions<'a>,
         items: Vec<Item>,
     ) -> Read<Self> {
+        let face = &fonts.faces[font_index];
         let gdef = table(font, *b"GDEF");
         if let Some(gdef) = gdef
             && (gdef.word(0)? != 1 || gdef.word(2)? > 3)
@@ -492,6 +499,9 @@ impl<'a> Run<'a> {
         Ok(Self {
             items,
             glyphs: table(font, *b"maxp").map_or(Ok(0), |maxp| maxp.glyph(4))?,
+            fonts,
+            font_index,
+            size: options.font_size,
             gdef,
             lookups: View(&[]),
             digests: face.digests.get_or_init(|| Digests::new(font)),
@@ -1127,10 +1137,12 @@ impl<'a> Run<'a> {
         } else {
             ((at, covered), (other, next))
         };
-        let Some(exit) = self.anchor(sub, 8 + exit * 4)? else {
+        let left_glyph = self.items[left].glyph;
+        let right_glyph = self.items[right].glyph;
+        let Some(exit) = self.anchor(sub, 8 + exit * 4, left_glyph)? else {
             return Ok(false);
         };
-        let Some(entry) = self.anchor(sub, 6 + entry * 4)? else {
+        let Some(entry) = self.anchor(sub, 6 + entry * 4, right_glyph)? else {
             return Ok(false);
         };
         self.items[left].advance[0] = exit[0] + self.items[left].offset[0];
@@ -1192,10 +1204,12 @@ impl<'a> Run<'a> {
         } else {
             bases.array(2, count * classes, 2)?;
         }
-        let Some(mark) = self.anchor(marks, 4 + covered * 4)? else {
+        let mark_glyph = self.items[at].glyph;
+        let base_glyph = self.items[parent].glyph;
+        let Some(mark) = self.anchor(marks, 4 + covered * 4, mark_glyph)? else {
             return Ok(false);
         };
-        let mut base = self.anchor(bases, 2 + (row * classes + class) * 2)?;
+        let mut base = self.anchor(bases, 2 + (row * classes + class) * 2, base_glyph)?;
         if kind == 5
             && let (Some(own), Some(parent)) = (self.items[at].drawn, self.items[parent].drawn)
         {
@@ -1205,7 +1219,7 @@ impl<'a> Run<'a> {
                 (base[0] - mark[0] - delta[0]).abs() + (base[1] - mark[1] - delta[1]).abs()
             };
             for row in 0..bases.word(0)? {
-                let other = self.anchor(bases, 2 + (row * classes + class) * 2)?;
+                let other = self.anchor(bases, 2 + (row * classes + class) * 2, base_glyph)?;
                 base = [base, other]
                     .into_iter()
                     .flatten()
@@ -1225,23 +1239,31 @@ impl<'a> Run<'a> {
     }
 
     /// The anchor behind the offset in a field, in pixels.
-    fn anchor(&mut self, table: View<'a>, field: usize) -> Read<Option<[f32; 2]>> {
+    fn anchor(&mut self, table: View<'a>, field: usize, glyph: u32) -> Read<Option<[f32; 2]>> {
         let Some(anchor) = table.optional(field)? else {
             return Ok(None);
         };
         let format = anchor.word(0)?;
-        let mut point = [0.; 2];
-        for (axis, value) in point.iter_mut().enumerate() {
-            *value = anchor.signed(2 + axis * 2)? as f32 * self.scale.pixels;
-            if format == 3 {
-                *value += self.device(anchor, 6 + axis * 2)?;
+        let mut point = [
+            anchor.signed(2)? as f32 * self.scale.pixels,
+            anchor.signed(4)? as f32 * self.scale.pixels,
+        ];
+        match format {
+            1 => {}
+            2 => {
+                let index = anchor.word(6)?;
+                if let Some(pos) = self.contour_point(glyph, index)? {
+                    point = pos;
+                }
             }
+            3 => {
+                for (axis, value) in point.iter_mut().enumerate() {
+                    *value += self.device(anchor, 6 + axis * 2)?;
+                }
+            }
+            _ => return Err(Fault::Table),
         }
-        if (1..=3).contains(&format) {
-            Ok(Some(point))
-        } else {
-            Err(Fault::Table)
-        }
+        Ok(Some(point))
     }
 
     fn adjust(&mut self, at: usize, values: [f32; 4]) {
@@ -1839,7 +1861,7 @@ impl FontSet {
             .map_err(|e| Error::new(Status::Font, e.to_string()))?;
         let thai = matches!(&script.to_be_bytes(), b"thai" | b"lao ");
         let items = scalars(&font, text, thai, options.control)?;
-        let mut run = Run::new(face, &font, script, options, items)?;
+        let mut run = Run::new(self, index, &font, script, options, items)?;
         if script == HEBREW {
             run.compose_marks(&font);
         }
@@ -1890,7 +1912,7 @@ impl FontSet {
                 });
             }
         }
-        let mut run = Run::new(face, &font, script, options, items)?;
+        let mut run = Run::new(self, index, &font, script, options, items)?;
         run.rtl = rtl;
         if !vertical {
             // Offsets and advances of the shaper follow the visual order.
