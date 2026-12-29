@@ -73,6 +73,7 @@ fn layout(doc: &Arc<Document>, fonts: &Arc<FontSet>, config: &LayoutConfig) -> L
     let page = pager.next(None).unwrap().unwrap();
     assert_eq!(whole.pages().len(), 1);
     assert_eq!(page.lines(), whole.lines());
+    assert_eq!(page.boxes(), whole.boxes());
     whole
 }
 
@@ -92,6 +93,54 @@ fn lines(doc: &Document, layout: &Layout) -> Vec<(String, f32, f32)> {
 
 fn row(text: &str, x: f32, width: f32) -> (String, f32, f32) {
     (text.to_owned(), x, width)
+}
+
+#[test]
+fn vertical_float_maximum_uses_the_containing_height_before_padding() {
+    let fonts = fonts(&[NOTO]);
+    // The page has 760px of inline space, of which 25% is 190px.
+    for mode in ["vertical-rl", "vertical-lr"] {
+        for (maximum, expected) in [("25%", 206.), ("120px", 136.)] {
+            let css = format!(
+                "html{{writing-mode:{mode}}}div{{float:left;height:100%;max-height:{maximum};\
+                 padding:8px 0;background:#eee}}"
+            );
+            let doc = book(&css, "<div>A</div><p>B</p>");
+            let page = layout(&doc, &fonts, &config(360., 20., 20.));
+            let block = &page.boxes()[0];
+            assert_eq!(block.kind, BoxKind::Block);
+            assert!((block.height - expected).abs() < 0.01, "{mode} {maximum}");
+        }
+    }
+}
+
+#[test]
+fn intrinsic_float_size_respects_the_maximum_on_a_fixed_size_child() {
+    let fonts = fonts(&[NOTO]);
+    for (mode, axis, maximum, expected) in [
+        ("horizontal-tb", "width", "100px", 100.),
+        ("vertical-rl", "height", "100px", 100.),
+        ("horizontal-tb", "width", "25%", 80.),
+        ("vertical-lr", "height", "25%", 190.),
+    ] {
+        let css = format!(
+            "html{{writing-mode:{mode}}}div{{float:left;background:#eee}}\
+             p{{margin:0;{axis}:240px;max-{axis}:{maximum}}}"
+        );
+        let doc = book(&css, "<div><p>A</p></div>");
+        let page = layout(&doc, &fonts, &config(360., 20., 20.));
+        let block = &page.boxes()[0];
+        assert_eq!(block.kind, BoxKind::Block);
+        let inline = if axis == "width" {
+            block.width
+        } else {
+            block.height
+        };
+        assert!(
+            (inline - expected).abs() < 0.01,
+            "{mode} {maximum}: {inline}"
+        );
+    }
 }
 
 #[test]

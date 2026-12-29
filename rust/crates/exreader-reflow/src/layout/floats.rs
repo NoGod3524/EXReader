@@ -128,11 +128,7 @@ impl FlowBuilder<'_> {
                 })
                 .sum()
         };
-        let (inline, limit) = if self.writing_mode.is_vertical() {
-            (st.height, CssLength::Auto)
-        } else {
-            (st.width, st.max_width)
-        };
+        let (inline, limit) = self.inline_lengths(st);
         PlacedBox {
             margin: sides.map(|i| {
                 if st.margin_auto[i] {

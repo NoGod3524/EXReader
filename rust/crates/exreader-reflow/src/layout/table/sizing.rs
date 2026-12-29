@@ -62,8 +62,8 @@ pub(in crate::layout) fn measure_root(
 
 /// Extents of a margin box in a containing block of `width`, measured from
 /// the root with `[x, end]` around the containing block. A block with a
-/// definite size contributes it to both, and percentages of the undetermined
-/// width are ignored.
+/// definite size contributes it to both. Its maximum resolves against the
+/// available width once a fixed size ends intrinsic measurement.
 fn measure_block(
     builder: &FlowBuilder<'_>,
     node: usize,
@@ -84,11 +84,6 @@ fn measure_block(
     let vertical = builder.writing_mode.is_vertical();
     let sides = logical_sides(builder.writing_mode);
     let [_, end, _, start] = sides;
-    let used = |length: CssLength| match length {
-        CssLength::Px(px) => Some(px.max(0.)),
-        CssLength::Percent(p) => Some(share(p, width).max(0.)),
-        CssLength::Auto => None,
-    };
     let collapsed =
         st.display == CssDisplay::Table && st.border_collapse == BorderCollapse::Collapse;
     let [[left, before], [right, after]] = [start, end].map(|i| {
@@ -108,20 +103,21 @@ fn measure_block(
         [margin.max(0.), frame]
     });
     let mut content = width - left - right - before - after;
-    let (declared, limit) = if vertical {
-        (st.height, CssLength::Auto)
-    } else {
-        (st.width, st.max_width)
-    };
+    let (declared, limit) = builder.inline_lengths(st);
     let image = builder.source.kind(node) == NodeKind::Image;
     if !image {
+        // A definite size ends intrinsic sizing, but its maximum still applies.
+        content = match limit {
+            CssLength::Px(px) => content.min(px.max(0.)),
+            CssLength::Percent(p) if matches!(declared, CssLength::Px(_)) => {
+                content.min(share(p, width).max(0.))
+            }
+            _ => content,
+        };
         if let CssLength::Px(px) = declared {
             let content = content.min(px.max(0.));
             let extent = x + left + before + after + right + content + end_inset;
             return Ok((f64::from(extent), f64::from(extent)));
-        }
-        if let CssLength::Px(_) = limit {
-            content = content.min(used(limit).unwrap_or(content));
         }
     }
     let content = FlowBuilder::content_measure(content)?;

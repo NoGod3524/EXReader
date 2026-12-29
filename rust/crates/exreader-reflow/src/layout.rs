@@ -3803,6 +3803,15 @@ impl<'a> FlowBuilder<'a> {
         }
     }
 
+    /// Both constraints follow the inline axis during measurement and placement.
+    fn inline_lengths(&self, style: &ComputedStyle) -> (CssLength, CssLength) {
+        if self.writing_mode.is_vertical() {
+            (style.height, style.max_height)
+        } else {
+            (style.width, style.max_width)
+        }
+    }
+
     /// The declared and maximum widths size the content. An automatic start
     /// margin takes the remaining room, or shares it with the end margin.
     fn inline_box(&self, style: &ComputedStyle, x: f32, width: f32) -> Result<InlineBox> {
@@ -3815,11 +3824,7 @@ impl<'a> FlowBuilder<'a> {
             CssLength::Percent(p) => share(p, width),
             CssLength::Auto => f32::INFINITY,
         };
-        let (declared, limit) = if self.writing_mode.is_vertical() {
-            (style.height, style.max_height)
-        } else {
-            (style.width, style.max_width)
-        };
+        let (declared, limit) = self.inline_lengths(style);
         let content = (width - left - right - before - after)
             .min(used(declared))
             .min(used(limit));
