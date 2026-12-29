@@ -323,10 +323,10 @@ CoverResult extractCover(const CoverRequest &req,const fs::path &coversDir,
             }
         }
         if(stop.load(std::memory_order_relaxed)){res.attempted=false;return res;}
-        if(!fonts)fonts=createFallbackFont();
+        if(fmt->kind!=EXR_CBZ && !fonts)fonts=createFallbackFont();
         exr_pdf_security_info sec{};sec.struct_size=sizeof(sec);
         exr_fixed_open_options opts{};opts.struct_size=sizeof(opts);
-        opts.fallback_font=fonts;opts.pdf_security=&sec;opts.control=ctrl;
+        opts.fallback_font=fmt->kind==EXR_CBZ?nullptr:fonts;opts.pdf_security=&sec;opts.control=ctrl;
         exr_fixed_document *raw=nullptr;exr_error err{};
         exr_byte_source src{FileReader::readBytes,&reader,reader.size,128*1024,2*1024*1024};
         auto st=fmt->kind==EXR_PDF
@@ -1115,9 +1115,17 @@ void LibraryWorker::run(){
     exr_font *fonts=nullptr;
     std::unique_lock lock(gate);
     while(true){
-        cv.wait(lock,[&]{
+        auto ready=[&]{
             return stopping || !pendingImports.empty() || (results.size()<maxQueueResults && !desired.empty());
-        });
+        };
+        // Reuse fonts within a batch, then release them while the shelf is idle.
+        if(!fonts)cv.wait(lock,ready);
+        else if(!cv.wait_for(lock,std::chrono::seconds(2),ready)){
+            lock.unlock();
+            exr_font_free(fonts);fonts=nullptr;
+            lock.lock();
+            continue;
+        }
         if(stopping)break;
         interrupt=false;
         u64 gen=generation;
