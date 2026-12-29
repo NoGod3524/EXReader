@@ -259,14 +259,18 @@ static exr_status member_pages(comic *d,mz_uint index,const mz_zip_archive_file_
     if(!*out) status=exr_fail(e,EXR_MEMORY,"CBZ page directory allocation failed");
   }
   for(i=0;status==EXR_OK && i<page_count;i++) {
-    comic_page *p=&(*out)[i];char suffix[32];
+    comic_page *p=&(*out)[i];
     p->index=index; p->frame=(uint32_t)i; p->width=sizes[2*i]; p->height=sizes[2*i+1];
     p->name=exr_copy(name,strlen(name));
     if(!p->name) status=exr_fail(e,EXR_MEMORY,"CBZ page name allocation failed");
     if(status==EXR_OK) {
-      if(page_count==1) p->id=exr_copy(name,strlen(name));
-      else if(!i) { size_t len=strlen(name)+24; p->id=malloc(len); if(p->id) snprintf(p->id,len,"%s",name); }
-      else { size_t len=strlen(name)+24; snprintf(suffix,sizeof(suffix),"#%zu",i); p->id=malloc(len); if(p->id) snprintf(p->id,len,"%s%s",name,suffix); }
+      if(!i) p->id=exr_copy(name,strlen(name));
+      else {
+        /* Reserve room for '#', every decimal digit of a size_t and NUL. */
+        size_t len=strlen(name)+3*sizeof(i)+2;
+        p->id=malloc(len);
+        if(p->id) snprintf(p->id,len,"%s#%zu",name,i);
+      }
       if(!p->id) status=exr_fail(e,EXR_MEMORY,"CBZ page id allocation failed");
     }
     if(status==EXR_OK) status=exr_control_poll(d->control,EXR_STAGE_READ,i,page_count,e);
