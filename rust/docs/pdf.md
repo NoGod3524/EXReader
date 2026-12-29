@@ -34,6 +34,14 @@ fn preview(source: Arc<dyn ByteSource>) -> Result<Vec<u8>> {
 
 The maximum logical source length is 2,147,483,647 bytes. The chunk cache uses LRU eviction. The page directory, parsed cross-references, most recently opened page and decoded raster data are separate from the transport budget. Parse windows grow to 32 MiB. An individual page projection may occupy up to 128 MiB.
 
+The range reader builds the page directory as pages are requested. Each
+child in a `/Kids` array can be a single page, an empty branch or a subtree
+spanning many pages. The reader remembers those spans and inherits page
+boxes, rotation and resources from the nearest enclosing branch. Looking
+up geometry skips page content streams, though the transport can read
+part of a neighbouring stream in the same chunk. A failed read or a
+cancelled lookup can be retried on the same document.
+
 For a current linearization dictionary and usable initial cross-reference section, the page identified by `/P` and `/O` can open before the main cross-reference is fetched. Chunk alignment can fetch beyond the first section. A stale `/L` triggers an ordinary trailer lookup. Other PDFs use the final trailer and follow previous revisions. Rendering uses a temporary one-page PDF containing that page’s resources and dependencies. Shared resources and indirect annotation references can still require reads outside the page.
 
 Page labels, metadata, navigation, annotations and layer views use separate projections. Internal destinations use the original page tree. Encrypted files use full-document loading at open. AcroForm, XFA and signature queries also require complete input. These paths retain the 128 MiB limit. `is_materialized()` reports whether the full-document reader is present. `materialize()` explicitly requests it.

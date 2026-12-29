@@ -22,6 +22,8 @@ use exreader_core::text::MetadataEntry;
 use crate::edit::{self, Parser, PdfDict, PdfKind, PdfStream, PdfValue, XrefEntry};
 use crate::{PdfDocument, PdfOpenOptions, PdfSecurityInfo};
 
+mod page_tree;
+
 type Id = (u32, u16);
 const MAX_WINDOW: usize = 32 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
@@ -165,6 +167,7 @@ impl Input<'_> {
 #[derive(Default)]
 struct Index {
     entries: HashMap<u32, XrefEntry>,
+    offsets: OnceLock<Vec<usize>>,
     trailer: PdfDict,
     base: usize,
     end: usize,
@@ -294,7 +297,26 @@ impl Index {
             }
             _ => return Err(Error::format("Missing PDF object")),
         };
-        let (value, data_start) = input.parse(offset, self.end, control, |buf| {
+        // A growing parse window for a long /Kids array must not fetch the
+        // following page's content. Physical object order can differ from IDs.
+        let offsets = self.offsets.get_or_init(|| {
+            let mut offsets: Vec<_> = self
+                .entries
+                .values()
+                .filter_map(|entry| match entry {
+                    XrefEntry::InUse { offset, .. } => self.base.checked_add(*offset),
+                    XrefEntry::Compressed { .. } => None,
+                })
+                .collect();
+            offsets.sort_unstable();
+            offsets
+        });
+        let bound = offsets
+            .get(offsets.partition_point(|&p| p <= offset))
+            .copied()
+            .unwrap_or(self.end)
+            .min(self.end);
+        let (value, data_start) = input.parse(offset, bound, control, |buf| {
             let mut parser = Parser::new(buf, 0, None);
             if parser.parse_unsigned()? != u64::from(id.0)
                 || parser.parse_unsigned()? != u64::from(id.1)
@@ -331,11 +353,11 @@ impl Index {
         .ok_or_else(|| Error::format("Invalid PDF stream length"))?;
         let end = start
             .checked_add(len)
-            .filter(|&end| end <= self.end)
+            .filter(|&end| end <= bound)
             .ok_or_else(|| Error::format("PDF stream extends past end"))?;
         let mut data = Vec::new();
         input.append(&mut data, start, end, control)?;
-        input.parse(end, self.end, control, |buf| {
+        input.parse(end, bound, control, |buf| {
             let mut parser = Parser::new(buf, 0, None);
             parser.expect_keyword(b"endstream")?;
             parser.expect_keyword(b"endobj")
@@ -373,6 +395,7 @@ struct Directory {
     catalog: PdfDict,
     root: Id,
     count: usize,
+    tree: OnceLock<Mutex<page_tree::PageTree>>,
 }
 struct Entry {
     id: Id,
@@ -380,11 +403,13 @@ struct Entry {
     page: FixedPage,
 }
 fn count(dict: &PdfDict) -> Result<usize> {
+    if dict.get(b"Type").and_then(PdfValue::as_name) != Some(b"Pages") {
+        return Err(Error::format("Invalid PDF page tree node"));
+    }
     let n = dict
         .get(b"Count")
         .and_then(PdfValue::as_int)
         .and_then(|n| usize::try_from(n).ok())
-        .filter(|n| *n > 0)
         .ok_or_else(|| Error::format("Invalid PDF Pages count"))?;
     if n > Limits::MAX_PAGES {
         return Err(Error::limit("PDF page count exceeds limit"));
@@ -409,74 +434,16 @@ impl Directory {
             Some(n) => n,
             None => count(&index.dictionary(input, pages, control)?)?,
         };
+        if count == 0 {
+            return Err(Error::format("Empty PDF page tree"));
+        }
         Ok(Self {
             index,
             catalog,
             root,
             count,
+            tree: OnceLock::new(),
         })
-    }
-    fn locate(
-        &self,
-        input: &Input<'_>,
-        mut page: usize,
-        control: Option<&Control<'_>>,
-    ) -> Result<(Id, PdfDict)> {
-        let id = reference(self.catalog.get(b"Pages"))?;
-        let mut dict = self.index.dictionary(input, id, control)?;
-        let mut inherited = PdfDict::new();
-        let mut steps = 0usize;
-        for _ in 0..MAX_DEPTH {
-            for key in [b"MediaBox".as_slice(), b"CropBox", b"Rotate", b"Resources"] {
-                if let Some(value) = dict.get(key)
-                    && !value.is_null()
-                {
-                    inherited.insert(key, value.clone());
-                }
-            }
-            let kids = self.kids(input, &dict, control)?;
-            let children = kids
-                .as_array()
-                .ok_or_else(|| Error::format("Invalid PDF Kids"))?;
-            // A flat page tree can select the leaf without reading every
-            // preceding sibling. Descend normally for a nested tree.
-            let children = if count(&dict)? == children.len() {
-                let selected = children
-                    .get(page)
-                    .ok_or_else(|| Error::format("PDF page count mismatch"))?;
-                page = 0;
-                std::slice::from_ref(selected)
-            } else {
-                children
-            };
-            let mut selected = None;
-            for child in children {
-                steps += 1;
-                if steps > Limits::MAX_NAVIGATION_STEPS {
-                    return Err(Error::limit("PDF page tree work exceeded"));
-                }
-                let child_id = reference(Some(child))?;
-                let mut node = self.index.dictionary(input, child_id, control)?;
-                let leaf = node.get(b"Type").and_then(PdfValue::as_name) == Some(b"Page");
-                let span = if leaf { 1 } else { count(&node)? };
-                if page >= span {
-                    page -= span;
-                    continue;
-                }
-                if leaf {
-                    for (k, v) in inherited.entries {
-                        if node.get(&k).is_none_or(PdfValue::is_null) {
-                            node.insert(k, v);
-                        }
-                    }
-                    return Ok((child_id, node));
-                }
-                selected = Some(node);
-                break;
-            }
-            dict = selected.ok_or_else(|| Error::format("PDF page count mismatch"))?;
-        }
-        Err(Error::limit("PDF page tree too deep"))
     }
     // Internal destinations need the original page numbers, never the
     // one-page renderer's numbering. Walk only dictionaries, not page contents.
