@@ -7,7 +7,6 @@
 
 namespace desk {
 namespace {
-constexpr Color white = 0xffffff;
 
 bool isSpaceChar(wchar_t c) { return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n' || c == 0x3000; }
 
@@ -832,7 +831,7 @@ bool App::handleMediaAction(Action act, int arg) {
         }
         return true;
     case Action::SpeechRate: {
-        if (arg >= 100) speechRate = arg - 100;
+        if (arg >= 95 && arg <= 105) speechRate = arg - 100;
         else speechRate += arg;
         speechRate = std::clamp(speechRate, -5, 5);
         syncSpeechEngineSettings();
@@ -1160,19 +1159,17 @@ bool App::mediaKey(UINT vk, bool ctrl, bool shift, bool alt, int edit) {
 void App::paintSpeechPopup() {
     const auto &c = colors;
     hits.clear();
-    d.fill(box(0, 0, W, H), 0x172329, 0, settings.dark ? .62f : .34f);
+    dimBackground();
     float pw = std::min(620.f, W - 28.f);
     float ph = std::min(486.f, H - 28.f);
     Rect panel = popupRect = box((W - pw) * .5f, (H - ph) * .5f, pw, ph);
-    d.shadow(panel, 16, 2.2f);
-    d.fill(panel, c.panel, 16);
-    d.border(panel, c.border, 16);
+    panelSurface(panel,true);
     float x = panel.l + 24, innerW = pw - 48;
     float y = panel.t + 20;
 
     bool ready = speechEngine && speechEngine->ready();
     d.symbol(Icon::Speaker, x + 11, y + 14, 21, c.accent);
-    d.text(L"朗读（Windows 语音）", box(x + 30, y - 1, innerW - 160, 30), 18.5f, c.ink, 650);
+    d.text(L"朗读（Windows 语音）", box(x + 30, y - 1, innerW - 160, 30), ui::subtitle, c.ink, ui::strong);
 
     wstring pillText;
     Color pillBg = c.hover, pillFg = c.muted;
@@ -1180,9 +1177,9 @@ void App::paintSpeechPopup() {
     case SpeechPhase::Speaking: pillText = L"正在朗读"; pillBg = c.focus; pillFg = c.accent; break;
     case SpeechPhase::Paused: pillText = L"已暂停"; pillBg = settings.dark ? 0x3f3523 : 0xfdf3e1; pillFg = settings.dark ? 0xffc56b : 0x9a5b08; break;
     case SpeechPhase::Loading: pillText = L"正在加载文字…"; pillBg = c.focus; pillFg = c.accent; break;
-    case SpeechPhase::Finished: pillText = L"朗读完成"; pillBg = settings.dark ? 0x203a2f : 0xe7f5ee; pillFg = settings.dark ? 0x7fdca8 : 0x1e6b46; break;
+    case SpeechPhase::Finished: pillText = L"朗读完成"; pillBg = c.successBg; pillFg = c.success; break;
     default: pillText = speechError.empty() ? (ready ? L"已就绪" : L"未启动") : L"需要注意";
-        if (!speechError.empty()) { pillBg = settings.dark ? 0x4b2626 : 0xfde8e8; pillFg = settings.dark ? 0xff9e9e : 0xb42318; }
+        if (!speechError.empty()) { pillBg = c.dangerBg; pillFg = c.danger; }
         break;
     }
     float pillW = max(66.f, d.measure(pillText, 12, 600) + 22);
@@ -1192,12 +1189,12 @@ void App::paintSpeechPopup() {
     control(box(panel.r - 48, y - 2, 33, 33), Icon::Close, Action::Cancel, L"关闭面板  Esc（朗读继续）", false, true, 0, 19);
 
     y += 36;
-    d.text(L"本机 Windows SAPI 语音合成，不联网，不记录朗读文本。", box(x, y, innerW, 20), 11.8f, c.muted);
+    d.text(L"本机 Windows SAPI 语音合成，不联网，不记录朗读文本。", box(x, y, innerW, 20), ui::caption, c.muted);
     y += 24;
 
     Rect card = box(x, y, innerW, 96);
-    d.fill(card, c.side, 10);
-    d.border(card, c.border, 10);
+    d.fill(card, c.side, ui::overlayRadius);
+    d.border(card, c.border, ui::overlayRadius);
     wstring progress;
     if (!speechSentences.empty() && speechIndex >= 0 && speechIndex < int(speechSentences.size())) {
         progress = L"第 " + to_wstring(speechIndex + 1) + L" / " + to_wstring(speechSentences.size()) + L" 句";
@@ -1208,7 +1205,7 @@ void App::paintSpeechPopup() {
     } else {
         progress = doc ? (doc->canSpeak ? L"选择文字、本页或本书开始朗读" : L"此文档权限禁止提取文字用于朗读") : L"请先打开文档";
     }
-    d.text(progress, box(card.l + 14, card.t + 8, card.width() - 28, 20), 11.8f, c.muted, 500);
+    d.text(progress, box(card.l + 14, card.t + 8, card.width() - 28, 20), ui::caption, c.muted, 500);
     wstring currentText;
     if (speechIndex >= 0 && speechIndex < int(speechSentences.size())) currentText = oneLine(speechSentences[size_t(speechIndex)].text, 96);
     if (currentText.empty()) currentText = speechNote.empty() ? L"可朗读选中的文字、当前页，或连续朗读到下一页。" : oneLine(speechNote, 92);
@@ -1223,7 +1220,7 @@ void App::paintSpeechPopup() {
            13.5f, c.ink, 550);
     if (!speechError.empty()) {
         d.textWrap(speechError, box(card.l + 14, card.t + 58, card.width() - 28, 34), 11.6f,
-                   settings.dark ? 0xffa6a6 : 0xb42318, 500, Align::Left, false, true);
+                   c.danger, 500, Align::Left, false, true);
     } else {
         wstring sub = speechNote.empty()
             ? wstring(L"快捷键：空格 暂停/继续 · ←/→ 上/下一句 · Esc 关闭面板")
@@ -1240,11 +1237,11 @@ void App::paintSpeechPopup() {
     bool hasVoices = !speechVoices.empty();
     control(vPrev, Icon::Prev, Action::SpeechVoicePrev, L"上一个语音", false, hasVoices && speechVoices.size() > 1, 0, 16);
     control(vNext, Icon::Next, Action::SpeechVoiceNext, L"下一个语音", false, hasVoices && speechVoices.size() > 1, 0, 16);
-    d.fill(vBox, c.side, 7);
-    d.border(vBox, c.border, 7);
+    d.fill(vBox, c.side, ui::overlayRadius);
+    d.border(vBox, c.border, ui::overlayRadius);
     wstring vName = hasVoices ? speechVoices[size_t(std::clamp(speechVoiceSel, 0, int(speechVoices.size()) - 1))].name : L"未找到 Windows SAPI 语音";
-    d.text(oneLine(vName, 46), box(vBox.l + 12, vBox.t, vBox.width() - 24, vBox.height()), 12.4f, hasVoices ? c.ink : c.muted, 500);
-    d.text(to_wstring(speechVoices.size()) + L" 个", box(vBox.r - 56, vBox.t + 4, 48, 24), 10.8f, c.hint, 500, Align::Right);
+    d.text(oneLine(vName), box(vBox.l + 12, vBox.t, vBox.width() - 72, vBox.height()), 12.4f, hasVoices ? c.ink : c.muted, 500);
+    d.text(to_wstring(speechVoices.size()) + L" 个", box(vBox.r - 56, vBox.t + 4, 48, 24), ui::caption, c.hint, 500, Align::Right);
     y += 42;
 
     // Rate row with clickable 11-step track.
@@ -1253,31 +1250,30 @@ void App::paintSpeechPopup() {
     Rect plus = box(x + innerW - 30, y, 30, 30);
     control(minus, Icon::Minus, Action::SpeechRate, L"降低语速", false, speechRate > -5, -1, 15);
     control(plus, Icon::Plus, Action::SpeechRate, L"提高语速", false, speechRate < 5, 1, 15);
-    Rect track = box(x + 90, y + 7, innerW - 190, 16);
-    d.fill(track, c.hover, 8);
-    float rateFrac = float(speechRate + 5) / 10.f;
-    if (rateFrac > 0.01f) d.fill({track.l, track.t, track.l + track.width() * rateFrac, track.b}, c.accent, 8, .85f);
-    int steps = 11;
-    for (int i = 0; i < steps; ++i) {
-        float cx = track.l + track.width() * (float(i) / float(steps - 1));
-        d.dot(cx, track.cy(), i - 5 == speechRate ? 5.0f : 2.2f, i - 5 == speechRate ? c.accent : c.hint, i - 5 == speechRate ? 1.f : .7f);
-        float left = track.l + track.width() * (float(i) / steps) - 6;
-        Rect hitR = box(max(track.l, left), track.t - 6, min(track.r, track.l + track.width() * (float(i + 1) / steps) + 6), track.b + 6);
-        addHit(hitR, Action::SpeechRate, L"语速 " + rateText(i - 5), 100 + (i - 5));
+    Rect track = box(x + 96, y + 13, innerW - 202, 4);
+    d.fill(track, c.outline, 2);
+    const float step = track.width() / 10;
+    const float knob = track.l + step * (speechRate + 5);
+    if (speechRate > -5) d.fill({track.l, track.t, knob, track.b}, c.accent, 2);
+    for (int i = -5; i <= 5; ++i) {
+        const float cx = track.l + step * (i + 5);
+        d.dot(cx, track.cy(), i == speechRate ? 6.f : 2.5f, i <= speechRate ? c.accent : c.hint);
+        Rect hitR{max(track.l-12,cx-step/2),track.cy()-16,min(track.r+12,cx+step/2),track.cy()+16};
+        addHit(hitR, Action::SpeechRate, L"语速 " + rateText(i), 100 + i);
     }
     d.text(rateText(speechRate), box(x + innerW - 82, y, 44, 30), 12.8f, c.ink, 600, Align::Center);
     y += 42;
 
     auto btn = [&](Rect r, const wstring &label, Icon icon, Action act, int arg, bool primary, bool enabled, const wstring &tip = {}) {
         if (enabled) {
-            if (primary) d.fill(r, primaryDown(r) && down.act == act ? 0xad3727 : (highlight(r) ? 0xc7442e : c.brand), 9);
-            else d.fill(r, highlight(r) ? c.hover : c.panel, 9);
-            if (!primary) d.border(r, c.border, 9);
+            if (primary) d.fill(r, c.button(primaryDown(r) && down.act == act,highlight(r),true), ui::controlRadius);
+            else d.fill(r, highlight(r) ? c.hover : c.panel, ui::controlRadius);
+            if (!primary) d.border(r, c.border, ui::controlRadius);
         } else {
-            d.fill(r, c.hover, 9);
-            d.border(r, c.border, 9);
+            d.fill(r, c.hover, ui::controlRadius);
+            d.border(r, c.border, ui::controlRadius);
         }
-        Color fg = !enabled ? c.hint : primary ? white : c.ink;
+        Color fg = !enabled ? c.hint : primary ? c.onBrand : c.ink;
         float textW = d.measure(label, 12.8f, 600);
         float total = textW + (icon == Icon::None ? 0 : 23);
         float lx = r.cx() - total * .5f;
@@ -1311,7 +1307,7 @@ void App::paintSpeechPopup() {
     Rect boxR = box(cont.l + 6, cont.cy() - 8, 16, 16);
     d.fill(boxR, speechContinue ? c.brand : c.side, 4);
     d.border(boxR, speechContinue ? c.brand : c.hint, 4, 1.2f);
-    if (speechContinue) d.symbol(Icon::Check, boxR.cx(), boxR.cy(), 11, white);
+    if (speechContinue) d.symbol(Icon::Check, boxR.cx(), boxR.cy(), 11, c.onBrand);
     d.text(L"连续朗读到下一页（跨页继续）", box(boxR.r + 10, cont.t, 300, cont.height()), 12.4f, c.ink, 500);
     d.text(speechContinue ? L"已开启" : L"仅当前页", box(cont.r - 80, cont.t, 74, cont.height()), 11.5f, speechContinue ? c.accent : c.muted, 500, Align::Right);
     addHit(cont, Action::SpeechContinueToggle, L"控制本页读完后是否继续朗读下一页");
@@ -1320,7 +1316,7 @@ void App::paintSpeechPopup() {
     wstring foot = doc
         ? (speechSilent ? L"测试/静默模式：语音输出到 WAV，不播放到扬声器。" : L"切换或关闭文档时会自动停止并取消待处理内容。")
         : L"打开文档后即可使用本机语音朗读。";
-    d.text(foot, box(x, panel.b - 28, innerW, 18), 11.2f, c.muted);
+    d.text(foot, box(x, panel.b - 28, innerW, 18), ui::caption, c.muted);
 }
 
 // ---------------------------------------------------------------------------
@@ -1329,24 +1325,22 @@ void App::paintSpeechPopup() {
 void App::paintEnhancePopup() {
     const auto &c = colors;
     hits.clear();
-    d.fill(box(0, 0, W, H), 0x172329, 0, settings.dark ? .62f : .34f);
+    dimBackground();
     bool applicable = doc && fixedDoc();
     float pw = std::min(580.f, W - 28.f);
     float ph = std::min(474.f, H - 28.f);
     Rect panel = popupRect = box((W - pw) * .5f, (H - ph) * .5f, pw, ph);
-    d.shadow(panel, 16, 2.2f);
-    d.fill(panel, c.panel, 16);
-    d.border(panel, c.border, 16);
+    panelSurface(panel,true);
     float x = panel.l + 24, innerW = pw - 48;
     float y = panel.t + 20;
     const auto &s = enhanceStore.settings;
     bool active = applicable && s.enabled && !enhanceShowOriginal;
 
     d.symbol(Icon::Enhance, x + 11, y + 14, 21, c.accent);
-    d.text(L"扫描与漫画图像增强", box(x + 30, y - 1, innerW - 160, 30), 18.5f, c.ink, 650);
+    d.text(L"扫描与漫画图像增强", box(x + 30, y - 1, innerW - 160, 30), ui::subtitle, c.ink, ui::strong);
     wstring pillText = !applicable ? L"不适用" : enhanceShowOriginal ? L"原图对照" : s.enabled ? L"已启用" : L"未启用";
-    Color pillBg = active ? (settings.dark ? 0x203a2f : 0xe7f5ee) : c.hover;
-    Color pillFg = active ? (settings.dark ? 0x7fdca8 : 0x1e6b46) : c.muted;
+    Color pillBg = active ? c.successBg : c.hover;
+    Color pillFg = active ? c.success : c.muted;
     float pillW = max(66.f, d.measure(pillText, 12, 600) + 22);
     Rect pill = box(panel.r - 60 - pillW, y + 3, pillW, 24);
     d.fill(pill, pillBg, 12);
@@ -1359,18 +1353,18 @@ void App::paintEnhancePopup() {
         d.fill(info, c.side, 8);
         d.border(info, c.border, 8);
         d.textWrap(L"扫描与漫画增强仅适用于 PDF、CBZ、PPT/PPTX 等固定版式文档。当前没有打开固定版式文档，流式排版保持原样。",
-                   info.pad(12, 4), 11.8f, c.muted, 500, Align::Left, false, true);
+                   info.pad(12, 4), ui::caption, c.muted, 500, Align::Left, false, true);
         y += 56;
     }
 
     auto toggleCard = [&](Rect r, const wstring &label, const wstring &sub, bool on, Action act, bool enabled) {
-        d.fill(r, on ? (settings.dark ? 0x2b2f37 : c.focus) : c.side, 8);
-        d.border(r, on ? (settings.dark ? 0x7a4a3c : 0xf1c7b8) : c.border, 8);
-        if (enabled && highlight(r)) d.fill(r, c.hover, 8, .5f);
+        d.fill(r, on ? (c.focus) : c.side, ui::controlRadius);
+        d.border(r, on ? (c.accent) : c.border, ui::controlRadius);
+        if (enabled && highlight(r)) d.fill(r, c.hover, ui::controlRadius, .5f);
         Rect bx = box(r.l + 12, r.cy() - 8, 16, 16);
         d.fill(bx, on ? c.brand : c.panel, 4);
         d.border(bx, on ? c.brand : c.hint, 4, 1.2f);
-        if (on) d.symbol(Icon::Check, bx.cx(), bx.cy(), 11, white);
+        if (on) d.symbol(Icon::Check, bx.cx(), bx.cy(), 11, c.onBrand);
         d.text(label, box(bx.r + 9, r.t + 5, r.width() - 45, 19), 12.5f, enabled ? c.ink : c.hint, 600);
         d.text(sub, box(bx.r + 9, r.t + 22, r.width() - 45, 16), 10.6f, enabled ? c.muted : c.hint);
         addHit(r, act, {}, 0, enabled);
@@ -1387,9 +1381,9 @@ void App::paintEnhancePopup() {
     const wchar_t *presetNames[] = {L"扫描件", L"漫画", L"默认"};
     for (int i = 0; i < 3; ++i) {
         Rect r = box(px + i * 88.f, y, 80, 30);
-        if (highlight(r) && applicable) d.fill(r, c.hover, 7);
-        d.fill(r, c.side, 7);
-        d.border(r, c.border, 7);
+        if (highlight(r) && applicable) d.fill(r, c.hover, ui::controlRadius);
+        d.fill(r, c.side, ui::controlRadius);
+        d.border(r, c.border, ui::controlRadius);
         d.text(presetNames[i], r, 12.2f, applicable ? c.ink : c.hint, 600, Align::Center);
         addHit(r, Action::EnhancePreset, i == 0 ? L"适合扫描文档：自适应色阶、灰度化、纸张净化与锐化" :
                                      i == 1 ? L"适合彩色漫画：对比度、自适应色阶与锐化，保留彩色" :
@@ -1430,13 +1424,13 @@ void App::paintEnhancePopup() {
     for (int i = 0; i < 3; ++i) {
         Rect r = box(x + i * (cw + gap3), y, cw, 34);
         bool on = chips[i].on && applicable;
-        d.fill(r, on ? (settings.dark ? 0x2b2f37 : c.focus) : c.side, 8);
-        d.border(r, on ? (settings.dark ? 0x7a4a3c : 0xf1c7b8) : c.border, 8);
-        if (applicable && highlight(r)) d.fill(r, c.hover, 8, .45f);
+        d.fill(r, on ? (c.focus) : c.side, ui::controlRadius);
+        d.border(r, on ? (c.accent) : c.border, ui::controlRadius);
+        if (applicable && highlight(r)) d.fill(r, c.hover, ui::controlRadius, .45f);
         Rect bx = box(r.l + 10, r.cy() - 7, 14, 14);
         d.fill(bx, on ? c.brand : c.panel, 3);
         d.border(bx, on ? c.brand : c.hint, 3, 1.2f);
-        if (on) d.symbol(Icon::Check, bx.cx(), bx.cy(), 9.5f, white);
+        if (on) d.symbol(Icon::Check, bx.cx(), bx.cy(), 9.5f, c.onBrand);
         d.text(chips[i].label, box(bx.r + 7, r.t, r.width() - 32, r.height()), 11.8f, applicable ? c.ink : c.hint, 550);
         addHit(r, chips[i].act, chips[i].tip, 0, applicable);
     }
@@ -1467,33 +1461,32 @@ void App::paintEnhancePopup() {
 void App::paintTranslatePopup() {
     const auto &c = colors;
     hits.clear();
-    d.fill(box(0, 0, W, H), 0x172329, 0, settings.dark ? .62f : .34f);
+    dimBackground();
     float pw = std::min(660.f, W - 28.f);
     float ph = std::min(598.f, H - 20.f);
     Rect panel = popupRect = box((W - pw) * .5f, (H - ph) * .5f, pw, ph);
-    d.shadow(panel, 16, 2.2f);
-    d.fill(panel, c.panel, 16);
-    d.border(panel, c.border, 16);
+    panelSurface(panel,true);
     float x = panel.l + 24, innerW = pw - 48;
     float y = panel.t + 18;
 
     d.symbol(Icon::Translate, x + 11, y + 13, 20, c.accent);
-    d.text(L"选区与整页翻译", box(x + 30, y - 2, innerW - 180, 28), 18.f, c.ink, 650);
+    d.text(L"选区与整页翻译", box(x + 30, y - 2, innerW - 180, 28), ui::subtitle, c.ink, ui::strong);
     wstring pillText = translateMode == 0 ? L"离线 · 不联网" : L"在线 · LibreTranslate";
     float pillW = max(72.f, d.measure(pillText, 11.8f, 600) + 20);
     Rect pill = box(panel.r - 58 - pillW, y + 2, pillW, 23);
-    d.fill(pill, translateMode == 0 ? (settings.dark ? 0x203a2f : 0xe7f5ee) : c.focus, 11);
-    d.text(pillText, pill, 11.8f, translateMode == 0 ? (settings.dark ? 0x7fdca8 : 0x1e6b46) : c.accent, 600, Align::Center);
+    d.fill(pill, translateMode == 0 ? c.successBg : c.focus, 11);
+    d.text(pillText, pill, 11.8f, translateMode == 0 ? c.success : c.accent, 600, Align::Center);
     control(box(panel.r - 47, y - 3, 32, 32), Icon::Close, Action::Cancel, L"关闭  Esc", false, true, 0, 18);
     y += 32;
 
     // Mode tabs.
     Rect tabs = box(x, y, innerW, 32);
-    d.fill(tabs, c.hover, 8);
+    d.fill(tabs, c.side, ui::controlRadius);
     float half = (innerW - 4) * .5f;
-    Rect t0 = box(tabs.l + 2, tabs.t + 2, half, 28), t1 = box(tabs.l + 2 + half, tabs.t + 2, half, 28);
-    if (translateMode == 0) { d.fill(t0, c.panel, 6); d.border(t0, c.border, 6); }
-    if (translateMode == 1) { d.fill(t1, c.panel, 6); d.border(t1, c.border, 6); }
+    Rect t0 = box(tabs.l, tabs.t, half, 32), t1 = box(tabs.r-half, tabs.t, half, 32);
+    const Rect activeMode=translateMode==0?t0:t1;
+    d.fill(activeMode,c.focus,ui::controlRadius);
+    d.fill(box(activeMode.cx()-16,activeMode.b-2,32,2),c.accent,1);
     d.text(L"离线词典（无网络）", t0, 12.2f, translateMode == 0 ? c.accent : c.muted, translateMode == 0 ? 650 : 500, Align::Center);
     d.text(L"在线 LibreTranslate", t1, 12.2f, translateMode == 1 ? c.accent : c.muted, translateMode == 1 ? 650 : 500, Align::Center);
     addHit(t0, Action::TranslateModeSet, L"使用内置开放许可词库，不发送任何内容", 0);
@@ -1517,8 +1510,8 @@ void App::paintTranslatePopup() {
     sourceButton(3,L"当前页  P",Action::TranslatePage,0,doc && doc->canCopy);
     y += 20;
     Rect srcBox = box(x, y, innerW, 46);
-    d.fill(srcBox, c.side, 8);
-    d.border(srcBox, c.border, 8);
+    d.fill(srcBox, c.side, ui::overlayRadius);
+    d.border(srcBox, c.border, ui::overlayRadius);
     d.clip(srcBox.pad(10, 3));
     d.textWrap(oneLine(sourcePreview,140), box(srcBox.l + 10, srcBox.t + 3, srcBox.width() - 20, srcBox.height() - 6), 12.2f,
                translateSource.empty() ? c.hint : c.ink, 500, Align::Left, false, true);
@@ -1535,9 +1528,9 @@ void App::paintTranslatePopup() {
             int idx = first + i;
             Rect r = box(startX + i * (cw + gap), y, cw, 26);
             bool on = selected == idx;
-            if (on) { d.fill(r, c.focus, 6); d.border(r, settings.dark ? 0x7a4a3c : 0xf1c7b8, 6); }
-            else if (highlight(r)) d.fill(r, c.hover, 6);
-            else { d.fill(r, c.side, 6); d.border(r, c.border, 6); }
+            if (on) { d.fill(r, c.focus, ui::controlRadius); d.border(r, c.accent, 6); }
+            else if (highlight(r)) d.fill(r, c.hover, ui::controlRadius);
+            else { d.fill(r, c.side, ui::controlRadius); d.border(r, c.border, ui::controlRadius); }
             d.text(translateLanguageName(idx), r, 10.8f, on ? c.accent : c.ink, on ? 650 : 500, Align::Center);
             addHit(r, act, (allowAuto && idx == 0) ? L"自动检测源语言" : wstring(L"选择") + translateLanguageName(idx), idx);
         }
@@ -1550,15 +1543,14 @@ void App::paintTranslatePopup() {
     bool hasSource = !translateSource.empty();
     if (translateMode == 0) {
         d.text(L"内置 CC0 开放许可阅读词库，支持简体中文与 English 互译；完全离线，不发送任何内容。",
-               box(x, y, innerW, 20), 11.2f, c.muted);
+               box(x, y, innerW, 20), ui::caption, c.muted);
         y += 24;
     } else {
         // Endpoint field.
-        d.text(L"端点 URL（本机 localhost 可 HTTP，其他地址必须 HTTPS）", box(x, y, innerW, 17), 11.2f, c.muted, 600);
+        d.text(L"端点 URL（本机 localhost 可 HTTP，其他地址必须 HTTPS）", box(x, y, innerW, 17), ui::caption, c.muted, 600);
         y += 17;
         Rect urlField = box(x, y, innerW, 30);
-        d.fill(urlField, c.side, 7);
-        d.border(urlField, editSelection == int(Edit::TransUrl) ? c.accent : c.border, 7, 1.2f);
+        fieldSurface(urlField,editSelection==int(Edit::TransUrl));
         transUrlEdit = {urlField.l + 10, urlField.t + 5, urlField.r - 10, urlField.b - 5};
         if (testing || !interactive()) {
             wstring shown = getEntry(Edit::TransUrl);
@@ -1569,11 +1561,10 @@ void App::paintTranslatePopup() {
         addHit(transUrlEdit, Action::TranslateUrlInput, L"配置 LibreTranslate 兼容端点");
         y += 35;
         // API key field.
-        d.text(L"API 密钥（可选；仅存 Windows 凭据管理器，不写入明文文件）", box(x, y, innerW, 17), 11.2f, c.muted, 600);
+        d.text(L"API 密钥（可选；仅存 Windows 凭据管理器，不写入明文文件）", box(x, y, innerW, 17), ui::caption, c.muted, 600);
         y += 17;
         Rect keyField = box(x, y, innerW, 30);
-        d.fill(keyField, c.side, 7);
-        d.border(keyField, editSelection == int(Edit::TransKey) ? c.accent : c.border, 7, 1.2f);
+        fieldSurface(keyField,editSelection==int(Edit::TransKey));
         transKeyEdit = {keyField.l + 10, keyField.t + 5, keyField.r - 42, keyField.b - 5};
         if (testing || !interactive()) {
             wstring placeholder = !translateSessionKey.empty() && !translateSessionEndpoint.empty()
@@ -1586,7 +1577,7 @@ void App::paintTranslatePopup() {
                 Action::TranslateRevealKey, translateRevealKey ? L"隐藏密钥" : L"显示密钥", false, true, 0, 16);
         y += 35;
         d.text(L"每次在线翻译前都会显示目标地址和将发送的文本，确认后才发送；不跟随重定向。",
-               box(x, y, innerW, 18), 11.f, c.muted);
+               box(x, y, innerW, 18), ui::caption, c.muted);
         y += 23;
     }
 
@@ -1603,10 +1594,10 @@ void App::paintTranslatePopup() {
         bCopy = box(x + 140, by, 106, 34);
     }
     auto flatBtn = [&](Rect r, const wstring &label, Icon icon, Action act, bool primary, bool enabled) {
-        if (!enabled) { d.fill(r, c.hover, 8); d.border(r, c.border, 8); }
-        else if (primary) d.fill(r, primaryDown(r) && down.act == act ? 0xad3727 : (highlight(r) ? 0xc7442e : c.brand), 8);
-        else { d.fill(r, highlight(r) ? c.hover : c.panel, 8); d.border(r, c.border, 8); }
-        Color fg = !enabled ? c.hint : primary ? white : c.ink;
+        if (!enabled) { d.fill(r, c.hover, ui::controlRadius); d.border(r, c.border, ui::controlRadius); }
+        else if (primary) d.fill(r, c.button(primaryDown(r) && down.act == act,highlight(r),true), ui::controlRadius);
+        else { d.fill(r, highlight(r) ? c.hover : c.panel, ui::controlRadius); d.border(r, c.border, ui::controlRadius); }
+        Color fg = !enabled ? c.hint : primary ? c.onBrand : c.ink;
         float tw = d.measure(label, 12.4f, 600);
         float total = tw + (icon == Icon::None ? 0 : 21);
         float lx = r.cx() - total * .5f;
@@ -1629,17 +1620,17 @@ void App::paintTranslatePopup() {
     float resH = max(48.f, panel.b - (compact?12:38) - y);
     Rect res = box(x, y, innerW, resH);
     bool hasErr = !translateError.empty();
-    d.fill(res, hasErr ? (settings.dark ? 0x3b2323 : 0xfef2f2) : c.side, 9);
-    d.border(res, hasErr ? (settings.dark ? 0x7c3b3b : 0xf5c2c2) : c.border, 9);
+    d.fill(res, hasErr ? c.dangerBg : c.side, ui::overlayRadius);
+    d.border(res, hasErr ? c.danger : c.border, ui::overlayRadius);
     d.clip(res.pad(10, 3));
     if (!translateError.empty()) {
         d.textWrap(translateError, box(res.l + 12, res.t + 8, res.width() - 24, res.height() - 16), 12.2f,
-                   settings.dark ? 0xffa6a6 : 0xb42318, 550, Align::Left, false, true);
+                   c.danger, 550, Align::Left, false, true);
     } else if (!translateResult.empty()) {
         d.text(translateStatus.empty() ? L"译文" : translateStatus, box(res.l + 12, res.t + 6, res.width() - 24, 18), 10.8f, c.muted, 600);
         translateLimit=d.scrollText(translateResult,box(res.l+12,res.t+24,res.width()-24,res.height()-28),translateScroll,c.ink,c.muted);
     } else if(!translateBusy && !translateSource.empty() && translateStatus.empty()){
-        d.text(L"本段原文   ·   滚轮或 PgUp / PgDn 浏览",box(res.l+12,res.t+5,res.width()-24,18),11.f,c.muted,600);
+        d.text(L"本段原文   ·   滚轮或 PgUp / PgDn 浏览",box(res.l+12,res.t+5,res.width()-24,18),ui::caption,c.muted,600);
         translateLimit=d.scrollText(translateSource,box(res.l+12,res.t+24,res.width()-24,res.height()-28),translateScroll,c.ink,c.muted);
     } else {
         wstring msg = translateBusy ? translateStatus :
@@ -1659,16 +1650,14 @@ void App::paintTranslatePopup() {
 void App::paintTranslateConfirmPopup() {
     const auto &c = colors;
     hits.clear();
-    d.fill(box(0, 0, W, H), 0x172329, 0, settings.dark ? .66f : .4f);
+    dimBackground();
     float pw = std::min(620.f, W - 32.f);
     float ph = std::min(532.f, H - 32.f);
     Rect r = popupRect = box((W - pw) * .5f, (H - ph) * .5f, pw, ph);
-    d.shadow(r, 16, 2.2f);
-    d.fill(r, c.panel, 16);
-    d.border(r, c.border, 16);
+    panelSurface(r,true);
     float x = r.l + 24, innerW = pw - 48, y = r.t + 18;
     d.symbol(Icon::Lock, x + 10, y + 13, 19, c.accent);
-    d.text(L"确认发送翻译请求", box(x + 30, y - 2, innerW - 80, 28), 17.5f, c.ink, 650);
+    d.text(L"确认发送翻译请求", box(x + 30, y - 2, innerW - 80, 28), ui::subtitle, c.ink, ui::strong);
     control(box(r.r - 46, y - 4, 32, 32), Icon::Close, Action::Cancel, L"返回", false, true, 0, 18);
     y += 36;
 
@@ -1679,12 +1668,12 @@ void App::paintTranslateConfirmPopup() {
            box(x, y, innerW, 20), 12.f, c.ink, 600);
     wstring keyLine=translatePendingKey.empty()?L"密钥：未设置（不会发送 API 密钥）":
         L"密钥：本次请求将在 JSON 中附带 API 密钥。";
-    d.text(keyLine, box(x, y + 20, innerW, 18), 11.f, c.muted);
+    d.text(keyLine, box(x, y + 20, innerW, 18), ui::caption, c.muted);
     y += 42;
 
     Rect textBox = box(x, y, innerW, r.b - 104 - y);
-    d.fill(textBox, c.side, 9);
-    d.border(textBox, c.border, 9);
+    d.fill(textBox, c.side, ui::overlayRadius);
+    d.border(textBox, c.border, ui::overlayRadius);
     wstring preview=L"目标地址\n"+translatePendingEndpoint+L"\n\n本段原文\n"+translatePendingText;
     translateLimit=d.scrollText(preview,textBox.pad(12,10),translateScroll,c.ink,c.muted);
     translateReviewed=translateLimit>=0 && translateScroll>=translateLimit;

@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EXReader · 桌面版界面对照</title>
+<style>
+  :root{color-scheme:light dark;--ink:#20242b;--muted:#565d67;--paper:#f6f6f5;--surface:#fff;--edge:#babdc2;--accent:#ad3823}
+  @media(prefers-color-scheme:dark){:root{--ink:#f4f4f5;--muted:#bfc4cd;--paper:#1c1f24;--surface:#23262c;--edge:#686f79;--accent:#ffa68e}}
+  body{max-width:2780px;margin:auto;padding:clamp(12px,2vw,32px);font:14px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif;color:var(--ink);background:var(--paper)}
+  header,nav,figcaption{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+  h1{font-size:20px;margin:0}h1 span,a{color:var(--accent)}
+  select,button{font:inherit;padding:6px 12px;border:1px solid var(--edge);border-radius:4px;color:inherit;background:var(--surface);cursor:pointer}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+  main{display:grid;gap:24px;grid-template-columns:repeat(2,minmax(0,1fr))}
+  main.stacked{grid-template-columns:1fr}figure{margin:0;min-width:0}figcaption{padding:8px 0;font-weight:600}
+  small,footer,p{color:var(--muted);font-size:14px;font-weight:400}
+  img{display:block;width:100%;height:auto;outline:1px solid var(--edge)}
+  footer{margin-top:20px}
+  select{max-width:70vw}button:hover,select:hover{border-color:var(--accent)}
+  aside{display:flex;flex-wrap:wrap;gap:10px 24px;align-items:center;padding:16px 0;margin-top:20px;border-top:1px solid var(--edge)}
+  #count{font-variant-numeric:tabular-nums;min-width:4em;text-align:center}
+  @media(max-width:900px){main{grid-template-columns:1fr}#direction{display:none}}
+</style>
+<header>
+  <h1><span>EXReader</span>　桌面版界面对照</h1>
+  <nav aria-label="比较设置">
+    <label>场景
+      <select id="scene">
+        <optgroup label="首页">
+          <option value="01-home" data-note="首页将选择文件放在首屏，阅读指南、快捷键和阅读记录使用同一组卡片。">首页 · 选择文件</option>
+          <option value="01-home-narrow" data-note="窗口缩到 810 × 520 时，首屏保留三个常用入口和完整状态栏。">首页 · 窄窗</option>
+          <option value="01-home-hidpi" data-note="150% 缩放时复用同一套间距，内容区保持居中。">首页 · 150% 缩放</option>
+          <option value="11-recent" data-note="上次阅读增加进度条，最近列表保留路径、页数和书签提示。">最近阅读 · 深色</option>
+        </optgroup>
+        <optgroup label="阅读器">
+          <option value="02-reader" data-note="翻页按钮和页码组成一组，左侧用色条标明当前缩略图。">PDF · 翻页和缩放</option>
+          <option value="03-outline" data-note="目录高亮与当前章节对齐，底部仍可返回上次位置。">PDF · 目录定位</option>
+          <option value="04-search" data-note="用输入框底线标出焦点，当前匹配项有独立的位置标记。">PDF · 搜索与匹配</option>
+          <option value="10-bookmarks-dark" data-note="深色主题保留原始书页色彩，侧栏用下划线标明当前栏目。">PDF · 深色书签</option>
+          <option value="12-high-dpi" data-note="在 150% 缩放下检查页码、书签和缩略图边缘。">PDF · 150% 缩放</option>
+          <option value="13-narrow" data-note="缩小窗口后，常用命令留在工具栏，其余命令收进「更多」。">PDF · 窄窗工具栏</option>
+          <option value="14-more-narrow" data-note="810 × 520 窗口中，原来的 21 条命令分两列展示，行高从约 21 增至 36 DIP。">更多 · 矮窗双列菜单</option>
+          <option value="14-keys" data-note="快捷键名称和键位各自对齐，矮窗口里仍能看到最下方的提示。">快捷键速查</option>
+          <option value="15-about" data-note="版本信息和主按钮沿用弹窗层级。">关于阅读器</option>
+        </optgroup>
+        <optgroup label="书库">
+          <option value="02-shelf-light" data-note="保留已确认的书库布局，与首页共用顶部导航。">书库 · 浅色</option>
+          <option value="02-shelf-dark" data-note="深色书库中的选中项同时有底色和下划线。">书库 · 深色</option>
+          <option value="02-shelf-narrow" data-note="缩窄后用横排筛选和一个导入菜单，保留系列与标签。">书库 · 紧凑布局</option>
+          <option value="02-shelf-edit" data-note="编辑框、保存和取消按钮使用统一的焦点与按压反馈。">书库 · 编辑信息</option>
+          <option value="10-cover-narrow-dark" data-note="裁剪预览保留原图，范围选项、工具按钮与侧栏沿用主题色。">书库 · 自定义封面</option>
+        </optgroup>
+        <optgroup label="阅读统计">
+          <option value="stats-home-light" data-note="今日时长用浅色背景突出，日历、当日明细与年度记录分区显示。">统计 · 日历与热力图</option>
+          <option value="stats-home-dark" data-note="深色统计使用相同层级，热力图依靠色阶表示时长。">统计 · 深色</option>
+          <option value="stats-home-narrow" data-note="日历与当日明细改为上下排列，保留目标调整与导出。">统计 · 窄窗</option>
+          <option value="stats-home-hidpi" data-note="检查高缩放下的日期、目标按钮与阅读时长。">统计 · 150% 缩放</option>
+          <option value="stats-reader-modal" data-note="阅读时打开统计，弹窗保留关闭入口和内部滚动。">阅读时打开统计</option>
+        </optgroup>
+        <optgroup label="同步与书源">
+          <option value="07-sync-webdav-light" data-note="当前同步方式用下划线和底色标出，凭据、同步范围与结果分区展示。">同步 · WebDAV</option>
+          <option value="07-sync-result-dark" data-note="深色面板区分连接状态、数据范围和冲突提示。">同步 · 深色与冲突提示</option>
+          <option value="opds-catalog" data-note="书源目录在每行右侧提供可用操作，受限书目用文字说明。">书源 · 目录</option>
+          <option value="opds-narrow-dark" data-note="深色窄窗仍可筛选、翻页并返回书源列表。">书源 · 深色窄窗</option>
+        </optgroup>
+        <optgroup label="电子书与批注">
+          <option value="flow-02-typo-panel" data-note="全局与本书选项沿用分段控件。纸张色卡显示阅读主题本身。">电子书 · 排版</option>
+          <option value="flow-07-narrow" data-note="窄窗保留字号、翻页和侧栏操作，阅读纸张延续用户设置。">电子书 · 窄窗</option>
+          <option value="flow-08-high-dpi" data-note="高缩放下保留版心和纸张色，另行绘制工具栏和侧栏。">电子书 · 150% 缩放</option>
+          <option value="flow-plates" data-note="色块是合成书中的插图，用于检查等比居中、裁切与缩略图。">电子书 · 插图等比显示</option>
+          <option value="notes-05-editor" data-note="笔记颜色独立于品牌色，正文输入框标明焦点。">批注 · 编辑笔记</option>
+          <option value="notes-07-pdf-narrow" data-note="批注列表保留彩色标记和选中边框，窄窗仍可筛选和导出。">批注 · 窄窗列表</option>
+        </optgroup>
+        <optgroup label="漫画与阅读方式">
+          <option value="05-comic-menu" data-note="版式和翻页方向区分当前选项，漫画原图保持不变。">漫画 · 阅读版式与裁边</option>
+          <option value="05-pdf-dual-dark-hidpi" data-note="深色双页模式保留 PDF 纸张原色与批注颜色。">PDF · 深色双页与高缩放</option>
+          <option value="view-03-narrow-panel" data-note="阅读方式面板用勾选和描边标明当前模式。">阅读方式 · 窄窗</option>
+          <option value="view-02-novel" data-note="小说双栏模式只保留精简控件和底部阅读进度。">小说 · 双栏阅读</option>
+        </optgroup>
+        <optgroup label="朗读、翻译与增强">
+          <option value="08-speech-panel" data-note="朗读面板保留语音名称和数量，语速可从 −5 到 +5 逐档选择。">朗读 · 语速和播放</option>
+          <option value="08-translate-narrow" data-note="在线和离线模式分开标识，地址、密钥和结果区各有边界。">翻译 · 窄窗</option>
+          <option value="08-enhance-panel-dark" data-note="扫描件预览保留原色，增强选项、开关和完成按钮跟随深色主题。">图像增强 · 深色</option>
+        </optgroup>
+      </select>
+    </label>
+    <button type="button" id="prev" aria-label="上一个场景">← 上一组</button>
+    <span id="count"></span>
+    <button type="button" id="next" aria-label="下一个场景">下一组 →</button>
+    <button type="button" id="direction" aria-pressed="false">上下对照</button>
+  </nav>
+</header>
+<p id="note" aria-live="polite"></p>
+<main>
+  <figure data-path="before">
+    <figcaption>修改前 <a href="before/01-home.png">查看原图</a></figcaption>
+    <a href="before/01-home.png"><img src="before/01-home.png" alt="修改前的首页"></a>
+  </figure>
+  <figure data-path="after">
+    <figcaption>修改后 <a href="after/01-home.png">查看原图</a></figcaption>
+    <a href="after/01-home.png"><img src="after/01-home.png" alt="修改后的首页"></a>
+  </figure>
+</main>
+<aside aria-label="补充截图">
+  <strong>新版实测</strong>
+  <a href="after/flow-adjacent-1.png">EPUB 第一张大图</a>
+  <a href="after/flow-adjacent-2.png">翻到第二张大图</a>
+  <a href="after/07-sync-webdav-short.png">矮窗 WebDAV</a>
+  <a href="after/08-speech-narrow.png">窄窗朗读</a>
+</aside>
+<footer>EXReader Desktop 2.0 原生截图 · 40 组对照来自同一批测试文档。单击图片可查看原图。时间和模拟设备编号随测试变化。<a href="../shelf/index.html">书库初版对照</a> · <a href="../../../DESIGN.md">设计规范</a></footer>
+<script>
+  const scene = document.querySelector('#scene')
+  const direction = document.querySelector('#direction')
+  function showScene() {
+    const choice = scene.selectedOptions[0]
+    document.querySelector('#count').textContent = (scene.selectedIndex + 1) + ' / ' + scene.length
+    document.querySelector('#note').textContent = choice.dataset.note
+    for (const figure of document.querySelectorAll('figure')) {
+      const path = figure.dataset.path + '/' + choice.value + '.png'
+      for (const link of figure.querySelectorAll('a')) link.href = path
+      const shot = figure.querySelector('img')
+      shot.src = path
+      shot.alt = figure.dataset.path === 'after' ? '修改后 ' + choice.text : '修改前 ' + choice.text
+    }
+  }
+  function step(offset) {
+    scene.selectedIndex = (scene.selectedIndex + offset + scene.length) % scene.length
+    showScene()
+  }
+  scene.addEventListener('change', showScene)
+  document.querySelector('#prev').addEventListener('click', () => step(-1))
+  document.querySelector('#next').addEventListener('click', () => step(1))
+  document.addEventListener('keydown', event => {
+    if (event.target === scene || event.altKey || event.ctrlKey || event.metaKey) return
+    if (event.key === 'ArrowRight') step(1)
+    if (event.key === 'ArrowLeft') step(-1)
+  })
+  direction.addEventListener('click', () => {
+    const stacked = document.querySelector('main').classList.toggle('stacked')
+    direction.setAttribute('aria-pressed', String(stacked))
+    direction.textContent = stacked ? '并排对照' : '上下对照'
+  })
+  showScene()
+</script>
+</html>

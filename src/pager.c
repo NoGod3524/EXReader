@@ -31,6 +31,18 @@ static exr_block_kind source_line(const char *text,size_t a,size_t b,int *indent
   }
   return EXR_BLOCK_BODY;
 }
+/* A destination label such as "Chapter 1" can look like a chapter start.
+   Keep links inline, even when emphasis or spans wrap their text. A named
+   anchor without an href can still mark a real chapter heading. */
+static int source_link(const exr_document *doc,const exr_node *node) {
+  size_t parent=node->parent;
+  while(parent!=SIZE_MAX) {
+    exr_node container=exr_doc_node(doc,parent);
+    if(container.kind==EXR_NODE_LINK && exr_node_attribute(&container,"href")) return 1;
+    parent=container.parent;
+  }
+  return 0;
+}
 static void source_next(const exr_document *doc,const exr_node *node,source_structure *s) {
   const char *raw=node->text; size_t length=raw ? strlen(raw) : 0;
   s->ready=0;
@@ -40,6 +52,7 @@ static void source_next(const exr_document *doc,const exr_node *node,source_stru
     while(b<length && raw[b]!='\n') b++;
     while(a<b && source_white((unsigned char)raw[a])) a++;
     kind=source_line(raw,a,b,&indented);
+    if(kind==EXR_BLOCK_TITLE && source_link(doc,node)) kind=EXR_BLOCK_BODY;
     emit=kind!=EXR_BLOCK_BODY || indented || s->previous_special;
     i=s->raw;
     while(i<b) {
@@ -405,7 +418,12 @@ static exr_status failure(exr_pager *p, exr_status status, const char *message) 
 static exr_status finish_run(exr_pager *p) {
   exr_status status = exr_inline_finish(&p->f, &p->line);
   if(status==EXR_OK && (p->f.auto_probe || p->f.plan_probe)) return EXR_BIDI_RESOLVED;
-  if (status == EXR_OK) { exr_inline_clear(&p->bidi);p->auto_stable_end=0; }
+  if (status == EXR_OK) {
+    /* The first line can still be buffered after its text node ends. Keep its
+       source indent through inline siblings and retries on the next page. */
+    p->f.source_indented=0;
+    exr_inline_clear(&p->bidi);p->auto_stable_end=0;
+  }
   return status;
 }
 static exr_status probe_current_page(exr_pager *trial,const exr_pager *parent) {
@@ -1126,7 +1144,7 @@ static exr_status advance(exr_pager *p) {
         f->chapter_pending=1;
         if(f->layout->line_count || f->layout->box_count) f->force_break=1;
       }
-      f->source_kind=EXR_BLOCK_BODY;f->source_indented=0;
+      f->source_kind=EXR_BLOCK_BODY;
       if(s->clear_side && !(p->local && v->node==p->local_root && s->float_side)) {
         status=wait_floats(p,(unsigned)s->clear_side); if(status!=EXR_OK) return status;
         exr_flow_clear(f,(unsigned)s->clear_side);
@@ -1321,7 +1339,7 @@ static exr_status advance(exr_pager *p) {
         /* Finish synthetic title/decorative lines before returning to the
            containing HTML paragraph; a page pause retries this same phase. */
         if(f->source_kind) { status=finish_run(p);if(status!=EXR_OK) return status; }
-        f->source_kind=EXR_BLOCK_BODY;f->source_indented=0;
+        f->source_kind=EXR_BLOCK_BODY;
         p->depth--;
       } else {
         status = scalar(p, v);
@@ -1584,7 +1602,7 @@ static void fixed_viewport(const exr_document *doc,size_t chapter,const exr_layo
     const exr_node *n=&doc->nodes[i]; const char *src; size_t resource=SIZE_MAX,target_node,size=0;
     void *data=NULL; uint32_t iw=0,ih=0; exr_error ignored={0};
     if(n->chapter!=chapter || n->kind!=EXR_NODE_IMAGE) continue;
-    src=exr_node_attribute(n,"src"); if(!src) src=exr_node_attribute(n,"http://www.w3.org/1999/xlink|href");
+    src=exr_image_uri(n);
     if(!src || exr_document_resolve(doc,chapter,src,&resource,&target_node,&ignored)!=EXR_OK || resource==SIZE_MAX) continue;
     if(exr_document_resource(doc,resource,&data,&size,&ignored)==EXR_OK &&
        exr_image_dimensions(data,size,&iw,&ih,&ignored)==EXR_OK && iw && ih) {
@@ -1834,6 +1852,7 @@ static void reset_cursor(exr_pager *p) {
   memset(&p->f, 0, sizeof(p->f));
   memset(&p->floats,0,sizeof(p->floats)); p->f.floats=&p->floats;
   p->f.writing_mode = p->writing_mode;
+  p->f.fixed_layout = p->fixed.fixed;
   p->f.origin_x = p->writing_mode == EXR_WRITING_VERTICAL_RL ? p->physical_page.width : 0;
   p->f.doc = doc;
   p->f.font = font;

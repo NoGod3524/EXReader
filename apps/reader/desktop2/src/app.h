@@ -188,6 +188,7 @@ struct CachedCover {
 };
 struct UndoPosition {
     double y;float x;int page;
+    TextPos text; // Flow pages may move after a layout change.
 };
 
 class App {
@@ -270,7 +271,7 @@ class App {
     double libContentH=0;
     Rect libBody{},libSearchEdit{},metaEdits[5]{};
     Draw d;
-    Palette colors;
+    Palette colors=Palette::withTheme(false);
     fs::path guide;
     u64 generation=0,findToken=0,frame=0,relayoutToken=0;
     int wpx=0,hpx=0;
@@ -288,6 +289,11 @@ class App {
     fs::path assetsFontsDir,sysFontsDir;
     bool flowDoc()const{return doc && !isFixed(doc->kind);}
     bool flowPaged()const{return flowDoc() && activeFlow.mode==FlowMode::Paged;}
+    // Use the committed geometry until the worker finishes repagination.
+    bool facingFlow()const{return flowPaged() && novelFlow() && doc->flowParams.facing;}
+    int flowFirst()const{return facingFlow() ? current - current%2 : current;}
+    int flowLast()const{return facingFlow() ? min(flowFirst()+1,doc->total()-1) : current;}
+    static constexpr float flowGutter=12.f;
     bool fixedDoc()const{return doc && isFixed(doc->kind);}
     bool fixedPaged()const{return fixedDoc() && (comic.mode==PageMode::Single || comic.mode==PageMode::Dual);}
     bool isDual()const{return fixedDoc() && comic.mode==PageMode::Dual;}
@@ -425,6 +431,8 @@ class App {
     bool wrongPass=false,reveal=false;
     int failedCode=0;
     int activeMatch=-1,matchScan=0,matchSkipped=0;
+    int matchToRestore=0; // Ordinal for the same query after repagination.
+    bool followSearchHit=false; // Move to the result when the scan reaches it.
     bool searching=false,matchCapped=false,findPending=false;
     vector<Match> matches;
     vector<UndoPosition> jumps;
@@ -621,6 +629,9 @@ class App {
     void notification();
     // Cover library views, organization, import, and background cache management.
     void homeHeader();
+    void dimBackground();
+    void panelSurface(Rect r, bool dialog=false);
+    void fieldSurface(Rect r, bool focused, bool error=false);
     void libraryView();
     void paintBookCard(int idx,const LibraryItem &item,Rect card,bool focused);
     void paintLibraryPopup();

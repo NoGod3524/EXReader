@@ -30,7 +30,7 @@ add_executable(EXReader WIN32
     src/sync.cpp src/sync_dav.cpp src/sync_ui.cpp src/check_sync.cpp src/app.rc
     src/enhance.cpp src/speech.cpp src/translate.cpp src/media_ui.cpp src/check_media.cpp
     src/opds_desktop.h src/opds_desktop.cpp src/opds_desktop_net.cpp src/opds_desktop_ui.cpp src/check_opds.cpp
-    src/app.h src/reader.h src/epub.h src/drawing.h src/library.h src/flow_style.h src/notes.h src/comic.h src/stats.h src/sync.h
+    src/app.h src/reader.h src/epub.h src/design.h src/drawing.h src/library.h src/flow_style.h src/notes.h src/comic.h src/stats.h src/sync.h
     src/enhance.h src/speech.h src/translate.h)
 target_compile_features(EXReader PRIVATE cxx_std_20)
 target_compile_definitions(EXReader PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN

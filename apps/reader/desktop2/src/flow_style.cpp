@@ -145,9 +145,9 @@ void FlowStyle::normalize() {
     if (latinFont < 0 || size_t(latinFont) >= latinFontOptionCount) latinFont = 0;
     if (!std::isfinite(fontSize)) fontSize = 18.f;
     fontSize = std::round(clamp(fontSize, 12.f, 34.f));
-    if (!std::isfinite(lineHeight)) lineHeight = 1.65f;
+    if (!std::isfinite(lineHeight)) lineHeight = defaultLineHeight;
     lineHeight = std::round(clamp(lineHeight, 1.2f, 2.4f) * 100.f) / 100.f;
-    if (!std::isfinite(paraSpacing)) paraSpacing = 0.6f;
+    if (!std::isfinite(paraSpacing)) paraSpacing = defaultParaSpacing;
     paraSpacing = std::round(clamp(paraSpacing, 0.f, 2.f) * 10.f) / 10.f;
     if (!std::isfinite(marginH)) marginH = 44.f;
     marginH = std::round(clamp(marginH, 12.f, 120.f));
@@ -197,8 +197,21 @@ FlowStyle withReadingLayout(FlowStyle base, const FlowStyle &from) {
     return base;
 }
 
-FlowStyle novelLayout(const FlowStyle &base, float windowW, float pageW, float pageH) {
+FlowStyle novelLayout(const FlowStyle &base, float windowW, float pageW, float pageH, bool facing) {
     FlowStyle s = base;
+    if (facing && !s.verticalRL) {
+        // Work in the column's own coordinates. Reserve room for two full
+        // ems of indentation without stretching short lines on wide displays.
+        s.fontSize = max(base.fontSize, clamp(std::round(pageW / 38.f), 19.f, 24.f));
+        s.lineHeight = 1.7f;
+        s.paraSpacing = 0.2f;
+        s.indent = 2;
+        s.align = TextAlignMode::Justify;
+        s.marginH = max(20.f, (pageW - s.fontSize * 34.f) * .5f);
+        s.marginV = clamp(pageH * .055f, 24.f, 60.f);
+        s.normalize();
+        return s;
+    }
     s.fontSize = max(base.fontSize, windowW < 700.f ? 18.f : windowW < 1100.f ? 20.f : 22.f);
     s.lineHeight = 1.8f;
     s.paraSpacing = 0.5f;
@@ -224,9 +237,14 @@ string FlowStyle::buildUserCSS() const {
     string css;
     css.reserve(512);
 
-    std::snprintf(buf, sizeof(buf),
-        "*{color:#%06x!important;line-height:%.2f!important", tc.ink, lineHeight);
+    std::snprintf(buf, sizeof(buf), "*{color:#%06x!important", tc.ink);
     css += buf;
+    // User CSS takes precedence over the book even without !important. The SDK
+    // already supplies the default line height and paragraph gap through the page config.
+    if (!publisherCss || lineHeight != defaultLineHeight) {
+        std::snprintf(buf, sizeof(buf), ";line-height:%.2f!important", lineHeight);
+        css += buf;
+    }
     if (verticalRL)
         css += ";writing-mode:vertical-rl!important;text-orientation:mixed!important";
     if (!publisherCss || theme == ReaderTheme::Dark || theme == ReaderTheme::Sepia || theme == ReaderTheme::Custom) {
@@ -258,14 +276,20 @@ string FlowStyle::buildUserCSS() const {
     std::snprintf(buf, sizeof(buf), "a{color:#%06x!important}", tc.link);
     css += buf;
 
-    std::snprintf(buf, sizeof(buf),
-        "p{margin-top:0!important;margin-bottom:%.2fem!important", paraSpacing);
-    css += buf;
-    if (indent >= 0) {
-        std::snprintf(buf, sizeof(buf), ";text-indent:%dem!important", indent);
-        css += buf;
+    const bool overrideSpacing = !publisherCss || paraSpacing != defaultParaSpacing;
+    if (overrideSpacing || indent >= 0) {
+        css += "p{";
+        if (overrideSpacing) {
+            std::snprintf(buf, sizeof(buf),
+                "margin-top:0!important;margin-bottom:%.2fem!important;", paraSpacing);
+            css += buf;
+        }
+        if (indent >= 0) {
+            std::snprintf(buf, sizeof(buf), "text-indent:%dem!important", indent);
+            css += buf;
+        }
+        css += '}';
     }
-    css += '}';
 
     if (align == TextAlignMode::Left) {
         css += "p,li,blockquote{text-align:left!important}";

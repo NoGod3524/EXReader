@@ -7,7 +7,7 @@ struct exr_pdf_cmap {
   int identity;
   exr_buffer strings;
 };
-typedef struct { exr_pdf_cmap *map; unsigned block,begun,ended,type,simple; size_t expected; } cmap_reader;
+typedef struct { exr_pdf_cmap *map; unsigned block,begun,ended,type,simple,ordered,next; size_t expected; } cmap_reader;
 static int compare_range(const void *a,const void *b) {
   const cmap_range *x=a,*y=b;
   if(x->bytes!=y->bytes) return x->bytes<y->bytes ? -1 : 1;
@@ -96,6 +96,12 @@ static exr_status add_mapping(exr_pdf_cmap *map,cmap_range range,exr_pdf_file *a
     return exr_fail(error,EXR_MEMORY,"PDF ToUnicode mapping allocation failed");
   map->mappings[map->count++]=range; return EXR_OK;
 }
+/* A simple font can put its complete byte table in one block. The count
+   must match the sole codespace, which starts at zero. */
+static int byte_table(const cmap_reader *r,int64_t count) {
+  const cmap_range *space=r->map->spaces;
+  return r->simple && r->map->space_count==1 && space->bytes==1 && !space->first && (int64_t)space->last+1==count;
+}
 static exr_status cmap_operation(void *context,exr_pdf_file *arena,const char *name,const uint32_t *values,size_t count,exr_error *error) {
   cmap_reader *r=context; exr_pdf_cmap *map=r->map; unsigned block=0; size_t i;
   if(!strcmp(name,"usecmap")) return exr_fail(error,EXR_FORMAT,"Inherited PDF ToUnicode CMaps are not implemented yet");
@@ -107,11 +113,11 @@ static exr_status cmap_operation(void *context,exr_pdf_file *arena,const char *n
   if(block) {
     const exr_pdf_value *v=count==1 ? exr_pdf_value_at(arena,values[0]) : NULL;
     if(!r->begun || r->ended || r->block || !v || v->kind!=EXR_PDF_INT || v->u.integer<0) goto invalid;
-    /* Some simple fonts put a complete seven-bit table in one block. */
-    if(v->u.integer>100 && !(block==2 && map->identity && v->u.integer<=65536) &&
-       !(r->simple && block==2 && v->u.integer==128 &&
-       map->space_count==1 && map->spaces[0].bytes==1 && !map->spaces[0].first &&
-       map->spaces[0].last==127)) goto invalid;
+    if(v->u.integer>100 && !(block==2 && ((map->identity && v->u.integer<=65536) ||
+       byte_table(r,v->u.integer)))) goto invalid;
+    /* The seven-bit table keeps the ordinary pair rules. Any other long
+       table lists every code once, in order, and occurs once per CMap. */
+    r->ordered=r->simple && v->u.integer>100 && v->u.integer!=128;
     r->block=block; r->expected=(size_t)v->u.integer; return EXR_OK;
   }
   if(!strcmp(name,"endcodespacerange")) block=1;
@@ -138,6 +144,7 @@ static exr_status cmap_operation(void *context,exr_pdf_file *arena,const char *n
       cmap_range range={0}; unsigned bytes; exr_status status;
       if(!source(arena,values[i],&range.first,&range.bytes)) goto invalid;
       range.last=range.first;
+      if(r->ordered && (range.bytes!=1 || range.first!=r->next++)) goto invalid;
       if(block!=2 && (!source(arena,values[i+1],&range.last,&bytes) || bytes!=range.bytes || range.first>range.last)) goto invalid;
       if(block==1) {
         if(map->space_count==256) return exr_fail(error,EXR_LIMIT,"PDF ToUnicode codespace budget exceeded");

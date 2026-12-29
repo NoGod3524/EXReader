@@ -80,6 +80,13 @@ struct exr_document {
 static inline exr_node exr_doc_node(const exr_document *doc,size_t node) {
   return doc->view ? doc->view->node(doc->view->context,node) : doc->nodes[node];
 }
+/* Keep discovery, fixed viewport selection and layout on the same URI. */
+static inline const char *exr_image_uri(const exr_node *node) {
+  const char *uri = exr_node_attribute(node, "src");
+  if (!uri) uri = exr_node_attribute(node, "http://www.w3.org/1999/xlink|href");
+  if (!uri) uri = exr_node_attribute(node, "href");
+  return uri;
+}
 static inline const char *exr_doc_span(const exr_document *doc,size_t offset,size_t *available) {
   if(doc->view) return doc->view->text(doc->view->context,offset,available);
   if(offset>doc->size) { *available=0;return NULL; }

@@ -109,14 +109,14 @@ void App::paintCoverEditor(){
     const bool chosen=!a.image.bytes.empty();
     const bool canClear=!library.artworkFor(*it,a.series).empty();
     if(chosen && !a.bitmap)a.bitmap=d.create(a.image);
-    d.fill(box(0,0,W,H),0x111822,0,settings.dark?.66f:.4f);
+    dimBackground();
     float w=min(684.f,W-32),h=min(478.f,H-24);
     auto r=popupRect=box((W-w)/2,(H-h)/2,w,h);
-    d.shadow(r,18,2);d.fill(r,c.panel,18);d.border(r,c.border,18);
+    panelSurface(r,true);
     d.text(L"自定义封面",box(r.l+26,r.t+14,w-90,32),20,c.ink,650);
     control(box(r.r-50,r.t+13,34,34),Icon::Close,Action::Cancel,L"取消  Esc");
     Rect stage=box(r.l+24,r.t+60,260,h-140);
-    d.fill(stage,c.canvas,11);
+    d.fill(stage,c.canvas,ui::overlayRadius);
     float ph=min(310.f,stage.height()-28),pw=ph*300/426;
     auto view=a.preview=box(stage.cx()-pw/2,stage.cy()-ph/2,pw,ph);
     d.shadow(view,3,1.5f);d.fill(view,c.side,3);
@@ -145,8 +145,8 @@ void App::paintCoverEditor(){
     auto scope=[&](float left,bool series){
         bool active=a.series==series,enabled=!series || !it->series.empty();
         auto b=box(left,y+60,(bw-8)/2,34);
-        d.fill(b,active?c.focus:highlight(b)&&enabled?c.hover:c.side,8);
-        d.border(b,active?c.accent:c.border,8);
+        d.fill(b,active?c.focus:highlight(b)&&enabled?c.hover:c.side, ui::controlRadius);
+        d.border(b,active?c.accent:c.border, ui::controlRadius);
         d.text(series?L"整个系列":L"仅本书",b,14,!enabled?c.hint:active?c.accent:c.ink,600,Align::Center);
         addHit(b,Action::CoverScope,enabled?L"切换应用范围  Tab":L"请先添加系列",series,enabled);
     };

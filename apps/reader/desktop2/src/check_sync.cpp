@@ -1296,6 +1296,13 @@ void App::checkSync(const fs::path &out, const fs::path &fixtures, std::ostream 
         sync.config.username = L"reader";
         sync.config.hasStoredCredential = true;
         shot(out / L"07-sync-webdav-light.png");
+        resize(810, 520, 1);
+        paint();
+        check(syncUrlEdit.b < syncUserEdit.t && syncUserEdit.r < syncPassEdit.l &&
+              syncPassEdit.t == syncUserEdit.t && syncPassEdit.r < popupRect.r &&
+              popupRect.b <= H, "short WebDAV dialog separates URL, username and password");
+        shot(out / L"07-sync-webdav-short.png");
+        resize(1336, 838, 1);
 
         // Error state screenshot
         sync.lastError = L"服务器返回重定向（HTTP 302），出于安全原因已拒绝跟随。";

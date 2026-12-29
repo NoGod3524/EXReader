@@ -858,6 +858,18 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
             check(speechVoiceSel == prevSel, "voice selector returns to previous voice");
         }
         int rateBefore = speechRate;
+        bool rateTargets = true;
+        for (int step = -5; step <= 5; ++step) {
+            auto item = std::find_if(hits.begin(), hits.end(), [&](const Hit &h) {
+                return h.act == Action::SpeechRate && h.arg == 100 + step;
+            });
+            if (item == hits.end()) { rateTargets = false; break; }
+            Hit picked = hit({item->rect.cx(), item->rect.cy()});
+            doAction(picked.act, picked.arg);
+            if (picked.act != Action::SpeechRate || speechRate != step) rateTargets = false;
+        }
+        check(rateTargets, "speech rate track selects all eleven steps with distinct hits");
+        doAction(Action::SpeechRate, 100 + rateBefore);
         doAction(Action::SpeechRate, 1);
         check(speechRate == std::clamp(rateBefore + 1, -5, 5) && speechStore.prefs.rate == speechRate,
               "speech rate control adjusts and persists");

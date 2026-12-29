@@ -16,38 +16,54 @@ bool App::highlight(Rect r)const{return r.has(mouse) && !busy && drag==Drag::Non
 void App::addHit(Rect r,Action act,const wstring &tip,int arg,bool enable){
     hits.push_back({r,act,tip,arg,enable});
 }
+void App::dimBackground(){
+    d.fill(box(0,0,W,H),0x111822,0,settings.dark?.62f:.34f);
+}
+void App::panelSurface(Rect r,bool dialog){
+    const float radius=ui::overlayRadius;
+    d.shadow(r,radius,dialog?2.f:1.6f);
+    d.fill(r,colors.popup,radius);
+    d.border(r,colors.border,radius);
+}
+void App::fieldSurface(Rect r,bool focused,bool error){
+    const auto &c=colors;
+    d.fill(r,c.panel,ui::controlRadius);
+    d.border(r.pad(.5f,.5f),error?c.danger:highlight(r)?c.muted:c.outline,ui::controlRadius);
+    float line=error || focused?ui::focusStroke:1;
+    d.fill(box(r.l+2,r.b-line,r.width()-4,line),error?c.danger:focused?c.accent:c.muted,1);
+}
 void App::control(Rect r,Icon icon,Action a,const wstring &tip,bool selected,bool enable,int arg,float iconSize){
-    auto &c=colors;
+    const auto &c=colors;
     if(enable){
-        if(primaryDown(r) && down.act==a)d.fill(r,c.pressed,7);
-        else if(selected)d.fill(r,c.focus,7);
-        else if(highlight(r))d.fill(r,c.hover,7);
+        if(primaryDown(r) && down.act==a)d.fill(r,c.pressed,ui::controlRadius);
+        else if(selected)d.fill(r,c.focus,ui::controlRadius);
+        else if(highlight(r))d.fill(r,c.hover,ui::controlRadius);
     }
     d.symbol(icon,r.cx(),r.cy(),iconSize,enable?(selected?c.accent:c.ink):c.rail);
     addHit(r,a,tip,arg,enable);
 }
 void App::action(Rect r,const wstring &s,Icon icon,Action a,bool primary,int arg){
-    auto &c=colors;
-    bool over=highlight(r);
-    auto fg=primary?white:c.ink;
-    if(primary)d.fill(r,primaryDown(r)?0xad3727:over?0xc7442e:c.brand,9);
-    else{d.fill(r,over?c.hover:c.panel,9);d.border(r,c.border,9);}
-    float width=d.measure(s,14,600);
-    float left=r.cx()-(width+(icon==Icon::None?0:28))/2;
-    if(icon!=Icon::None)d.symbol(icon,left+10,r.cy(),20,fg);
-    d.text(s,box(left+(icon==Icon::None?0:28),r.t,width+3,r.height()),14,fg,600);
+    const auto &c=colors;
+    const auto fg=primary?c.onBrand:c.ink;
+    d.fill(r,c.button(primaryDown(r) && down.act==a,highlight(r),primary),ui::controlRadius);
+    if(!primary)d.border(r.pad(.5f,.5f),c.outline,ui::controlRadius);
+    float lead=icon==Icon::None?0:ui::xl;
+    float width=min(d.measure(s,ui::body,ui::strong),r.width()-lead-ui::sm);
+    float left=r.cx()-(width+lead)/2;
+    if(icon!=Icon::None)d.symbol(icon,left+8,r.cy(),18,fg);
+    d.text(s,box(left+lead,r.t,width+3,r.height()),ui::body,fg,ui::strong);
     addHit(r,a,{},arg);
 }
 void App::menuRow(Rect r,Icon icon,const wstring &s,const wstring &hint,Action a,int arg,bool enable){
-    auto &c=colors;
-    if(enable && highlight(r))d.fill(r,c.hover,6);
-    auto fg=enable?c.ink:c.hint;
-    d.symbol(icon,r.l+20,r.cy(),17,fg);
+    const auto &c=colors;
+    if(enable && highlight(r))d.fill(r,primaryDown(r)?c.pressed:c.hover,ui::controlRadius);
+    const auto fg=enable?c.ink:c.muted;
+    d.symbol(icon,r.l+20,r.cy(),17,enable && icon==Icon::Check?c.accent:fg);
     // Keep shortcut and label in disjoint clipped columns, including scaled displays.
-    float shortcutLeft=r.r-12-std::ceil(d.measure(hint,12,400))-3;
+    float shortcutLeft=r.r-12-std::ceil(d.measure(hint,ui::caption,ui::regular))-3;
     float labelRight=hint.empty()?r.r-14:shortcutLeft-12;
-    d.text(s,{r.l+39,r.t,labelRight,r.b},13,fg,500);
-    d.text(hint,{shortcutLeft,r.t,r.r-12,r.b},12,c.muted,400,Align::Right);
+    d.text(s,{r.l+39,r.t,labelRight,r.b},r.height()>=32?ui::body:13,fg);
+    d.text(hint,{shortcutLeft,r.t,r.r-12,r.b},ui::caption,c.muted,ui::regular,Align::Right);
     addHit(r,a,{},arg,enable);
 }
 void App::home(){
@@ -55,41 +71,44 @@ void App::home(){
     if(homeView==HomeView::Stats){statsHomeView();return;}
     const auto &c=colors;
     homeHeader();
-    float width=min(1032.f,W-88),left=(W-width)/2,top=66+clamp((H-445.f)*.117f,22.f,76.f);
-    float heroHeight=clamp((H-160)*.45f,192.f,310.f);
-    Rect hero=box(left,top,width,heroHeight);
-    d.fill(hero,c.sheet,19);
-    d.border(hero,settings.dark?0x4d3931:0xeedfd4,19);
-    float artW=min(width*.46f,heroHeight*1.52f);
-    float artH=artW*230/400;
-    d.art(box(hero.r-artW-width*.035f,hero.cy()-artH*.5f,artW,artH),settings.dark);
-    float x=left+clamp(width*.048f,30.f,52.f),y=hero.cy()-74;
-    bool recent=!settings.items.empty() && settings.remember;
-    float titleArea=width*.51f-38;
+    const bool recent=!settings.items.empty() && settings.remember;
+    const bool compact=W<920 || H<620;
+    const float width=min(ui::contentMax,W-2*(compact?ui::xl:ui::xxl)),left=(W-width)/2;
+    const float y=ui::header, bottom=H-ui::footer;
+    const float bandH=clamp((H-y-ui::footer)*(recent?.38f:.48f),196.f,recent?260.f:328.f);
+    const float mid=y+bandH/2, textW=width*.55f, right=left+width;
+    d.fill(box(0,y,W,bottom-y),c.panel);
+    d.fill(box(0,y,W,bandH),c.side);
+    d.fill(box(0,y+bandH-1,W,1),c.border);
+    const float artW=min(width*.41f,bandH*1.40f),artH=artW*230/400;
+    d.art(box(right-artW,mid-artH/2,artW,artH),settings.dark);
     if(recent){
         const auto &r=settings.items.front();
-        d.symbol(Icon::Clock,x+9,y+7,17,c.accent);
-        d.text(L"上次阅读",box(x+25,y-7,145,28),13,c.accent,600);
-        d.text(shortTitle(r.path),box(x-2,y+21,titleArea,49),clamp(width*.029f,21.f,31.f),c.ink,700);
+        d.symbol(Icon::Clock,left+9,mid-71,16,c.accent);
+        d.text(L"上次阅读",box(left+24,mid-83,145,24),ui::body,c.accent,ui::strong);
+        d.text(shortTitle(r.path),box(left,mid-55,textW,40),compact?24:ui::title,c.ink,ui::strong);
         d.text(L"第 "+to_wstring(r.page+1)+L" 页  /  共 "+to_wstring(r.pages)+L" 页      "+sizeString(r.size),
-               box(x,y+70,titleArea,24),13,c.muted);
-        action(box(x,y+113,133,42),L"继续阅读",Icon::Book,Action::Recent,true,0);
-        action(box(x+145,y+113,120,42),L"打开文件",Icon::Open,Action::Open);
+               box(left,mid-11,textW,24),ui::body,c.muted);
+        const float track=min(textW,320.f);
+        d.fill(box(left,mid+21,track,4),c.border,2);
+        if(r.pages>0)d.fill(box(left,mid+21,track*clamp((r.page+1.f)/r.pages,0.f,1.f),4),c.accent,2);
+        action(box(left,mid+43,132,40),L"继续阅读",Icon::Book,Action::Recent,true,0);
+        action(box(left+144,mid+43,120,40),L"打开文件",Icon::Open,Action::Open);
     }else{
-        d.text(L"打开文档，开始阅读",box(x-2,y-2,titleArea+18,51),clamp(width*.034f,22.f,35.f),c.ink,700);
-        d.text(L"打开 PDF、电子书、漫画或 Office 文档。",box(x,y+56,titleArea+12,29),15,c.muted);
-        action(box(x,y+105,140,46),L"选择文件",Icon::Open,Action::Open,true);
-        d.text(L"Ctrl + O",box(x+157,y+105,90,46),13,c.muted,500);
+        d.text(L"打开文档，开始阅读",box(left,mid-76,textW,48),compact?24:ui::title,c.ink,ui::strong);
+        d.text(L"支持 PDF、电子书、漫画和 Office 文档",box(left,mid-22,textW,28),ui::body,c.muted);
+        action(box(left,mid+30,136,40),L"选择文件",Icon::Open,Action::Open,true);
+        d.text(L"Ctrl + O",box(left+152,mid+30,90,40),ui::caption,c.muted);
     }
-    const float labelY=hero.b+clamp((H-480)*.07f,18.f,38.f);
-    d.text(recent?L"最近阅读":L"快速上手",box(left,labelY,200,33),19,c.ink,650);
+    const float labelY=y+bandH+(compact?ui::lg:ui::xxl);
+    d.text(recent?L"最近阅读":L"快速上手",box(left,labelY,200,32),ui::subtitle,c.ink,ui::strong);
     if(recent){
-        Rect clear=box(hero.r-94,labelY,94,33);
-        d.text(L"清空记录",clear.pad(4,0),13,highlight(clear)?c.accent:c.muted,400,Align::Right);
+        Rect clear=box(right-94,labelY,94,32);
+        if(highlight(clear))d.fill(clear,c.hover,ui::controlRadius);
+        d.text(L"清空记录",clear.pad(8,0),ui::body,highlight(clear)?c.danger:c.muted,ui::regular,Align::Right);
         addHit(clear,Action::Clear,L"清空阅读记录与本地书签");
     }
-    float bottom=H-42;
-    homeBody={left,labelY+45,hero.r,bottom};
+    homeBody={left,labelY+48,right,bottom};
     if(recent){
         homeHeight=62.f*settings.items.size();
         homeY=clamp(homeY,0.,max(0.,double(homeHeight-homeBody.height())));
@@ -100,49 +119,49 @@ void App::home(){
             auto &r=settings.items[i];
             Rect clickable{row.l,max(row.t,homeBody.t),row.r,min(row.b,homeBody.b)};
             addHit(clickable,Action::Recent,r.path.wstring(),int(i));
-            if(highlight(row))d.fill(row,c.panel,9);
+            if(highlight(clickable))d.fill(row,primaryDown(clickable)?c.pressed:c.hover,ui::controlRadius);
             else d.fill(box(row.l+6,row.b,width-12,1),c.border);
             d.fileIcon(r.path,row.l+27.5f,row.cy(),40,c.accent);
             d.text(shortTitle(r.path),{row.l+57,row.t+7,row.r-295,row.t+32},14,c.ink,600);
-            d.text(oneLine(r.path.parent_path().wstring()),{row.l+57,row.t+32,row.r-295,row.t+52},11.5f,c.muted);
+            d.text(oneLine(r.path.parent_path().wstring()),{row.l+57,row.t+32,row.r-295,row.t+52},ui::caption,c.muted);
             d.text(sizeString(r.size),box(row.r-276,row.t,77,61),12,c.muted);
             d.text(fraction(r.page+1,r.pages)+L" 页",box(row.r-177,row.t,105,61),13,c.muted,500);
             if(!r.marks.empty())d.symbol(Icon::Marked,row.r-64,row.cy(),15,c.accent);
-            if(highlight(row))control(box(row.r-43,row.cy()-15,30,30),Icon::Close,Action::Remove,L"移除阅读记录",false,true,int(i),17);
+            if(highlight(clickable) && row.cy()-16>=homeBody.t && row.cy()+16<=homeBody.b)
+                control(box(row.r-44,row.cy()-16,ui::target,ui::target),Icon::Close,Action::Remove,L"移除阅读记录",false,true,int(i),17);
         }
         d.releaseClip();
         scrollBar(2,{homeBody.r+7,homeBody.t,homeBody.r+18,homeBody.b},homeY,homeHeight,homeBody.height());
     }else{
-        float contentHeight=clamp(homeBody.height()-8,86.f,151.f);
-        float gap=15,cardWidth=(width-gap*2)/3;
+        const float gap=compact?ui::md:ui::lg,cardWidth=(width-gap*2)/3;
         const Icon icons[]={Icon::Book,Icon::Keyboard,Icon::Settings};
         const wstring titles[]={L"阅读指南",L"常用快捷键",L"阅读记录"};
         const wstring sub[]={L"试读 6 页示例文档",L"翻页、搜索与缩放",settings.remember?L"在本机保存进度与书签":L"已暂停保存阅读进度"};
         for(int i=0;i<3;++i){
-            auto r=box(left+i*(cardWidth+gap),homeBody.t,cardWidth,contentHeight);
-            d.fill(r,c.panel,13);d.border(r,highlight(r)?c.accent:c.border,13);
-            float ax=r.l+clamp(cardWidth*.075f,15.f,25.f);
-            float ty=r.cy()+(contentHeight>=114?2.f:-14.f);
-            if(contentHeight>=114){
-                d.symbol(icons[i],ax+12,ty-32,25,i?c.muted:c.accent);
-                d.symbol(Icon::Next,r.r-28,ty-32,15,c.hint);
-            }else d.symbol(icons[i],r.r-26,ty+12,18,c.muted);
-            d.text(titles[i],{ax,ty-9,r.r-26,ty+21},16,c.ink,600);
-            d.text(sub[i],{ax,ty+21,r.r-14,ty+45},12.5f,c.muted);
-            addHit(r,i==0?Action::Guide:(i==1?Action::Keys:Action::SaveHistory),i==2?L"切换是否保留阅读记录":L"");
+            Rect r=box(left+i*(cardWidth+gap),homeBody.t,cardWidth,compact?100.f:124.f);
+            const bool over=highlight(r);
+            d.fill(r,c.button(primaryDown(r),over,false),ui::overlayRadius);
+            d.border(r,over?c.accent:c.border,ui::overlayRadius);
+            d.symbol(icons[i],r.l+26,r.t+24,20,c.accent);
+            d.symbol(Icon::Next,r.r-24,r.t+24,14,c.muted);
+            d.text(titles[i],box(r.l+16,r.b-56,cardWidth-32,22),ui::body,c.ink,ui::strong);
+            d.text(sub[i],box(r.l+16,r.b-32,cardWidth-32,20),ui::caption,c.muted);
+            addHit(r,i==0?Action::Guide:i==1?Action::Keys:Action::SaveHistory,i==2?L"切换是否保留阅读记录":L"");
         }
     }
-    float infoY=H-31;
-    d.dot(left+4,infoY+10,3.5f,0x53977e);
-    d.text(L"本地阅读",box(left+15,infoY,79,20),11.5f,c.muted);
+    d.fill(box(0,bottom,W,ui::footer),c.side);
+    d.fill(box(0,bottom,W,1),c.border);
+    d.dot(28,bottom+16,3.5f,c.success);
+    d.text(L"本地阅读",box(40,bottom,120,ui::footer),ui::caption,c.muted);
     d.text(L"桌面阅读器 "+wstring(desktopVersion)+L"  ·  SDK "+fromUTF8(exr_version()),
-           box(hero.r-310,infoY,310,20),11.5f,c.muted,400,Align::Right);
+           box(W-344,bottom,320,ui::footer),ui::caption,c.muted,ui::regular,Align::Right);
 }
+
 void App::toolbar(){
     if(focusView()){toolbarFocus();return;}
     if(flowDoc()){toolbarFlow();return;}
     auto &c=colors;
-    d.fill(box(0,0,W,56),c.panel);d.fill(box(0,55,W,1),c.border);
+    d.fill(box(0,0,W,ui::toolbar),c.panel);d.fill(box(0,ui::toolbar-1,W,1),c.border);
     auto button=[&](float x,Icon icon,Action a,const wstring &tip,bool selected=false,bool enabled=true){
         control(box(x,10,36,36),icon,a,tip,selected,enabled);
     };
@@ -176,21 +195,22 @@ void App::toolbar(){
         d.text(title,box(154,7,start-171,42),13,c.ink,600);
         addHit(box(150,7,start-165,42),Action::Properties,doc->path.filename().wstring());
     }
+    d.fill(box(start,10,184,36),c.side,ui::controlRadius);
     float x=start;
     bool rtl=isRTL();
     button(x,Icon::Prev,Action::Prev,rtl?L"下一页  ←":L"上一页  ←",false,
            rtl?(fixedPaged()?activeSpread()+1<int(spreads.size()):current+1<doc->total()):(fixedPaged()?activeSpread()>0:current>0));x+=36;
     button(x,Icon::Next,Action::Next,rtl?L"上一页  →":L"下一页  →",false,
            rtl?(fixedPaged()?activeSpread()>0:current>0):(fixedPaged()?activeSpread()+1<int(spreads.size()):current+1<doc->total()));x+=42;
-    pageEdit=box(x,13,48,30);
-    d.fill(pageEdit,c.side,6);d.border(pageEdit,editSelection==0?c.accent:c.border,6);
-    if(testing || editSelection!=0)d.text(to_wstring(current+1),pageEdit,13,c.ink,600,Align::Center);
+    pageEdit=box(x,12,48,32);
+    fieldSurface(pageEdit,editSelection==0);
+    if(testing || editSelection!=0)d.text(to_wstring(current+1),pageEdit,ui::body,c.ink,ui::strong,Align::Center);
     addHit(pageEdit,Action::Page,L"跳转页码  Ctrl + G");x+=53;
     d.text(L"/  "+to_wstring(doc->total()),box(x,10,56,36),13,c.muted);x+=53;
     divider(x);x+=9;
     button(x,Icon::Minus,Action::ZoomOut,L"缩小  Ctrl + −",false,actualRatio()>.1001f);x+=37;
     Rect value=box(x,12,77,32);
-    if(highlight(value) || popup==Popup::Zoom)d.fill(value,c.hover,6);
+    if(highlight(value) || popup==Popup::Zoom)d.fill(value,c.hover, ui::controlRadius);
     d.text(percentage(actualRatio()),{value.l+1,value.t,value.r-18,value.b},13,c.ink,600,Align::Center);
     d.symbol(Icon::Down,value.r-12,value.cy(),13,c.muted);
     addHit(value,Action::ZoomList,L"缩放比例");x+=77;
@@ -237,29 +257,29 @@ void App::toolbar(){
     button(W-48,Icon::More,Action::More,L"更多选项",popup==Popup::More);
 }
 void App::footer(){
-    auto &c=colors;float y=H-30;
+    auto &c=colors;float y=H-ui::footer;
     if(focusView()){
         d.fill(box(0,H-4,W,4),c.border);
-        d.fill(box(0,H-4,W*float((current+1.)/doc->total()),4),c.brand);
+        d.fill(box(0,H-4,W*float((flowLast()+1.)/doc->total()),4),c.brand);
         return;
     }
-    d.fill(box(0,y,W,30),c.panel);d.fill(box(0,y,W,1),c.border);
+    d.fill(box(0,y,W,ui::footer),c.side);d.fill(box(0,y,W,1),c.border);
     auto &p=doc->pages[current];
     bool hasLabel=!p.label.empty() && p.label!=to_wstring(current+1);
     wstring counter=fraction(current+1,doc->total());
     wstring numbered=hasLabel ? counter+L"  ·  页标 "+p.label : L"第 "+to_wstring(current+1)+L" 页  /  "+to_wstring(doc->total());
     float x=15;
     d.fileIcon(doc->path,x+9,y+15,20,c.muted);x+=24;
-    d.text(doc->path.filename().wstring(),box(x,y+1,W*.49f-60,29),11.5f,c.muted,500);
+    d.text(doc->path.filename().wstring(),box(x,y+1,W*.49f-60,29),ui::caption,c.muted,500);
     x=W-18;
     float limit=W*.5f+(jumps.empty()?8.f:58.f)+(doc->locked?22.f:0.f);
     auto right=[&](const wstring &s){
-        float width=d.measure(s,11.5f,500)+2;
+        float width=d.measure(s,ui::caption,500)+2;
         if(x-width<limit)return;
         x-=width;
-        d.text(s,box(x,y+1,width,29),11.5f,c.muted,500);x-=20;
+        d.text(s,box(x,y+1,width,29),ui::caption,c.muted,500);x-=20;
     };
-    bool shortCounter=d.measure(numbered,11.5f,500)>x-limit-98;
+    bool shortCounter=d.measure(numbered,ui::caption,500)>x-limit-98;
     right(shortCounter?counter:numbered);
     if(shortCounter && hasLabel)addHit({x+20,y,W-14,H},Action::None,numbered);
     right(sizeString(doc->bytes));
@@ -284,10 +304,10 @@ void App::footer(){
     }
     if(doc->locked)d.symbol(Icon::Lock,x,y+15,14,c.hint);
     if(!jumps.empty()){
-        auto r=box(W*.5f-48,y+2,96,26);
+        auto r=box(W*.5f-48,y+1,96,28);
         if(highlight(r))d.fill(r,c.hover,5);
         d.symbol(Icon::Undo,r.l+15,r.cy(),14,c.muted);
-        d.text(L"上次位置",box(r.l+28,r.t,65,r.height()),11.5f,c.muted);
+        d.text(L"上次位置",box(r.l+28,r.t,65,r.height()),ui::caption,c.muted);
         addHit(r,Action::Restore,L"返回跳转前的位置  Alt + ←");
     }
     d.fill(box(0,H-2,W*float((current+1.)/doc->total()),2),c.brand);
@@ -344,7 +364,8 @@ void App::paintThumb(int i,Rect r){
     float factor=min(min(124.f,r.width()-28)/max(1.f,dw),139.f/max(1.f,dh));
     auto dest=box(0,0,max(1.f,dw*factor),max(1.f,dh*factor));
     dest=dest.offset(r.cx()-dest.width()/2,r.t+80-dest.height()/2);
-    if(chosen || hover)d.fill(r,chosen?c.focus:c.hover,10);
+    if(chosen || hover)d.fill(r,chosen?c.focus:c.hover,ui::controlRadius);
+    if(chosen)d.fill(box(r.l,r.cy()-16,3,32),c.accent,1.5f);
     d.shadow(dest,1,.8f);
     d.fill(dest,flowDoc()?activeFlow.colors().bg:white,1);
     if(bm && bm->bitmap){
@@ -359,7 +380,7 @@ void App::paintThumb(int i,Rect r){
         }
     }
     else d.symbol(bm?Icon::Warning:Icon::File,dest.cx(),dest.cy(),22,bm?c.brand:c.rail);
-    d.border(dest.pad(-.6f,-.6f),chosen?c.accent:0xbcc0c6,2,chosen?1.8f:.65f);
+    d.border(dest.pad(-.6f,-.6f),chosen?c.accent:c.outline,2,chosen?ui::focusStroke:1);
     if(record.marks.contains(i)){
         d.fill(box(dest.r-15,dest.t,10,14),c.brand);
         d.poly({{dest.r-15,dest.t+14},{dest.r-10,dest.t+11},{dest.r-5,dest.t+14}},white);
@@ -386,23 +407,23 @@ void App::sidebar(){
     float top=viewport.t;
     if(finding){
         d.text(L"搜索全文",box(16,top+6,131,34),14,c.ink,600);
-        control(box(sidebarW-42,top+9,28,28),Icon::Close,Action::SearchExit,L"关闭搜索  Esc",false,true,0,17);
-        Rect field=box(13,top+45,sidebarW-26,35);
-        d.fill(field,c.panel,7);d.border(field,editSelection==1?c.accent:c.border,7);
+        control(box(sidebarW-44,top+6,32,32),Icon::Close,Action::SearchExit,L"关闭搜索  Esc",false,true,0,17);
+        Rect field=box(12,top+44,sidebarW-24,ui::controlHeight);
+        fieldSurface(field,editSelection==1);
         d.symbol(Icon::Search,field.l+16,field.cy(),16,c.muted);
-        searchEdit=field.pad(30,4);
+        searchEdit=field.pad(34,4);
         if(testing)d.text(query.empty()?L"输入关键词":query,searchEdit,13,query.empty()?c.hint:c.ink);
         addHit(searchEdit,Action::SearchInput);
-        if(!query.empty())control(box(field.r-28,field.cy()-12,24,24),Icon::Close,Action::SearchClear,L"清除搜索",false,true,0,14);
+        if(!query.empty())control(box(field.r-33,field.cy()-16,32,32),Icon::Close,Action::SearchClear,L"清除搜索",false,true,0,14);
         Rect status=box(16,top+82,sidebarW-91,35);
         wstring info;
         if(query.empty())info=L"在当前文档中查找";
         else if(searching)info=L"已扫描 "+fraction(matchScan,doc->total())+L" 页";
         else if(matches.empty())info=matchSkipped?L"部分文字无法读取":L"没有匹配项";
         else info=L"第 "+to_wstring(activeMatch+1)+L" / "+to_wstring(matches.size())+(matchCapped?L"+":L"")+L" 项";
-        d.text(info,status,11.8f,c.muted);
-        control(box(sidebarW-75,top+85,29,27),Icon::Up,Action::PrevMatch,L"上一个  Shift + Enter",false,!matches.empty(),0,16);
-        control(box(sidebarW-43,top+85,29,27),Icon::Down,Action::NextMatch,L"下一个  Enter",false,!matches.empty(),0,16);
+        d.text(info,status,ui::caption,c.muted);
+        control(box(sidebarW-80,top+83,32,32),Icon::Up,Action::PrevMatch,L"上一个  Shift + Enter",false,!matches.empty(),0,16);
+        control(box(sidebarW-44,top+83,32,32),Icon::Down,Action::NextMatch,L"下一个  Enter",false,!matches.empty(),0,16);
         top+=119;
         if(searching)d.fill(box(0,top-2,sidebarW*matchScan/doc->total(),2),c.accent);
         sidebarHeight=matches.size()*65.f+12;
@@ -414,13 +435,14 @@ void App::sidebar(){
         for(int i=0;i<4;++i){
             auto r=box(8+i*(item+gap),top+11,item,32);
             bool chosen=tabArgs[i]==int(tab);
-            if(chosen || highlight(r))d.fill(r,chosen?c.focus:c.hover,7);
+            if(highlight(r))d.fill(r,primaryDown(r)?c.pressed:c.hover,ui::controlRadius);
+            if(chosen)d.fill(box(r.cx()-14,r.b-2,28,3),c.accent,1.5f);
             auto fg=chosen?c.accent:c.muted;
             if(item>=56.f){
                 d.symbol(icons[i],r.cx()-15,r.cy(),14.5f,fg);
-                d.text(titles[i],box(r.cx()-3,r.t,31,r.height()),11.8f,fg,chosen?600:400);
+                d.text(titles[i],box(r.cx()-3,r.t,31,r.height()),ui::caption,fg,chosen?ui::strong:ui::regular);
             }else{
-                d.text(titles[i],r,11.8f,fg,chosen?600:400,Align::Center);
+                d.text(titles[i],r,ui::caption,fg,chosen?ui::strong:ui::regular,Align::Center);
             }
             addHit(r,Action::PickTab,titles[i],tabArgs[i]);
         }
@@ -448,7 +470,7 @@ void App::sidebar(){
         wstring sub=tab==Tab::Marks?L"按 Ctrl + B 标记当前页":tab==Tab::Outline?L"可通过页面缩略图跳转":
             query.empty()?L"支持中文和英文，不区分大小写":searching?L"正在逐页读取文字层":L"扫描页可能没有文字层";
         d.text(title,box(12,mid+36,sidebarW-24,29),13,c.ink,600,Align::Center);
-        d.text(sub,box(10,mid+65,sidebarW-20,22),11.5f,c.muted,400,Align::Center);
+        d.text(sub,box(10,mid+65,sidebarW-20,22),ui::caption,c.muted,400,Align::Center);
     }else if(finding){
         for(int i=max(0,int(sidebarY/65)-1);i<int(matches.size());++i){
             auto row=box(9,top+5+float(65*i-sidebarY),sidebarW-23,61);
@@ -456,8 +478,9 @@ void App::sidebar(){
             if(row.b<sideBody.t)continue;
             auto &m=matches[i];
             bool chosen=i==activeMatch;
-            if(chosen || highlight(row))d.fill(row,chosen?c.focus:c.hover,7);
-            d.text(L"第 "+to_wstring(m.page+1)+L" 页",row.pad(12,0).offset(0,-13),11.5f,chosen?c.accent:c.muted,600);
+            if(chosen || highlight(row))d.fill(row,chosen?c.focus:c.hover,ui::controlRadius);
+            if(chosen)d.fill(box(row.l,row.cy()-10,3,20),c.accent,1.5f);
+            d.text(L"第 "+to_wstring(m.page+1)+L" 页",row.pad(12,0).offset(0,-13),ui::caption,chosen?c.accent:c.muted,600);
             d.text(m.snippet,row.pad(12,0).offset(0,11),12.7f,c.ink,400);
             addHit({row.l,max(row.t,top),row.r,min(row.b,sideBody.b)},Action::PickMatch,m.snippet,i);
         }
@@ -472,10 +495,11 @@ void App::sidebar(){
             if(row.t>=sideBody.b)break;
             if(row.b<sideBody.t)continue;
             auto &item=doc->chapters[i];
-            if(i==chosen || (item.page>=0 && highlight(row)))d.fill(row,i==chosen?c.focus:c.hover,7);
+            if(i==chosen || (item.page>=0 && highlight(row)))d.fill(row,i==chosen?c.focus:c.hover, ui::controlRadius);
+            if(i==chosen)d.fill(box(row.l,row.cy()-9,3,18),c.accent,1.5f);
             auto fg=i==chosen?c.accent:c.ink;
             d.text(item.title,{row.l+11+item.depth*11,row.t,row.r-43,row.b},13,fg,item.depth?400:600);
-            if(item.page>=0)d.text(to_wstring(item.page+1),{row.r-42,row.t,row.r-9,row.b},11.5f,i==chosen?c.accent:c.muted,400,Align::Right);
+            if(item.page>=0)d.text(to_wstring(item.page+1),{row.r-42,row.t,row.r-9,row.b},ui::caption,i==chosen?c.accent:c.muted,400,Align::Right);
             addHit({row.l,max(row.t,top),row.r,min(row.b,sideBody.b)},Action::PickPage,item.title,item.page,item.page>=0);
         }
     }else{
@@ -484,7 +508,7 @@ void App::sidebar(){
             Rect row=box(9,top+7+float(count++*52-sidebarY),sidebarW-23,46);
             if(row.t>=sideBody.b)break;
             if(row.b<sideBody.t)continue;
-            if(n==current || highlight(row))d.fill(row,n==current?c.focus:c.hover,7);
+            if(n==current || highlight(row))d.fill(row,n==current?c.focus:c.hover, ui::controlRadius);
             d.symbol(Icon::Marked,row.l+19,row.cy(),18,c.accent);
             wstring bmLabel;
             if(flowDoc()){
@@ -492,7 +516,7 @@ void App::sidebar(){
                 if(it!=flowMarks.end() && !it->label.empty())bmLabel=it->label;
             }
             if(!bmLabel.empty()){
-                d.text(L"第 "+to_wstring(n+1)+L" 页",box(row.l+37,row.t+5,row.width()-74,17),11.5f,n==current?c.accent:c.muted,600);
+                d.text(L"第 "+to_wstring(n+1)+L" 页",box(row.l+37,row.t+5,row.width()-74,17),ui::caption,n==current?c.accent:c.muted,600);
                 d.text(bmLabel,box(row.l+37,row.t+22,row.width()-74,19),12.f,c.ink,400);
             }else{
                 d.text(L"第 "+to_wstring(n+1)+L" 页",row.pad(37,0),13,c.ink,500);
@@ -627,7 +651,7 @@ void App::pageImage(int i,Rect r){
     if(problem!=EXR_OK && visible.height()>42){
         Rect badge=box(visible.cx()-min(185.f,visible.width()*.47f),visible.cy()-24,min(370.f,visible.width()*.94f),48);
         auto error=problem==EXR_LIMIT ? L"此区域过于复杂，请按 Ctrl 和减号缩小后重试。" : messageFor(problem);
-        d.fill(badge,0xffeee6,9);d.text(error,badge.pad(11,0),12.5f,0x94441f,500,Align::Center);
+        d.fill(badge,colors.dangerBg,ui::controlRadius);d.text(error,badge.pad(11,0),ui::caption,colors.danger,500,Align::Center);
     }
     textOverlay(i,r,layout.scale);
     if(!panMode && drag==Drag::None && viewport.has(mouse) && r.has(mouse) && popup==Popup::None){
@@ -647,12 +671,21 @@ void App::canvas(){
     d.fill(viewport,bgCanvas);d.clip(viewport);
     int last=current;
     if(flowPaged()){
-        Rect r=paperRect(current);
-        if(!novel)d.shadow(r,2,activeFlow.colors().isDark?2.f:1.f);
-        d.fill(r,bgPage);
-        d.clip(intersected(r,viewport));
-        pageImage(current,r);
-        d.releaseClip();
+        const int first=flowFirst();
+        last=flowLast();
+        for(int i=first;i<=last;++i){
+            Rect r=paperRect(i);
+            if(!novel)d.shadow(r,2,activeFlow.colors().isDark?2.f:1.f);
+            d.fill(r,bgPage);
+            d.clip(intersected(r,viewport));
+            pageImage(i,r);
+            d.releaseClip();
+        }
+        if(first!=last){
+            const auto r=paperRect(first);
+            d.line(viewport.cx(),r.t+activeFlow.marginV,viewport.cx(),r.b-activeFlow.marginV,
+                   activeFlow.colors().ink,1.f,.10f);
+        }
     }else if(fixedPaged()){
         int si=activeSpread();
         if(si>=0 && si<int(spreads.size())){
@@ -700,6 +733,9 @@ void App::canvas(){
             int si=activeSpread();
             if(si+1<int(spreads.size()))for(int p:spreads[si+1].pages)nearby.push_back(p);
             if(si>0)for(int p:spreads[si-1].pages)nearby.push_back(p);
+        }else if(facingFlow()){
+            const int first=flowFirst();
+            nearby={last+1,last+2,first-1,first-2};
         }else{
             nearby.push_back(last+1);
             nearby.push_back(visibleFirst());
@@ -731,7 +767,7 @@ void App::canvas(){
 }
 void App::hotkeys(Rect r){
     auto &c=colors;
-    d.text(L"键盘快捷键",box(r.l+25,r.t+12,220,36),19,c.ink,650);
+    d.text(L"键盘快捷键",box(r.l+25,r.t+12,220,36),ui::subtitle,c.ink,ui::strong);
     d.text(L"新增工具也可从工具栏图标或“更多”菜单打开",
            box(r.l+25,r.t+35,r.width()-90,20),11,c.muted,400,Align::Right);
     struct Entry {const wchar_t *name,*key;};
@@ -870,12 +906,17 @@ void App::paintPopup(){
         }
         bool showColorRow=(popup==Popup::Text && doc && selection.active);
         float extraTop=showColorRow?40.f:0.f;
-        float row=min(37.f,(H-74-extraTop)/max(1.f,float(choices.size())));
-        float height=float(choices.size())*row+12+extraTop;
+        // Keep all commands visible without shrinking rows below the normal target.
+        const bool split=popup==Popup::More && choices.size()*ui::target>H-76 && W>=680;
+        const size_t rows=split?(choices.size()+1)/2:choices.size();
+        const float columnWidth=split?316.f:width;
+        width=split?columnWidth*2:width;
+        float row=min(ui::controlHeight,(H-76-extraTop)/max(1.f,float(rows)));
+        float height=float(rows)*row+12+extraTop;
         float x=popup==Popup::More?W-width-15:popup==Popup::Zoom?popupAt.x-width/2:popupAt.x;
         float y=popup==Popup::Text?popupAt.y:52;
         auto panel=box(clamp(x,8.f,W-width-8),clamp(y,8.f,H-height-8),width,height);
-        popupRect=panel;d.shadow(panel,11,1.7f);d.fill(panel,c.popup,11);d.border(panel,c.border,11);
+        popupRect=panel;panelSurface(panel);
         y=panel.t+6;
         if(showColorRow){
             d.text(L"高亮",box(panel.l+14,y+2,36,30),12,c.muted,500);
@@ -890,17 +931,20 @@ void App::paintPopup(){
             d.fill(box(panel.l+12,y+35,panel.width()-24,1),c.border);
             y+=extraTop;
         }
-        for(auto &entry:choices){
-            menuRow(box(panel.l+6,y,panel.width()-12,row),entry.icon,entry.label,entry.key,entry.action,entry.arg,entry.enable);y+=row;
+        if(split)d.fill(box(panel.cx(),panel.t+12,1,height-24),c.border);
+        for(size_t i=0;i<choices.size();++i){
+            const auto &entry=choices[i];
+            float left=panel.l+6+(i>=rows?columnWidth:0);
+            menuRow(box(left,y+float(i%rows)*row,columnWidth-12,row),entry.icon,entry.label,entry.key,entry.action,entry.arg,entry.enable);
         }
         return;
     }
-    d.fill(box(0,0,W,H),0x172329,0,settings.dark?.6f:.32f);
+    dimBackground();
     float width=popup==Popup::Keys?690:popup==Popup::Properties?512:422;
     float height=popup==Popup::Keys?476:popup==Popup::Properties?384:popup==Popup::About?302:
                  popup==Popup::Password?243:popup==Popup::External?244:205;
     auto r=popupRect=box((W-width)/2,(H-height)/2,width,height);
-    d.shadow(r,16,2);d.fill(r,c.panel,16);d.border(r,c.border,16);
+    panelSurface(r,true);
     float x=r.l+26,y=r.t+22;
     if(popup==Popup::Keys)hotkeys(r);
     else if(popup==Popup::About){
@@ -911,7 +955,7 @@ void App::paintPopup(){
         d.text(L"核心阅读在本机离线完成，无需登录。",box(x,y+184,width-52,28),13,c.ink,400,Align::Center);
         action(box(r.cx()-53,r.b-58,106,36),L"知道了",Icon::None,Action::Cancel,true);
     }else if(popup==Popup::Properties && doc){
-        d.text(L"文档信息",box(x,y-5,270,33),19,c.ink,650);
+        d.text(L"文档信息",box(x,y-5,270,33),ui::subtitle,c.ink,ui::strong);
         auto &page=doc->pages[current];
         float top=y+51;
         auto row=[&](const wstring &name,const wstring &v){
@@ -925,24 +969,24 @@ void App::paintPopup(){
         row(L"当前页面",to_wstring(int(page.width+.5))+L" × "+to_wstring(int(page.height+.5))+L" pt");
         row(L"文档权限",doc->locked?((doc->canCopy?wstring(L"可复制"):wstring(L"限制复制"))+L" · "+(doc->canAnnotate?L"可批注":L"限制批注")):L"未加密");
         if(flowDoc())d.text(L"流式排版  ·  "+wstring(doc->rtl?L"RTL":L"LTR")+L"  ·  字号 "+to_wstring(int(activeFlow.fontSize+.5f))+L" px",
-                            box(x,r.b-66,width-52,20),11.5f,c.accent);
-        d.text(L"EXReader SDK "+fromUTF8(exr_version())+L"   ·   按需读取",box(x,r.b-47,width-52,27),11.5f,c.muted);
+                            box(x,r.b-66,width-52,20),ui::caption,c.accent);
+        d.text(L"EXReader SDK "+fromUTF8(exr_version())+L"   ·   按需读取",box(x,r.b-47,width-52,27),ui::caption,c.muted);
     }else{
         bool password=popup==Popup::Password;
         bool ext=popup==Popup::External;
         bool forget=popup==Popup::Forget;
         wstring title=password?L"请输入文档密码":ext?L"在浏览器中打开链接？":forget?L"移除这条记录？":
                       markedForDeletion==-2?L"关闭阅读记录？":L"清空阅读记录？";
-        d.text(title,box(x,y-3,width-79,32),18,c.ink,650);
+        d.text(title,box(x,y-3,width-79,32), ui::subtitle, c.ink, ui::strong);
         if(password){
             d.text(opening.filename().wstring(),box(x,y+34,width-52,27),13,c.muted);
             auto field=box(x,y+72,width-52,41);
-            d.fill(field,c.panel,7);d.border(field,wrongPass?c.accent:c.hint,7,1.2f);
+            fieldSurface(field,editSelection==int(Edit::Password),wrongPass);
             d.symbol(Icon::Lock,field.l+19,field.cy(),17,c.muted);
             passwordEdit={field.l+36,field.t+8,field.r-45,field.b-6};
             addHit(passwordEdit,Action::Password);
             control(box(field.r-38,field.t+4,33,33),reveal?Icon::EyeOff:Icon::Eye,Action::Reveal,reveal?L"隐藏密码":L"显示密码",false,true,0,18);
-            d.text(wrongPass?L"密码不正确，请重试。":L"密码仅用于本次打开。",box(x,y+119,width-52,26),12,wrongPass?c.accent:c.muted);
+            d.text(wrongPass?L"密码不正确，请重试。":L"密码仅用于本次打开。",box(x,y+119,width-52,26),12,wrongPass?c.danger:c.muted);
         }else if(ext){
             d.text(L"即将离开本地阅读器，请先核对链接地址。",box(x,y+34,width-50,32),13,c.muted);
             d.fill(box(x,y+74,width-52,50),c.hover,7);
@@ -963,10 +1007,10 @@ void App::paintPopup(){
 void App::notification(){
     if(!busy && (infoTip.empty() || GetTickCount64()>noticeUntil))return;
     auto text=busy ? L"正在打开 "+oneLine(opening.filename().wstring(),42)+L"…":infoTip;
-    float w=min(W-44,d.measure(text,13,500)+42);
+    float w=min(W-44,d.measure(text,ui::body,ui::regular)+42);
     auto r=box((W-w)/2,H-98,w,42);
-    d.shadow(r,9);d.fill(r,settings.dark?0xf7efe4:0x27323c,9,.97f);
-    d.text(text,r.pad(15,0),13,settings.dark?0x1a2025:white,500,Align::Center);
+    d.shadow(r,ui::overlayRadius);d.fill(r,colors.ink,ui::overlayRadius,.97f);
+    d.text(text,r.pad(15,0),ui::body,colors.panel,ui::regular,Align::Center);
 }
 void App::hint(){
     if(!tipReady || drag!=Drag::None || busy || down.act!=Action::None)return;
@@ -979,7 +1023,8 @@ void App::hint(){
     float w=min(W-22,min(475.f,d.measure(s,12)+22));
     float y=mouse.y+21;if(y>H-38)y=mouse.y-39;
     auto r=box(clamp(mouse.x-w/2,8.f,W-w-8),y,w,30);
-    d.shadow(r,6);d.fill(r,0x202831,6,.96f);d.text(s,r.pad(10,0),12,white,400,Align::Center);
+    d.shadow(r,ui::controlRadius);d.fill(r,colors.ink,ui::controlRadius,.97f);
+    d.text(s,r.pad(10,0),ui::caption,colors.panel,ui::regular,Align::Center);
 }
 void App::paint(){
     if(!ready || W<1 || H<1 || !d.ready())return;

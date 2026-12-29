@@ -136,6 +136,11 @@ struct Paper {
     // Reflowable page source range (normalized UTF-8 bytes in part); unused for fixed docs.
     int part=-1;
     size_t textStart=0,textEnd=0;
+    unsigned image=0;
+    // Images sharing a page can have nonconsecutive source ordinals.
+    vector<unsigned> otherImages{};
+    TextPos startPos() const {return {part,textStart,image};}
+    bool contains(TextPos pos) const {return pos.matches(part,textStart,textEnd,image,otherImages);}
     float w(int rotation) const { return float(rotation%2 ? height : width); }
     float h(int rotation) const { return float(rotation%2 ? width : height); }
     // Render and hit-test in the same already-cropped, unit-scale viewport.
@@ -177,6 +182,8 @@ struct PageText {
     wstring plain;
     vector<Glyph> glyphs;
     vector<Link> links;
+    // Projected whitespace skipped by the line breaker before the next page.
+    wstring separatorAfter;
     size_t memory() const;
     int nearest(Point p,bool exact) const;
     Range word(int glyph) const;

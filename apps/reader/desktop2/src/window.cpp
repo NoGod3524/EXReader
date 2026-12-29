@@ -118,7 +118,8 @@ void App::resize(int width,int height,float scale){
         if(flowDoc()){
             if(novelFlow())activeFlow=activeStyle();
             auto next=currentFlowParams();
-            if(!next.sameLayout(doc->flowParams))scheduleRelayout(false,false);
+            // The in-flight layout can differ even when the window returns to its original size.
+            if(reflowing || !next.sameLayout(doc->flowParams))scheduleRelayout(false,false);
         }
     }
     redraw();
@@ -314,7 +315,7 @@ void App::fontEdits(){
     if(editBrush)DeleteObject(editBrush);
     auto c=colors.panel;
     editBrush=CreateSolidBrush(RGB(c>>16,(c>>8)&255,c&255));
-    editFont=CreateFontW(-int(13.5f*dpi+.5f),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+    editFont=CreateFontW(-int(ui::body*dpi+.5f),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
                          OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
     for(auto w:edits)SendMessageW(w,WM_SETFONT,WPARAM(editFont),TRUE);
     if(old)DeleteObject(old);
@@ -525,12 +526,10 @@ void App::doAction(Action a,int arg){
         }break;
     case Action::Sidebar:toggleSide();break;
     case Action::Prev:
-        if(fixedDoc())stepSpread(isRTL()?1:-1);
-        else jump(current+(isRTL()?1:-1),false);
+        stepSpread(isRTL()?1:-1);
         break;
     case Action::Next:
-        if(fixedDoc())stepSpread(isRTL()?-1:1);
-        else jump(current+(isRTL()?-1:1),false);
+        stepSpread(isRTL()?-1:1);
         break;
     case Action::Page:requestEdit(Edit::Page);break;
     case Action::ZoomIn:zoomBy(1,center());break;
@@ -727,12 +726,10 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
     case VK_F3:if(tab!=Tab::Search)beginSearch();else goMatch(activeMatch+(shift?-1:1));break;
     case VK_F4:toggleSide();break;
     case VK_LEFT:
-        if(fixedDoc())stepSpread(isRTL()?1:-1);
-        else jump(current-1,false);
+        stepSpread(isRTL()?1:-1);
         break;
     case VK_RIGHT:
-        if(fixedDoc())stepSpread(isRTL()?-1:1);
-        else jump(current+1,false);
+        stepSpread(isRTL()?-1:1);
         break;
     case VK_HOME:jump(0);break;
     case VK_END:jump(doc->total()-1);break;
@@ -775,7 +772,7 @@ void App::wheel(float n,bool horizontal){
         }
         if(visibleSidebar && mouse.x<sidebarW){adjustSide(-n*83);return;}
         if(flowPaged() && !horizontal){
-            if(int turn=wheelTurn(n))jump(current-turn,false);
+            if(int turn=wheelTurn(n))stepSpread(-turn);
             return;
         }
         if(fixedPaged() && !horizontal){

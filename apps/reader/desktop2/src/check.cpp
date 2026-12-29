@@ -570,8 +570,86 @@ void App::checkLibrary(const fs::path &out,const fs::path &fixtures,const std::f
     shelf.toggleTheme();shelf.shot(out/"02-shelf-dark.png");
     shelf.resize(1698,1062,1.5f);shelf.shot(out/"02-shelf-high-dpi.png");
     shelf.toggleTheme();shelf.resize(810,520,1);shelf.shot(out/"02-shelf-narrow.png");
-    check(shelf.libBody.t+4.f+shelf.libCardH<=shelf.libBody.b+0.5f,
+    check(shelf.libBody.t+8.f+shelf.libCardH<=shelf.libBody.b+0.5f,
           "810x520 short narrow shelf fits complete first row metadata above footer");
+
+    // With long user-defined facets the active filter and reset must stay reachable.
+    shelf.resize(980,640,1);shelf.shot(out/"02-shelf-medium.png");
+    const auto originalQuery=shelf.libQuery;
+    const auto initialFocus=shelf.focusedBookId;
+    shelf.libQuery.filter=LibraryFilter::Series;
+    shelf.libQuery.activeSeries=L"城市与自然 · 世界建筑和景观设计的双语长篇图文典藏版";
+    shelf.refreshLibraryView(true);
+    bool reachable=true;
+    for(int width:{770,810,919,920,1007,1008,1336,1920}){
+        for(int height:{520,560,580,838}){
+            shelf.resize(width,height,1);shelf.paint();
+            int filters=0,facets=0,resets=0;
+            for(const auto &h:shelf.hits){
+                if(h.act==Action::LibFilterSet)++filters;
+                else if(h.act==Action::LibSeriesMenu || h.act==Action::LibTagMenu)++facets;
+                else if(h.act==Action::LibClearFilter)++resets;
+                else continue;
+                const auto at=shelf.hit({h.rect.cx(),h.rect.cy()});
+                reachable=reachable && at.act==h.act && at.arg==h.arg && h.rect.l>=0 &&
+                    h.rect.r<=shelf.W && h.rect.b<=shelf.H-32 && h.rect.height()>=32;
+                for(const auto &other:shelf.hits)
+                    if(&other!=&h && other.rect.intersects(h.rect))reachable=false;
+            }
+            reachable=reachable && filters==5 && facets==2 && resets==2;
+        }
+    }
+    check(reachable,"shelf layout keeps five statuses, both facets and reset reachable at 32 sizes");
+    shelf.resize(810,520,1);shelf.shot(out/"02-shelf-long-filter.png");
+    const auto originalMouse=shelf.mouse;
+    auto clickCommand=[&](Action action){
+        shelf.paint();
+        Rect trigger{};
+        for(const auto &h:shelf.hits)if(h.act==action){trigger=h.rect;break;}
+        if(trigger.width()>0){
+            Point point{trigger.cx(),trigger.cy()};
+            shelf.press(point,1);shelf.release(point,1);
+        }
+        return trigger;
+    };
+    check(clickCommand(Action::LibClearFilter).width()>0 && shelf.libResults.size()==shelf.library.items.size(),
+          "shelf reset restores all books");
+    shelf.libQuery.search=L"Sample EPUB";shelf.refreshLibraryView(true);
+    check(clickCommand(Action::LibSearchClear).width()>0 && shelf.libQuery.search.empty() &&
+          shelf.libResults.size()==shelf.library.items.size(),"clear button wins over the search field");
+    shelf.libQuery=originalQuery;shelf.refreshLibraryView(true);
+    auto menuFits=[&](Action action,Popup kind,bool side){
+        const auto trigger=clickCommand(action);
+        if(trigger.width()<=0)return false;
+        shelf.paint();
+        const auto panel=shelf.popupRect;
+        const bool fits=shelf.popup==kind && panel.l>=0 && panel.t>=0 &&
+            panel.r<=shelf.W && panel.b<=shelf.H &&
+            (side?panel.l>=trigger.r:panel.t>=trigger.b);
+        shelf.setPopup(Popup::None);
+        return fits;
+    };
+    check(menuFits(Action::ImportMenu,Popup::Import,false) &&
+          menuFits(Action::LibSortMenu,Popup::Sort,false),
+          "compact import and sort menus open below the actual controls");
+    shelf.resize(1336,838,1);
+    check(menuFits(Action::LibSeriesMenu,Popup::SeriesMenu,true) &&
+          menuFits(Action::LibTagMenu,Popup::TagMenu,true),
+          "wide shelf menus open beside the filter pane");
+    shelf.mouse=originalMouse;
+    shelf.resize(810,520,1);
+    shelf.paint();
+    if(!shelf.libResults.empty()){
+        shelf.key(VK_END,false,false,false);
+        shelf.paint();
+        bool visible=false;
+        for(const auto &h:shelf.hits)
+            if(h.act==Action::LibBookMenu && h.arg==shelf.libResults.back() && h.rect.b<=shelf.libBody.b)
+                visible=true;
+        check(visible && shelf.focusedBookId==shelf.library.items[shelf.libResults.back()].id,
+              "keyboard navigation exposes the final book and its menu above the footer");
+    }
+    shelf.focusedBookId=initialFocus;shelf.refreshLibraryView(true);
 
     // Filtered & searched view
     shelf.resize(1336,838,1);
@@ -702,6 +780,12 @@ void App::checkLibrary(const fs::path &out,const fs::path &fixtures,const std::f
         }
     }
     check(noOverlap,"no library header or toolbar hit-box overlap across six widths");
+
+    shelf.libQuery={};shelf.libQuery.search=L"EXReader 阅读指南";
+    shelf.refreshLibraryView(true);
+    check(clickCommand(Action::LibBookOpen).width()>0 && shelf.settle(15000) &&
+          shelf.doc && shelf.doc->path==pGuide,"clicking the filtered cover opens the selected book");
+    if(shelf.doc){shelf.closeBook();shelf.settle(10000);}
 
     // Clean up temporary sample copies while keeping report & screenshots.
     std::error_code rmEc;fs::remove_all(libState/L"samples",rmEc);

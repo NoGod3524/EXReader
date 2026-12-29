@@ -484,10 +484,108 @@ static void trim_images(exr_layout *l, size_t target) {
   l->image_count = kept;
 }
 
-exr_status exr_layout_image_asset(const exr_document *doc,exr_layout *l,
-                                    const exr_layout_config *config,size_t resource,
-                                    const exr_bitmap **bitmap,exr_error *e) {
+static const size_t decoded_image_limit = 64u * 1024u * 1024u;
+
+typedef struct {
+  flow *f;
+  const exr_style *style;
+  size_t node;
+  float width;
+} image_placement;
+
+/* Use the same logical dimensions for a header, a decoded image and the
+   fallback box. Only the final placement advances the flow cursor. */
+static int image_geometry(const image_placement *placement, size_t resource,
+                          const exr_bitmap *bitmap, float *out_width, float *out_height) {
+  const flow *f = placement->f;
+  const exr_style *s = placement->style;
+  float width = placement->width;
+  float w = bitmap ? (float)bitmap->width : 160;
+  float h = bitmap ? (float)bitmap->height : 80;
+  float scale = 1, room;
+  if (f->writing_mode != EXR_WRITING_HORIZONTAL_TB) { float swap = w; w = h; h = swap; }
+  if (s->width.value >= 0)
+    scale = used(s->width, width) / w;
+  if (s->height.value >= 0) {
+    float by_height = used(s->height, exr_flow_room(f)) / h;
+    scale = s->width.value >= 0 ? fminf(scale, by_height) : by_height;
+  }
+  /* A missing resource has no intrinsic aspect ratio. Do not turn a lone
+     print-sized width or height into a page of synthetic placeholder. */
+  if (!bitmap && resource == SIZE_MAX && ((s->width.value >= 0) != (s->height.value >= 0)))
+    scale = fminf(scale, 1);
+  w *= scale;
+  h *= scale;
+  if (w <= 0 || h <= 0)
+    return 0;
+  room = exr_flow_room(f);
+  if (f->paginate && !f->force_break && f->layout->page_count &&
+      !f->layout->pages[f->layout->page_count - 1].line_count) {
+    size_t i;
+    int has_image = 0;
+    for (i = f->layout->box_count; i > 0; i--) {
+      const exr_box *box = &f->layout->boxes[i - 1];
+      if (box->page == f->layout->page_count - 1 && box->kind == EXR_BOX_IMAGE) {
+        has_image = 1;
+        break;
+      }
+    }
+    /* A leading margin must not push an otherwise empty cover to a new page. */
+    if (!has_image && exr_flow_bottom(f) > f->y)
+      room = fminf(room, exr_flow_bottom(f) - f->y);
+  }
+  scale = fminf(1, fminf(width / w, room / h));
+  if (s->max_width.value >= 0)
+    scale = fminf(scale, used(s->max_width, width) / w);
+  if (s->max_height.value >= 0)
+    scale = fminf(scale, used(s->max_height, exr_flow_room(f)) / h);
+  *out_width = w * scale;
+  *out_height = h * scale;
+  return 1;
+}
+
+static int can_pause_image(const flow *f) {
+  return f->paginate && f->page_limit && f->layout->page_count >= (size_t)f->page_limit &&
+         !f->force_break && !f->fixed_layout && !f->intrinsic && !f->measure_height &&
+         !f->context_depth && !f->unit_depth && !f->fragment_probe && !f->plan_probe &&
+         !f->auto_probe && f->y > exr_flow_top(f) &&
+         (f->layout->line_count || f->layout->box_count);
+}
+
+static float image_overflow_height(const image_placement *placement, size_t resource,
+                                   const exr_bitmap *bitmap) {
+  const flow *f = placement->f;
+  float w, h;
+  if (!image_geometry(placement, resource, bitmap, &w, &h) || !(w > 0 && h > 0))
+    return 0;
+  return h <= exr_flow_room(f) + 0.01f && f->y + h > exr_flow_bottom(f) ? h : 0;
+}
+
+static exr_status pause_image(const image_placement *placement, size_t resource,
+                              const exr_bitmap *bitmap, int header_only) {
+  flow *f = placement->f;
+  float h = image_overflow_height(placement, resource, bitmap);
+  /* A valid header can still have damaged pixels. If the fallback could fit,
+     wait for the decoder to decide which dimensions apply. */
+  if (!h || (header_only && !image_overflow_height(placement, resource, NULL)))
+    return EXR_OK;
+  return exr_flow_page(f, h, exr_doc_node(f->doc, placement->node).start);
+}
+
+static int probe_image_size(const void *data, size_t size, exr_bitmap *header) {
+  /* Only single-image formats whose decoder uses the same dimensions. */
+  if (!(size >= 8 && !memcmp(data, "\x89PNG\r\n\x1a\n", 8)) &&
+      !(size >= 3 && !memcmp(data, "\xff\xd8\xff", 3)) &&
+      !(size >= 14 && !memcmp(data, "BM", 2))) return 0;
+  return exr_image_page_dimensions(data, size, 0, &header->width, &header->height, NULL) == EXR_OK;
+}
+
+static exr_status load_image_asset(const exr_document *doc, exr_layout *l,
+                                   const exr_layout_config *config, size_t resource,
+                                   const exr_bitmap **bitmap, const image_placement *placement,
+                                   exr_error *e) {
   size_t i,size; void *data=NULL; exr_bitmap decoded={0}; exr_status status;
+  int may_pause;
   *bitmap=NULL;
   if(resource>=doc->resource_count) return exr_fail(e,EXR_ARGUMENT,"Invalid image resource");
   for (i = 0; i < l->image_count; i++)
@@ -500,6 +598,15 @@ exr_status exr_layout_image_asset(const exr_document *doc,exr_layout *l,
      compressed resource, decoder scratch and full RGBA allocation. */
   trim_images(l, 8u * 1024u * 1024u);
   status = exr_document_resource(doc, resource, &data, &size, e);
+  may_pause = placement && !config->decode_image && l->image_bytes && can_pause_image(placement->f);
+  if (status == EXR_OK && may_pause) {
+    exr_bitmap header = {0};
+    if (probe_image_size(data, size, &header) &&
+        (size_t)header.width * header.height * 4 > decoded_image_limit - l->image_bytes) {
+      status = pause_image(placement, resource, &header, 1);
+      if (status != EXR_OK) { exr_free(data); return status; }
+    }
+  }
   if (status == EXR_OK && config->decode_image) {
     exr_bitmap supplied = {0};
     size_t row;
@@ -533,8 +640,14 @@ exr_status exr_layout_image_asset(const exr_document *doc,exr_layout *l,
     return exr_fail(e,status,"Image decoding failed");
   }
   size = (size_t)decoded.stride * decoded.height;
-  if (size <= 64u * 1024u * 1024u) trim_images(l, 64u * 1024u * 1024u - size);
-  if (size > 64 * 1024 * 1024 - l->image_bytes ||
+  if (size <= decoded_image_limit) trim_images(l, decoded_image_limit - size);
+  if (size > decoded_image_limit - l->image_bytes && may_pause) {
+    /* The decoded dimensions are authoritative. Never retain a speculative
+       image in the page cache when the next page must place it instead. */
+    status = pause_image(placement, resource, &decoded, 0);
+    if (status != EXR_OK) { exr_bitmap_free(&decoded); return status; }
+  }
+  if (size > decoded_image_limit - l->image_bytes ||
       !exr_grow((void **)&l->images, &l->image_cap, l->image_count + 1, sizeof(*l->images))) {
     exr_bitmap_free(&decoded);
     return exr_fail(e,EXR_LIMIT,"Decoded image cache exceeds 64 MiB");
@@ -552,21 +665,27 @@ exr_status exr_layout_image_asset(const exr_document *doc,exr_layout *l,
   l->image_bytes += size;
   return EXR_OK;
 }
-static exr_status image_asset(flow *f, size_t node, size_t *resource, const exr_bitmap **bitmap) {
+exr_status exr_layout_image_asset(const exr_document *doc, exr_layout *l,
+                                  const exr_layout_config *config, size_t resource,
+                                  const exr_bitmap **bitmap, exr_error *e) {
+  return load_image_asset(doc, l, config, resource, bitmap, NULL, e);
+}
+static exr_status image_asset(const image_placement *placement, size_t *resource, const exr_bitmap **bitmap) {
+  flow *f = placement->f;
+  size_t node = placement->node;
   size_t target;
   exr_error ignored = {0};
   exr_status status;
   const exr_node *n = (const exr_node[]){exr_doc_node(f->doc,node)};
-  const char *src = exr_node_attribute(n, "src");
+  const char *src = exr_image_uri(n);
   *bitmap = NULL;
   *resource = SIZE_MAX;
-  if (!src)
-    src = exr_node_attribute(n, "http://www.w3.org/1999/xlink|href");
   if (!src ||
       exr_document_resolve(f->doc, n->chapter, src, resource, &target, &ignored) != EXR_OK ||
       *resource == SIZE_MAX)
     return EXR_OK;
-  status=exr_layout_image_asset(f->doc,f->assets,f->config,*resource,bitmap,&ignored);
+  status=load_image_asset(f->doc,f->assets,f->config,*resource,bitmap,placement,&ignored);
+  if(status==EXR_PAUSE) return status;
   if(status==EXR_FORMAT) return EXR_OK;
   return status==EXR_OK ? EXR_OK : fail(f,status,ignored.message[0] ? ignored.message : "Image decoding failed");
 }
@@ -583,50 +702,16 @@ exr_status exr_flow_image(flow *f, size_t node, float x, float width) {
     if(logical.max_width.value>=0) logical.max_width=(exr_length){width,0};
   }
   const exr_style *s = &logical;
+  image_placement placement = {f, s, node, width};
   const exr_bitmap *bitmap;
   size_t resource;
-  float w, h, scale, room;
+  float w, h;
   exr_box *b;
-  exr_status status = image_asset(f, node, &resource, &bitmap);
+  exr_status status = image_asset(&placement, &resource, &bitmap);
   if (status != EXR_OK)
     return status;
-  w = bitmap ? (float)bitmap->width : 160;
-  h = bitmap ? (float)bitmap->height : 80;
-  if (f->writing_mode != EXR_WRITING_HORIZONTAL_TB) { float swap = w; w = h; h = swap; }
-  scale = 1;
-  if (s->width.value >= 0)
-    scale = used(s->width, width) / w;
-  if (s->height.value >= 0) {
-    float by_height = used(s->height, exr_flow_room(f)) / h;
-    scale = s->width.value >= 0 ? fminf(scale, by_height) : by_height;
-  }
-  w *= scale;
-  h *= scale;
-  if (w <= 0 || h <= 0)
+  if (!image_geometry(&placement, resource, bitmap, &w, &h))
     return EXR_OK;
-  room = exr_flow_room(f);
-  if (f->paginate && !f->force_break && f->layout->page_count &&
-      !f->layout->pages[f->layout->page_count - 1].line_count) {
-    size_t i;
-    int has_image = 0;
-    for (i = f->layout->box_count; i > 0; i--) {
-      const exr_box *box = &f->layout->boxes[i - 1];
-      if (box->page == f->layout->page_count - 1 && box->kind == EXR_BOX_IMAGE) {
-        has_image = 1;
-        break;
-      }
-    }
-    /* A leading margin must not push an otherwise empty cover to a new page. */
-    if (!has_image && exr_flow_bottom(f) > f->y)
-      room = fminf(room, exr_flow_bottom(f) - f->y);
-  }
-  scale = fminf(1, fminf(width / w, room / h));
-  if (s->max_width.value >= 0)
-    scale = fminf(scale, used(s->max_width, width) / w);
-  if (s->max_height.value >= 0)
-    scale = fminf(scale, used(s->max_height, exr_flow_room(f)) / h);
-  w *= scale;
-  h *= scale;
   status = exr_flow_page(f, h, exr_doc_node(f->doc,node).start);
   if (status != EXR_OK)
     return status;

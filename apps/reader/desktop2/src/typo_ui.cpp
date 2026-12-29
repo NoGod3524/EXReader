@@ -18,8 +18,8 @@ wstring fmt2(float v) {
 
 void App::toolbarFlow() {
     auto &c = colors;
-    d.fill(box(0, 0, W, 56), c.panel);
-    d.fill(box(0, 55, W, 1), c.border);
+    d.fill(box(0, 0, W, ui::toolbar), c.panel);
+    d.fill(box(0, ui::toolbar-1, W, 1), c.border);
     auto button = [&](float x, Icon icon, Action a, const wstring &tip, bool selected = false, bool enabled = true) {
         control(box(x, 10, 36, 36), icon, a, tip, selected, enabled);
     };
@@ -56,6 +56,7 @@ void App::toolbarFlow() {
         d.text(title, box(154, 7, start - 171, 42), 13, c.ink, 600);
         addHit(box(150, 7, start - 165, 42), Action::Properties, doc->path.filename().wstring());
     }
+    d.fill(box(start, 10, 184, 36), c.side, ui::controlRadius);
     float x = start;
     button(x, Icon::Prev, Action::Prev, doc->rtl ? L"下一页  ←" : L"上一页  ←", false,
            doc->rtl ? (current + 1 < doc->total()) : (current > 0));
@@ -63,10 +64,9 @@ void App::toolbarFlow() {
     button(x, Icon::Next, Action::Next, doc->rtl ? L"上一页  →" : L"下一页  →", false,
            doc->rtl ? (current > 0) : (current + 1 < doc->total()));
     x += 42;
-    pageEdit = box(x, 13, 48, 30);
-    d.fill(pageEdit, c.side, 6);
-    d.border(pageEdit, editSelection == 0 ? c.accent : c.border, 6);
-    if (testing || editSelection != 0) d.text(to_wstring(current + 1), pageEdit, 13, c.ink, 600, Align::Center);
+    pageEdit = box(x, 12, 48, 32);
+    fieldSurface(pageEdit,editSelection==0);
+    if (testing || editSelection != 0) d.text(to_wstring(current + 1), pageEdit, ui::body, c.ink, ui::strong, Align::Center);
     addHit(pageEdit, Action::Page, L"跳转页码  Ctrl + G");
     x += 53;
     d.text(L"/  " + to_wstring(doc->total()), box(x, 10, 56, 36), 13, c.muted);
@@ -187,22 +187,21 @@ void App::paintTypographyPopup() {
     const float py = 56.f;
     Rect panel = popupRect = box(px, py, panelW, panelH);
 
-    d.shadow(panel, 13, 1.8f);
-    d.fill(panel, c.popup, 13);
-    d.border(panel, c.border, 13);
+    panelSurface(panel);
 
     // Header: Title + Scope toggle (全局 / 本书) + Close
-    d.text(L"阅读排版", box(panel.l + 18, panel.t + 8, 96, 32), 15.5f, c.ink, 650);
-    Rect scopeTrack = box(panel.r - 156, panel.t + 10, 108, 28);
-    d.fill(scopeTrack, c.hover, 7);
+    d.text(L"阅读排版", box(panel.l + 18, panel.t + 8, 96, 32), 16, c.ink, ui::strong);
+    Rect scopeTrack = box(panel.r - 156, panel.t + 6, 108, 36);
+    d.fill(scopeTrack, c.side, ui::controlRadius);
     for (int i = 0; i < 2; ++i) {
-        Rect seg = box(scopeTrack.l + 2 + i * 52, scopeTrack.t + 2, 52, 24);
+        Rect seg = box(scopeTrack.l + 2 + i * 52, scopeTrack.t + 2, 52, ui::target);
         bool on = (i == 1) == typoScopeBook;
-        if (on) d.fill(seg, c.panel, 5);
+        if (on || highlight(seg)) d.fill(seg, on ? c.focus : c.hover, ui::controlRadius);
+        if (on) d.fill(box(seg.cx()-12, seg.b-2, 24, 2), c.accent, 1);
         d.text(i == 0 ? L"全局" : L"本书", seg, 12, on ? c.accent : c.muted, on ? 650 : 500, Align::Center);
         addHit(seg, Action::TypoScope, i == 0 ? L"修改全局默认排版" : L"仅为当前书籍保存独立排版", i);
     }
-    control(box(panel.r - 40, panel.t + 10, 28, 28), Icon::Close, Action::Cancel, L"关闭  Esc", false, true, 0, 16);
+    control(box(panel.r - 40, panel.t + 8, ui::target, ui::target), Icon::Close, Action::Cancel, L"关闭  Esc", false, true, 0, 16);
     d.fill(box(panel.l + 12, panel.t + 44, panel.width() - 24, 1), c.border);
 
     // Scrollable body
@@ -217,7 +216,7 @@ void App::paintTypographyPopup() {
     float y = body.t + 8.f - float(typoScrollY);
 
     auto sectionLabel = [&](const wstring &label) {
-        d.text(label, box(lx, y, cw, 18), 11.f, c.muted, 600);
+        d.text(label, box(lx, y, cw, 18), ui::caption, c.muted, 600);
         y += 20.f;
     };
 
@@ -233,8 +232,8 @@ void App::paintTypographyPopup() {
             Rect r = box(lx + i * (segW + 6.f), y, segW, 30);
             bool on = (i == 0 && activeFlow.mode == FlowMode::Scroll) ||
                       (i == 1 && activeFlow.mode == FlowMode::Paged);
-            d.fill(r, on ? c.focus : c.side, 7);
-            d.border(r, on ? c.accent : c.border, 7, on ? 1.2f : 1.f);
+            d.fill(r, on ? c.focus : c.side, ui::controlRadius);
+            d.border(r, on ? c.accent : c.border, ui::controlRadius, on ? 1.2f : 1.f);
             d.symbol(i == 0 ? Icon::ScrollMode : Icon::PagedMode, r.l + 24, r.cy(), 14.5f, on ? c.accent : c.muted);
             d.text(i == 0 ? L"滚动阅读" : L"翻页阅读", box(r.l + 40, r.t, r.width() - 48, r.height()),
                    12.f, on ? c.accent : c.ink, on ? 650 : 500, Align::Center);
@@ -256,8 +255,8 @@ void App::paintTypographyPopup() {
             auto tc = themePalette(t, activeFlow.customBg, activeFlow.customInk);
             Rect card = box(lx + i * (swW + gap), y, swW, 44);
             bool on = activeFlow.theme == t;
-            d.fill(card, tc.bg, 8);
-            d.border(card, on ? c.accent : c.border, 8, on ? 2.f : 1.f);
+            d.fill(card, tc.bg, ui::overlayRadius);
+            d.border(card, on ? c.accent : c.border, ui::overlayRadius, on ? 2.f : 1.f);
             d.text(L"Aa", box(card.l, card.t + 4, card.width(), 20), 13.5f, tc.ink, 700, Align::Center);
             d.text(tc.name, box(card.l, card.t + 23, card.width(), 17), 10.5f, tc.muted, 500, Align::Center);
             if (card.intersects(body)) addHit(clipHit(card), Action::TypoTheme, tc.name, int(t));
@@ -276,9 +275,8 @@ void App::paintTypographyPopup() {
         d.fill(bgChip, activeFlow.customBg, 3);
         d.border(bgChip, c.border, 3);
         customBgEdit = box(lx + 58, y + 7, max(62.f, half - 22.f), 26);
-        d.fill(customBgEdit, c.panel, 5);
-        d.border(customBgEdit, editSelection == int(Edit::CustomBg) ? c.accent : c.border, 5);
-        if (testing) d.text(formatHexColor(activeFlow.customBg), customBgEdit.pad(4, 0), 11.5f, c.ink);
+        fieldSurface(customBgEdit,editSelection==int(Edit::CustomBg));
+        if (testing) d.text(formatHexColor(activeFlow.customBg), customBgEdit.pad(4, 0), ui::caption, c.ink);
         if (customBgEdit.intersects(body)) addHit(clipHit(customBgEdit), Action::TypoCustomBg, L"输入背景色 #RRGGBB");
 
         float ix = lx + cw * .5f + 2.f;
@@ -287,9 +285,8 @@ void App::paintTypographyPopup() {
         d.fill(inkChip, activeFlow.customInk, 3);
         d.border(inkChip, c.border, 3);
         customInkEdit = box(ix + 50, y + 7, max(62.f, half - 22.f), 26);
-        d.fill(customInkEdit, c.panel, 5);
-        d.border(customInkEdit, editSelection == int(Edit::CustomInk) ? c.accent : c.border, 5);
-        if (testing) d.text(formatHexColor(activeFlow.customInk), customInkEdit.pad(4, 0), 11.5f, c.ink);
+        fieldSurface(customInkEdit,editSelection==int(Edit::CustomInk));
+        if (testing) d.text(formatHexColor(activeFlow.customInk), customInkEdit.pad(4, 0), ui::caption, c.ink);
         if (customInkEdit.intersects(body)) addHit(clipHit(customInkEdit), Action::TypoCustomInk, L"输入文字色 #RRGGBB");
 
         double ratio = contrastRatio(activeFlow.customBg, activeFlow.customInk);
@@ -301,7 +298,7 @@ void App::paintTypographyPopup() {
         Rect applyBtn = box(lx + cw - 62, y + 36, 54, 21);
         d.fill(applyBtn, highlight(applyBtn) ? c.focus : c.panel, 5);
         d.border(applyBtn, c.border, 5);
-        d.text(L"应用", applyBtn, 11.5f, c.accent, 600, Align::Center);
+        d.text(L"应用", applyBtn, ui::caption, c.accent, 600, Align::Center);
         if (applyBtn.intersects(body)) addHit(clipHit(applyBtn), Action::TypoApplyCustom, L"应用自定义颜色");
         y += 70.f;
     }
@@ -310,8 +307,8 @@ void App::paintTypographyPopup() {
     sectionLabel(L"字体选择（自动回退补齐缺字）");
     auto fontRow = [&](const wstring &label, const wstring &value, int which) {
         Rect r = box(lx, y, cw, 30);
-        d.fill(r, highlight(r) ? c.hover : c.side, 7);
-        d.border(r, c.border, 7);
+        d.fill(r, highlight(r) ? c.hover : c.side, ui::controlRadius);
+        d.border(r, c.border, ui::controlRadius);
         d.text(label, box(r.l + 11, r.t, 64, r.height()), 12.f, c.muted);
         d.text(value, box(r.l + 76, r.t, r.width() - 104, r.height()), 12.f, c.ink, 500, Align::Right);
         d.symbol(Icon::Down, r.r - 16, r.cy(), 12, c.muted);
@@ -382,12 +379,12 @@ void App::paintTypographyPopup() {
 
     auto toggleRow = [&](const wstring &label, const wstring &hint, bool on, Action a) {
         Rect r = box(lx, y, cw, 32);
-        if (highlight(r)) d.fill(r, c.hover, 7);
+        if (highlight(r)) d.fill(r, c.hover, ui::controlRadius);
         d.text(label, box(r.l + 2, r.t + 1, cw - 62, 17), 12.f, c.ink, 500);
-        d.text(hint, box(r.l + 2, r.t + 17, cw - 62, 14), 10.2f, c.muted);
+        d.text(hint, box(r.l + 2, r.t + 17, cw - 62, 14), 11.f, c.muted);
         Rect sw = box(r.r - 40, r.cy() - 9, 36, 18);
         d.fill(sw, on ? c.brand : c.rail, 9);
-        d.dot(on ? sw.r - 9 : sw.l + 9, sw.cy(), 6.8f, 0xffffffu);
+        d.dot(on ? sw.r - 9 : sw.l + 9, sw.cy(), 6.8f, on ? c.onBrand : c.panel);
         if (r.intersects(body)) addHit(clipHit(r), a, label);
         y += 36.f;
     };
@@ -408,7 +405,7 @@ void App::paintTypographyPopup() {
     d.fill(rst, highlight(rst) ? c.hover : c.side, 6);
     d.border(rst, c.border, 6);
     d.symbol(Icon::Reset, rst.l + 16, rst.cy(), 13.f, c.ink);
-    d.text(L"恢复默认", box(rst.l + 28, rst.t, rst.width() - 32, rst.height()), 11.5f, c.ink, 500, Align::Center);
+    d.text(L"恢复默认", box(rst.l + 28, rst.t, rst.width() - 32, rst.height()), ui::caption, c.ink, 500, Align::Center);
     addHit(rst, Action::TypoReset, typoScopeBook ? L"清除本书独立设置并跟随全局" : L"恢复全局默认排版");
 }
 
@@ -431,9 +428,7 @@ void App::paintFontMenuPopup() {
     float x = clamp(W - w - 26.f, 12.f, W - w - 12.f);
     float y = clamp(240.f, 64.f, max(64.f, H - h - 16.f));
     Rect panel = popupRect = box(x, y, w, h);
-    d.shadow(panel, 11, 1.8f);
-    d.fill(panel, c.popup, 11);
-    d.border(panel, c.border, 11);
+    panelSurface(panel);
     d.text(isCjk ? L"选择中文字体" : L"选择西文字体", box(panel.l + 14, panel.t + 6, w - 50, 26), 13, c.ink, 650);
     control(box(panel.r - 32, panel.t + 6, 24, 24), Icon::Prev, Action::TypoOpen, L"返回排版", false, true, 0, 14);
     d.fill(box(panel.l + 10, panel.t + 34, w - 20, 1), c.border);
@@ -442,7 +437,7 @@ void App::paintFontMenuPopup() {
         if (ry + rowH > panel.b - 4.f) break;
         Rect r = box(panel.l + 6, ry, w - 12, rowH);
         bool on = opt->id == activeId;
-        if (on || highlight(r)) d.fill(r, on ? c.focus : c.hover, 6);
+        if (on || highlight(r)) d.fill(r, on ? c.focus : c.hover, ui::controlRadius);
         if (on) d.symbol(Icon::Check, r.l + 18, r.cy(), 14, c.accent);
         d.text(opt->label, box(r.l + 36, r.t, r.width() - 44, r.height()), 12.5f, on ? c.accent : c.ink, on ? 650 : 400);
         addHit(r, Action::TypoFontPick, opt->label, opt->id);
@@ -607,27 +602,23 @@ bool App::flowKey(UINT vk, bool ctrl, bool shift, bool alt, int edit) {
         }
     }
     if (doc && doc->rtl && (vk == VK_LEFT || vk == VK_RIGHT)) {
-        jump(current + (vk == VK_LEFT ? 1 : -1), false);
+        stepSpread(vk == VK_LEFT ? 1 : -1);
         return true;
     }
     if (flowPaged()) {
         switch (vk) {
         case VK_LEFT:
-            jump(current - 1, false);
-            return true;
-        case VK_RIGHT:
-            jump(current + 1, false);
-            return true;
-        case VK_NEXT:
-        case VK_DOWN:
-            jump(current + 1, false);
-            return true;
         case VK_PRIOR:
         case VK_UP:
-            jump(current - 1, false);
+            stepSpread(-1);
+            return true;
+        case VK_RIGHT:
+        case VK_NEXT:
+        case VK_DOWN:
+            stepSpread(1);
             return true;
         case VK_SPACE:
-            jump(current + (shift ? -1 : 1), false);
+            stepSpread(shift ? -1 : 1);
             return true;
         default:
             break;

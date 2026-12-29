@@ -1,11 +1,45 @@
 // SPDX-License-Identifier: MIT
 #include "epub.h"
+#include <cctype>
 #include <cstring>
+#include <string_view>
 
 namespace desk {
 namespace {
 constexpr size_t maxTextCacheBytes = 32u * 1024u * 1024u;
-constexpr size_t maxFlowPages = 200000u;
+
+std::string_view localTag(const exr_node &node) {
+    if (!node.name) return {};
+    const char *bar = std::strrchr(node.name, '|');
+    return bar ? bar + 1 : node.name;
+}
+
+// Only plain wrappers and centering are safe to replace with a standalone image.
+bool plainImagePath(const exr_node *nodes, size_t count, size_t index) {
+    while (index < count) {
+        const auto &node = nodes[index];
+        if (node.kind == EXR_NODE_CHAPTER || node.kind == EXR_NODE_DOCUMENT) return true;
+        const auto tag = localTag(node);
+        if (tag != "img" && tag != "html" && tag != "body" && tag != "div" &&
+            tag != "p" && tag != "center" && tag != "section" && tag != "figure") return false;
+        if (exr_node_attribute(&node, "width") || exr_node_attribute(&node, "height")) return false;
+        if (const char *css = exr_node_attribute(&node, "style")) {
+            constexpr std::string_view center = "text-align:center";
+            string rule;
+            for (; *css; ++css) {
+                const unsigned char ch = static_cast<unsigned char>(*css);
+                if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') continue;
+                if (rule.size() > center.size()) return false;
+                rule.push_back(char(std::tolower(ch)));
+            }
+            if (rule.ends_with(';')) rule.pop_back();
+            if (!rule.empty() && rule != center) return false;
+        }
+        if (node.parent >= index) return false;
+        index = node.parent;
+    }
+    return false;
+}
 
 bool isHttpUri(const char *href) {
     if (!href) return false;
@@ -109,9 +143,10 @@ exr_status FlowDocument::verticalText(exr_document **out, exr_control control) {
 
 exr_status FlowDocument::select(size_t part, exr_control control) {
     if (cancelled(control)) return EXR_CANCELLED;
-    if (loaded == part && layout) return EXR_OK;
+    if (loaded == part && (layout || pager)) return EXR_OK;
     loaded = SIZE_MAX;
     layout.reset();
+    pager.reset();
     rendered = -1;
     exr_error err{};
     exr_status status = EXR_OK;
@@ -135,11 +170,145 @@ exr_status FlowDocument::select(size_t part, exr_control control) {
     }
     auto cfg = makeConfig(control);
     exr_layout *view = nullptr;
-    status = exr_layout_create_ex(doc, font, &cfg, &view, &err);
-    if (status != EXR_OK) return status;
-    layout.reset(view);
+    if (!pagedParts.contains(part)) {
+        status = exr_layout_create_ex(doc, font, &cfg, &view, &err);
+        if (status == EXR_LIMIT && publication) {
+            size_t count = 0, images = 0;
+            const auto *nodes = exr_document_nodes(doc, &count);
+            for (size_t i = 0; nodes && i < count && images < 2; ++i)
+                if (nodes[i].kind == EXR_NODE_IMAGE) ++images;
+            if (images < 2) return status;
+        } else if (status != EXR_OK) return status;
+        layout.reset(view);
+    }
+    if (!layout) {
+        exr_pager *stream = nullptr;
+        status = exr_pager_create(doc, font, &cfg, &stream, &err);
+        if (status != EXR_OK) return status;
+        pager.reset(stream);
+        // Text-only extraction may return without requesting any page. The
+        // cached pager must not retain the caller's cancellation context.
+        exr_pager_set_control(pager.get(), nullptr, &err);
+        pagedParts.insert(part);
+    }
     loaded = part;
     return EXR_OK;
+}
+
+// A get() view belongs to the pager and expires on the next request. Never
+// retain it (or the caller's cancellation context) in the UI cache.
+exr_status FlowDocument::pageView(const Span &span, exr_control ctrl, const exr_layout *&view, size_t &local) {
+    auto status = select(span.chapter, ctrl);
+    if (status != EXR_OK) return status;
+    local = span.page;
+    view = layout.get();
+    if (pager) {
+        exr_error err{};
+        auto getPage = [&] {
+            auto code = exr_pager_set_control(pager.get(), &ctrl, &err);
+            if (code != EXR_OK) return code;
+            code = exr_pager_get(pager.get(), span.page, &view, &err);
+            exr_pager_set_control(pager.get(), nullptr, &err);
+            return code;
+        };
+        status = getPage();
+        if (status == EXR_LIMIT && publication && exr_pager_cached_count(pager.get()) && !cancelled(ctrl)) {
+            // get() must retain the old cached page on failure. Two large
+            // plates may fit individually but exceed the image budget together.
+            // No view escapes this worker, so retry once with an empty pager.
+            pager.reset();
+            view = nullptr;
+            auto cfg = makeConfig(ctrl);
+            exr_pager *fresh = nullptr;
+            status = exr_pager_create(document.get(), font, &cfg, &fresh, &err);
+            if (status != EXR_OK) return status;
+            pager.reset(fresh);
+            status = getPage();
+        }
+        if (status != EXR_OK) return status;
+        local = 0;
+    }
+    return view ? EXR_OK : EXR_FORMAT;
+}
+
+bool FlowDocument::collectPlates(const exr_layout *view, size_t first, vector<Plate> &plates,
+                                 vector<size_t> &nodePages, bool gallery) {
+    size_t pageCount = 0, count = 0;
+    const auto *list = exr_layout_pages(view, &pageCount);
+    const auto *boxes = exr_layout_boxes(view, &count);
+    if (!list || !boxes || !count) return false;
+    gallery = gallery && count <= maxFlowPages - plates.size() && !exr_layout_fixed_viewport(view).fixed;
+    for (size_t i = 0; gallery && i < pageCount; ++i)
+        if (list[i].line_count || !list[i].box_count) gallery = false;
+    for (size_t i = 0; i < count; ++i) {
+        auto box = boxes[i];
+        // Even a placeholder has a source position. Continue recording ordinary
+        // page anchors after a missing image or decoration rules out full plates.
+        if (box.kind == EXR_BOX_IMAGE && box.page < pageCount && box.node < nodePages.size())
+            nodePages[box.node] = min(nodePages[box.node], first + box.page);
+        if (!gallery) continue;
+        if (box.kind != EXR_BOX_IMAGE || box.flags || box.page >= pageCount) {
+            gallery = false;
+            continue;
+        }
+        const auto *bitmap = exr_layout_image(view, box.resource);
+        if (!bitmap || !bitmap->pixels || bitmap->channels != 4 ||
+            min(bitmap->width, bitmap->height) < 160 || max(bitmap->width, bitmap->height) < 320) {
+            gallery = false;
+            continue;
+        }
+        box.page += first;
+        plates.push_back({box, bitmap->width, bitmap->height});
+    }
+    return gallery;
+}
+
+vector<FlowDocument::Span> FlowDocument::illustrationPages(const vector<Plate> &plates, exr_control control) const {
+    if (!publication || plates.empty()) return {};
+    exr_part_rendition rendition{};
+    exr_error err{};
+    if (exr_publication_rendition(publication.get(), loaded, &rendition, &err) != EXR_OK ||
+        rendition.layout == EXR_RENDITION_PRE_PAGINATED) return {};
+
+    size_t nodeCount = 0;
+    const size_t boxCount = plates.size();
+    const auto *nodes = exr_document_nodes(document.get(), &nodeCount);
+    if (!nodes) return {};
+    size_t imageCount = 0;
+    for (size_t i = 0; i < nodeCount; ++i) {
+        if (!(i % 1024) && cancelled(control)) return {};
+        if (nodes[i].kind == EXR_NODE_LINK) return {};
+        if (nodes[i].kind == EXR_NODE_IMAGE) ++imageCount;
+    }
+    if (imageCount != boxCount) return {};
+
+    const auto area = makeConfig(control).page;
+    vector<Span> result;
+    result.reserve(boxCount);
+    std::set<size_t> wrappers;
+    for (size_t i = 0; i < boxCount; ++i) {
+        if (!(i % 1024) && cancelled(control)) return {};
+        const auto &[b, width, height] = plates[i];
+        if (b.node >= nodeCount || (i && b.node <= plates[i-1].box.node)) return {};
+        if (i && b.page == plates[i-1].box.page) {
+            const auto &previous = plates[i-1].box;
+            // A row of panels or overlapping art is already a composed page.
+            if (params.style.verticalRL ? b.x + b.width > previous.x + .01f
+                                        : b.y < previous.y + previous.height - .01f) return {};
+        }
+        const auto &node = nodes[b.node];
+        if (node.kind != EXR_NODE_IMAGE || localTag(node) != "img" || node.parent >= nodeCount ||
+            !plainImagePath(nodes, nodeCount, b.node)) return {};
+        // Images in the same figure or paragraph may be pieces of a single composition.
+        if (localTag(nodes[node.parent]) != "body" && !wrappers.insert(node.parent).second) return {};
+        // Skip author-sized images. Small differences from the natural fit are
+        // expected for ordinary body margins in the publisher stylesheet.
+        const float scale = min(1.f, min(area.width / width, area.height / height));
+        const float w = width * scale, h = height * scale;
+        if (std::abs(b.width - w) > w * .04f || std::abs(b.height - h) > h * .04f) return {};
+        result.push_back({loaded, b.page, 0, 0, b.resource, unsigned(i+1)});
+    }
+    return result;
 }
 
 exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_font *nextFont,
@@ -158,6 +327,7 @@ exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_
         effH = prevEffH;
         effV = prevEffV;
         layout.reset();
+        pager.reset();
         loaded = SIZE_MAX;
         rendered = -1;
         exr_bitmap_free(&surface);
@@ -181,6 +351,7 @@ exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_
     font = nextFont;
 
     layout.reset();
+    pager.reset();
     loaded = SIZE_MAX;
     rendered = -1;
     exr_bitmap_free(&surface);
@@ -188,6 +359,7 @@ exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_
 
     vector<Span> newSpans;
     vector<Paper> newPages;
+    decltype(imageTargets) newImageTargets;
     vector<Chapter> fallbackEntries;
     vector<vector<size_t>> tocByPart;
     const exr_part *parts = nullptr;
@@ -208,10 +380,81 @@ exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_
         exr_status status = select(part, control);
         if (status != EXR_OK) { restore(); return status; }
         size_t count = 0, bytes = 0;
-        auto list = exr_layout_pages(layout.get(), &count);
-        if (!list || !count) continue;
-        if (count > maxFlowPages - newSpans.size()) { restore(); return EXR_LIMIT; }
         auto text = exr_document_text(document.get(), &bytes);
+        const bool illustratedFormat = book.kind == EXR_EPUB || book.kind == EXR_MOBI;
+        size_t nodeCount = 0;
+        const auto *nodes = illustratedFormat ? exr_document_nodes(document.get(), &nodeCount) : nullptr;
+        const bool imagePart = nodes && !bytes;
+        vector<size_t> nodePages(imagePart ? nodeCount : 0, SIZE_MAX);
+        std::map<size_t, size_t> mixedImagePages;
+        bool gallery = imagePart;
+        vector<Plate> plates;
+        vector<exr_page> ranges;
+        const exr_page *list = nullptr;
+        auto collectImages = [&](const exr_layout *view, size_t start, size_t pageCount) {
+            if (!nodes) return;
+            if (imagePart) {
+                gallery = collectPlates(view, start, plates, nodePages, gallery);
+                return;
+            }
+            // Text offsets cannot distinguish an isolated picture from the
+            // following paragraph. Index only its box and textless wrappers.
+            size_t boxCount = 0;
+            const auto *boxes = exr_layout_boxes(view, &boxCount);
+            for (size_t i = 0; boxes && i < boxCount; ++i) {
+                const auto &b = boxes[i];
+                if (b.kind != EXR_BOX_IMAGE || b.page >= pageCount || b.node >= nodeCount ||
+                    nodes[b.node].kind != EXR_NODE_IMAGE) continue;
+                const size_t page = start + b.page;
+                size_t node = b.node;
+                for (;;) {
+                    auto [entry, inserted] = mixedImagePages.try_emplace(node, page);
+                    if (!inserted && entry->second <= page) break;
+                    entry->second = page;
+                    const size_t parent = nodes[node].parent;
+                    if (parent >= node || nodes[parent].start != nodes[parent].end) break;
+                    node = parent;
+                }
+            }
+        };
+        if (pager) {
+            // Release each page before requesting the next. For painting or
+            // hit testing we later reopen the same part in random-access mode.
+            exr_error err{};
+            status = exr_pager_set_control(pager.get(), &control, &err);
+            if (status != EXR_OK) { restore(); return status; }
+            for (;;) {
+                if (cancelled(control)) { restore(); return EXR_CANCELLED; }
+                exr_layout *raw = nullptr;
+                status = exr_pager_next(pager.get(), &raw, &err);
+                Owned<exr_layout,exr_layout_free> page{raw, exr_layout_free};
+                if (status != EXR_OK) { restore(); return status; }
+                if (!page) break;
+                if (ranges.size() >= maxFlowPages - newSpans.size()) { restore(); return EXR_LIMIT; }
+                size_t n = 0;
+                const auto *range = exr_layout_pages(page.get(), &n);
+                if (!range || n != 1) { restore(); return EXR_FORMAT; }
+                collectImages(page.get(), ranges.size(), n);
+                ranges.push_back(*range);
+            }
+            pager.reset();
+            count = ranges.size();
+            list = ranges.data();
+        } else {
+            list = exr_layout_pages(layout.get(), &count);
+            collectImages(layout.get(), 0, count);
+        }
+        if (!list || !count) continue;
+        vector<Span> images;
+        if (gallery) {
+            images = illustrationPages(plates, control);
+            if (cancelled(control)) { restore(); return EXR_CANCELLED; }
+        }
+        const size_t partPages = images.empty() ? count : images.size();
+        if (partPages > maxFlowPages - newSpans.size()) { restore(); return EXR_LIMIT; }
+        // A plate can split a native page. From here on, use the reader's
+        // page indices for both source positions and fragment destinations.
+        for (size_t i = 0; i < images.size(); ++i) nodePages[plates[i].box.node] = i;
         if (initial && text && bytes <= maxTextCacheBytes - cachedBytes && !textCache.contains(part)) {
             textCache.emplace(part, string(text, bytes));
             cachedBytes += bytes;
@@ -220,8 +463,8 @@ exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_
         srcBytes += bytes;
         int first = int(newSpans.size());
         size_t prevEnd = 0;
-        for (size_t j = 0; j < count; ++j) {
-            auto p = list[j];
+        for (size_t j = 0; j < partPages; ++j) {
+            Span p = images.empty() ? Span{part, j, list[j].start, list[j].end} : images[j];
             p.start = p.start ? sourceByte(p.start) : 0;
             p.end = sourceByte(p.end);
             if (p.start > p.end || p.end > bytes) { restore(); return EXR_FORMAT; }
@@ -230,14 +473,63 @@ exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_
                 if (p.end > lo) covBytes += (p.end - lo);
                 prevEnd = p.end;
             }
-            newSpans.push_back({part, j, p.start, p.end});
+            newSpans.push_back(p);
             Paper paper;
             paper.width = params.pageW;
             paper.height = params.pageH;
             paper.part = int(part);
             paper.textStart = p.start;
             paper.textEnd = p.end;
+            paper.image = p.image;
             newPages.push_back(std::move(paper));
+        }
+        // Independent plates already have an exact ordinal. For ordinary
+        // layouts use source order, including images omitted from this view.
+        if (images.empty() && (imagePart || !mixedImagePages.empty())) {
+            unsigned ordinal = 0;
+            for (size_t i = 0; i < nodeCount; ++i) {
+                if (!(i % 1024) && cancelled(control)) { restore(); return EXR_CANCELLED; }
+                if (nodes[i].kind != EXR_NODE_IMAGE) continue;
+                ++ordinal;
+                size_t page = SIZE_MAX;
+                if (imagePart) page = nodePages[i];
+                else if (auto it = mixedImagePages.find(i); it != mixedImagePages.end()) page = it->second;
+                if (page >= partPages || ordinal > maxFlowPages) continue;
+                auto &span = newSpans[first + page];
+                auto &paper = newPages[first + page];
+                // Text pages keep their byte anchor, but can still receive a
+                // bookmark from a previously separate image on this page.
+                if (!span.image && partPages > 1 && span.start == span.end) {
+                    span.image = paper.image = ordinal;
+                } else {
+                    span.otherImages.push_back(ordinal);
+                    paper.otherImages.push_back(ordinal);
+                }
+            }
+        }
+        if (partPages > 1 && (imagePart || !mixedImagePages.empty())) {
+            auto indexTarget = [&](size_t i, size_t page) {
+                if (page >= partPages) return;
+                auto addTarget = [&](const char *id) {
+                    if (id && *id) newImageTargets.try_emplace({part, id}, first + int(page));
+                };
+                addTarget(exr_node_attribute(&nodes[i], "id"));
+                addTarget(exr_node_attribute(&nodes[i], "http://www.w3.org/XML/1998/namespace|id"));
+                if (nodes[i].kind == EXR_NODE_LINK) addTarget(exr_node_attribute(&nodes[i], "name"));
+            };
+            if (imagePart) {
+                // Every anchor has offset zero. Map a wrapper to its first image.
+                for (size_t i = nodeCount; i-- > 0;) {
+                    const size_t parent = nodes[i].parent;
+                    if (parent < i) nodePages[parent] = min(nodePages[parent], nodePages[i]);
+                }
+                for (size_t i = 0; i < nodeCount; ++i) {
+                    if (!(i % 1024) && cancelled(control)) { restore(); return EXR_CANCELLED; }
+                    indexTarget(i, nodePages[i]);
+                }
+            } else {
+                for (const auto &[node, page] : mixedImagePages) indexTarget(node, page);
+            }
         }
         if (text && prevEnd < bytes) {
             bool allWs = true;
@@ -273,6 +565,13 @@ exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_
             exr_error err{};
             for (auto k : tocByPart[part]) {
                 auto &item = tocItems[k];
+                if (!item.fragment.empty()) {
+                    const auto anchor = newImageTargets.find({part, item.fragment});
+                    if (anchor != newImageTargets.end()) {
+                        newChapters[k] = {item.title, anchor->second, item.depth};
+                        continue;
+                    }
+                }
                 if (initial && item.offset == SIZE_MAX && !item.fragment.empty()) {
                     exr_location loc{};
                     if (exr_document_locate(document.get(), item.fragment.c_str(), &loc, &err) == EXR_OK &&
@@ -283,7 +582,16 @@ exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_
                     }
                 }
                 size_t at = (item.offset != SIZE_MAX && item.offset < bytes) ? item.offset : 0;
-                size_t local = bytes ? exr_layout_page_at(layout.get(), at) : 0;
+                size_t local = 0;
+                // Chapter links include a leading frontispiece. A named text
+                // target at byte zero can legitimately belong to a later page.
+                const bool locate = bytes && (at || !item.fragment.empty());
+                if (locate && layout) local = exr_layout_page_at(layout.get(), at);
+                else if (locate) {
+                    const auto *after = std::upper_bound(list, list + count, at,
+                        [](size_t offset, const exr_page &p) { return offset < p.start; });
+                    if (after != list) local = size_t(after - list - 1);
+                }
                 if (local >= count) local = 0;
                 newChapters[k] = {item.title, first + int(local), item.depth};
             }
@@ -299,6 +607,7 @@ exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_
     if (resolvedChapters.empty()) resolvedChapters = std::move(fallbackEntries);
 
     pages.swap(newSpans);
+    imageTargets.swap(newImageTargets);
     book.pages.swap(newPages);
     book.chapters.swap(resolvedChapters);
     book.partBytes.swap(newPartBytes);
@@ -376,6 +685,7 @@ bool FlowDocument::recolor(const FlowParams &nextParams) {
     userCss = params.style.buildUserCSS();
     // Invalidate current chapter layout/surface so next render picks up new ink/bg immediately.
     layout.reset();
+    pager.reset();
     loaded = SIZE_MAX;
     rendered = -1;
     exr_bitmap_free(&surface);
@@ -418,24 +728,29 @@ TextPos FlowDocument::posForPage(int page, float yFrac) const {
         off = min(sp.end - 1, sp.start + delta);
         if (it != textCache.end()) off = snapUtf8Start(it->second, off);
     }
-    return {int(sp.chapter), off};
+    return {int(sp.chapter), off, sp.image};
 }
 
-int FlowDocument::pageForPos(TextPos pos) const {
+int FlowDocument::pageForPos(TextPos pos, bool partStart) const {
     if (pages.empty()) return 0;
     if (!pos.valid()) return 0;
-    int firstInPart = -1, lastInPart = -1;
+    int firstInPart = -1, lastInPart = -1, emptyMatch = -1;
     for (size_t i = 0; i < pages.size(); ++i) {
         const auto &sp = pages[i];
         if (int(sp.chapter) == pos.part) {
+            if (partStart) return int(i);
             if (firstInPart < 0) firstInPart = int(i);
             lastInPart = int(i);
-            if (pos.offset >= sp.start && pos.offset < sp.end) return int(i);
-            if (pos.offset == sp.start && sp.start == sp.end) return int(i);
+            if (!pos.matches(int(sp.chapter), sp.start, sp.end, sp.image, sp.otherImages)) continue;
+            // An image-only page can share its byte offset with the next
+            // paragraph. A plain text anchor belongs to the paragraph.
+            if (pos.image || sp.start < sp.end) return int(i);
+            if (emptyMatch < 0) emptyMatch = int(i);
         } else if (int(sp.chapter) > pos.part && firstInPart < 0) {
             return int(i);
         }
     }
+    if (emptyMatch >= 0) return emptyMatch;
     if (lastInPart >= 0) return lastInPart;
     return 0;
 }
@@ -479,29 +794,38 @@ exr_status FlowDocument::render(const Key &key, Pixels &out, exr_control ctrl) {
         size_t(key.w) * key.h > 32u * 1024u * 1024u)
         return EXR_LIMIT;
     if (key.page < 0 || size_t(key.page) >= pages.size()) return EXR_ARGUMENT;
-    auto span = pages[key.page];
+    const auto &span = pages[key.page];
     auto tc = params.style.colors();
     const uint32_t bgRgba = (tc.bg << 8) | 0xffu;
     const uchar bgB = uchar(tc.bg & 255u);
     const uchar bgG = uchar((tc.bg >> 8) & 255u);
     const uchar bgR = uchar((tc.bg >> 16) & 255u);
 
-    if (rendered != key.page) {
-        auto status = select(span.chapter, ctrl);
+    const exr_layout *view = nullptr;
+    size_t local = 0;
+    const bool plate = span.imageResource != SIZE_MAX;
+    if (rendered != key.page || plate) {
+        auto status = pageView(span, ctrl, view, local);
         if (status != EXR_OK) return status;
+    }
+    if (rendered != key.page) {
         exr_bitmap_free(&surface);
         surface = {};
         rendered = -1;
-        exr_error err{};
-        status = exr_render_page_background(layout.get(), exr_layout_font(layout.get()),
-                                            span.page, 4, bgRgba, &ctrl, &surface, &err);
-        if (status != EXR_OK) return status;
-        if (!surface.pixels || surface.channels != 4 || !surface.width || !surface.height)
-            return EXR_FORMAT;
+        if (!plate) {
+            exr_error err{};
+            auto status = exr_render_page_background(view, exr_layout_font(view),
+                                                     local, 4, bgRgba, &ctrl, &surface, &err);
+            if (status != EXR_OK) return status;
+        }
         rendered = key.page;
     }
 
-    // Compose the rendered content rect inside Paper(pageW, pageH) with margins (effH, effV).
+    // The layout owns the decoded picture. Borrow it for this tile only, using
+    // the same page coordinates for full-size views, thumbnails and partial tiles.
+    const auto *bitmap = plate ? exr_layout_image(view, span.imageResource) : &surface;
+    if (!bitmap || !bitmap->pixels || bitmap->channels != 4 || !bitmap->width || !bitmap->height)
+        return EXR_FORMAT;
     out.width = key.w;
     out.height = key.h;
     out.bytes.resize(size_t(key.w) * key.h * 4);
@@ -510,41 +834,53 @@ exr_status FlowDocument::render(const Key &key, Pixels &out, exr_control ctrl) {
     const double outH = ceil(pageH * (double(key.width) / pageW));
     const double dipPerPxX = pageW / double(key.width);
     const double dipPerPxY = pageH / max(1.0, outH);
-    const double contentW = max(1.0, pageW - 2.0 * effH);
-    const double contentH = max(1.0, pageH - 2.0 * effV);
-    const double srfW = double(surface.width);
-    const double srfH = double(surface.height);
+    double contentW = max(1.0, pageW - 2.0 * effH);
+    double contentH = max(1.0, pageH - 2.0 * effV);
+    double left = effH, top = effV;
+    const double srfW = bitmap->width, srfH = bitmap->height;
+    if (plate) {
+        const double fit = min(contentW / srfW, contentH / srfH);
+        contentW = fit * srfW;
+        contentH = fit * srfH;
+        left = (pageW - contentW) * .5;
+        top = (pageH - contentH) * .5;
+    }
+    const uchar background[] = {bgR, bgG, bgB};
+    auto sample = [&](const uchar *rgba, unsigned channel) {
+        if (!plate || rgba[3] == 255) return double(rgba[channel]);
+        return (rgba[channel] * rgba[3] + background[channel] * (255 - rgba[3])) / 255.;
+    };
 
     for (int y = 0; y < key.h; ++y) {
         if (cancelled(ctrl)) return EXR_CANCELLED;
         auto dst = out.bytes.data() + size_t(y) * key.w * 4;
         double py = (double(key.y) + y + .5) * dipPerPxY;
-        if (py < effV || py >= effV + contentH) {
+        if (py < top || py >= top + contentH) {
             for (int x = 0; x < key.w; ++x) {
                 dst[0] = bgB; dst[1] = bgG; dst[2] = bgR; dst[3] = 255;
                 dst += 4;
             }
             continue;
         }
-        double v = clamp(((py - effV) / contentH) * srfH - .5, 0., srfH - 1.);
+        double v = clamp(((py - top) / contentH) * srfH - .5, 0., srfH - 1.);
         unsigned iy = unsigned(v);
         double fy = v - iy;
-        auto r0 = surface.pixels + size_t(iy) * surface.stride;
-        auto r1 = iy + 1 < surface.height ? r0 + surface.stride : r0;
+        auto r0 = bitmap->pixels + size_t(iy) * bitmap->stride;
+        auto r1 = iy + 1 < bitmap->height ? r0 + bitmap->stride : r0;
         for (int x = 0; x < key.w; ++x) {
             double px = (double(key.x) + x + .5) * dipPerPxX;
-            if (px < effH || px >= effH + contentW) {
+            if (px < left || px >= left + contentW) {
                 dst[0] = bgB; dst[1] = bgG; dst[2] = bgR; dst[3] = 255;
                 dst += 4;
                 continue;
             }
-            double u = clamp(((px - effH) / contentW) * srfW - .5, 0., srfW - 1.);
-            unsigned ix = unsigned(u), a = ix * 4, b = ix + 1 < surface.width ? a + 4 : a;
+            double u = clamp(((px - left) / contentW) * srfW - .5, 0., srfW - 1.);
+            unsigned ix = unsigned(u), a = ix * 4, b = ix + 1 < bitmap->width ? a + 4 : a;
             double fx = u - ix;
             for (unsigned c = 0; c < 3; ++c) {
-                double top = r0[a + c] * (1 - fx) + r0[b + c] * fx;
-                double bottom = r1[a + c] * (1 - fx) + r1[b + c] * fx;
-                dst[2 - c] = uchar(clamp(top * (1 - fy) + bottom * fy + .5, 0., 255.));
+                double upper = sample(r0 + a, c) * (1 - fx) + sample(r0 + b, c) * fx;
+                double lower = sample(r1 + a, c) * (1 - fx) + sample(r1 + b, c) * fx;
+                dst[2 - c] = uchar(clamp(upper * (1 - fy) + lower * fy + .5, 0., 255.));
             }
             dst[3] = 255;
             dst += 4;
@@ -555,7 +891,7 @@ exr_status FlowDocument::render(const Key &key, Pixels &out, exr_control ctrl) {
 
 exr_status FlowDocument::extract(int index, PageText &out, exr_control ctrl, bool geometry) {
     if (index < 0 || size_t(index) >= pages.size()) return EXR_ARGUMENT;
-    auto span = pages[index];
+    const auto &span = pages[index];
     if (cancelled(ctrl)) return EXR_CANCELLED;
     if (span.end - span.start > 16u * 1024u * 1024u) return EXR_LIMIT;
     auto it = textCache.find(span.chapter);
@@ -568,10 +904,27 @@ exr_status FlowDocument::extract(int index, PageText &out, exr_control ctrl, boo
     if (it == textCache.end()) text = exr_document_text(document.get(), &bytes);
     else { text = it->second.data(); bytes = it->second.size(); }
     if (span.end > bytes || (bytes && !text)) return EXR_FORMAT;
-    if (span.start == span.end) return EXR_OK;
-    text += span.start;
-    bytes = span.end - span.start;
-    out.plain = fromUTF8(text, bytes);
+    out.separatorAfter.clear();
+    if (geometry && size_t(index + 1) < pages.size()) {
+        const auto &next = pages[index + 1];
+        if (next.chapter == span.chapter && next.start > span.end && next.start <= bytes &&
+            next.start - span.start <= 16u * 1024u * 1024u) {
+            // Never bring hidden or otherwise unpainted text into a selection.
+            const std::string_view gap(text + span.end, next.start - span.end);
+            if (gap.find_first_not_of(" \t\r\n") == std::string_view::npos)
+                out.separatorAfter = fromUTF8(gap.data(), gap.size());
+        }
+    }
+    if (span.start == span.end) {
+        // Standalone plates have no links. An ordinary image-only page can
+        // have clickable boxes even when there is no text to extract.
+        if (!geometry || span.imageResource != SIZE_MAX) return EXR_OK;
+        bytes = 0;
+    } else {
+        text += span.start;
+        bytes = span.end - span.start;
+        out.plain = fromUTF8(text, bytes);
+    }
     if (!geometry) return EXR_OK;
 
     vector<int> offsets(bytes + 1);
@@ -586,12 +939,16 @@ exr_status FlowDocument::extract(int index, PageText &out, exr_control ctrl, boo
     if (units != int(out.plain.size())) return EXR_ENCODING;
 
     size_t count = 0, lineCount = 0, glyphCount = 0, nodeCount = 0;
-    auto list = exr_layout_pages(layout.get(), &count);
-    auto lines = exr_layout_lines(layout.get(), &lineCount);
-    auto glyphs = exr_layout_glyphs(layout.get(), &glyphCount);
+    const exr_layout *view = nullptr;
+    size_t local = 0;
+    auto status = pageView(span, ctrl, view, local);
+    if (status != EXR_OK) return status;
+    auto list = exr_layout_pages(view, &count);
+    auto lines = exr_layout_lines(view, &lineCount);
+    auto glyphs = exr_layout_glyphs(view, &glyphCount);
     auto nodes = document ? exr_document_nodes(document.get(), &nodeCount) : nullptr;
-    if (!list || span.page >= count) return EXR_FORMAT;
-    auto &p = list[span.page];
+    if (!list || local >= count) return EXR_FORMAT;
+    auto &p = list[local];
     if (p.line_start > lineCount || p.line_count > lineCount - p.line_start) return EXR_FORMAT;
 
     const exr_part *parts = nullptr;
@@ -605,10 +962,9 @@ exr_status FlowDocument::extract(int index, PageText &out, exr_control ctrl, boo
     auto findLinkNode = [&](size_t nodeIdx) -> size_t {
         if (!nodes || nodeIdx >= nodeCount) return SIZE_MAX;
         size_t cur = nodeIdx;
-        int guard = 0;
-        while (cur < nodeCount && guard++ < 16) {
+        while (cur < nodeCount) {
             if (nodes[cur].kind == EXR_NODE_LINK) return cur;
-            if (nodes[cur].parent == SIZE_MAX) break;
+            if (nodes[cur].parent >= cur) break;
             cur = nodes[cur].parent;
         }
         return SIZE_MAX;
@@ -633,13 +989,18 @@ exr_status FlowDocument::extract(int index, PageText &out, exr_control ctrl, boo
                 target.part < partCount) {
                 size_t destOff = 0;
                 if (target.fragment && *target.fragment) {
+                    const auto anchor = imageTargets.find({target.part, target.fragment});
+                    if (anchor != imageTargets.end()) {
+                        itL->second = {true, anchor->second, {}};
+                        return itL->second;
+                    }
                     exr_location loc{};
                     if (exr_publication_locate(publication.get(), &target, &loc, &err) == EXR_OK &&
                         loc.state == EXR_LINK_FOUND) {
                         destOff = loc.offset;
                     }
                 }
-                int destPage = pageForPos({int(target.part), destOff});
+                int destPage = pageForPos({int(target.part), destOff}, !target.fragment || !*target.fragment);
                 itL->second = {true, destPage, {}};
             }
         } else if (href[0] == '#' && document) {
@@ -654,6 +1015,28 @@ exr_status FlowDocument::extract(int index, PageText &out, exr_control ctrl, boo
     };
 
     const float invScale = 1.f / layoutScale;
+    if (p.box_count) {
+        size_t boxCount = 0;
+        const auto *boxes = exr_layout_boxes(view, &boxCount);
+        if (!boxes || p.box_start > boxCount || p.box_count > boxCount - p.box_start) return EXR_FORMAT;
+        const auto area = makeConfig(ctrl).page;
+        std::set<std::tuple<size_t, float, float, float, float>> regions;
+        for (size_t i = p.box_start; i < p.box_start + p.box_count; ++i) {
+            if (!(i % 1024) && cancelled(ctrl)) return EXR_CANCELLED;
+            const auto &b = boxes[i];
+            if (b.kind != EXR_BOX_IMAGE || b.page != local) continue;
+            const auto node = findLinkNode(b.node);
+            if (node == SIZE_MAX) continue;
+            const float x0 = max(0.f, b.x), y0 = max(0.f, b.y);
+            const float x1 = min(area.width, b.x + b.width), y1 = min(area.height, b.y + b.height);
+            if (!(x1 > x0 && y1 > y0) || !regions.emplace(node, x0, y0, x1, y1).second) continue;
+            const auto &info = resolveLink(node);
+            if (!info.resolved || (info.page < 0 && info.uri.empty())) continue;
+            const Rect r{effH + x0 * invScale, effV + y0 * invScale,
+                         effH + x1 * invScale, effV + y1 * invScale};
+            out.links.push_back({r, info.page, info.uri});
+        }
+    }
     for (size_t l = p.line_start; l < p.line_start + p.line_count; ++l) {
         if (cancelled(ctrl)) return EXR_CANCELLED;
         auto &line = lines[l];
@@ -731,12 +1114,12 @@ exr_status FlowDocument::extract(int index, PageText &out, exr_control ctrl, boo
         }
         flushLink();
     }
-    if (params.style.verticalRL) {
-        // Selection compares glyph indices, whereas embedded bidi runs can paint
-        // out of source order. Keep the geometry attached to its logical cluster.
-        std::stable_sort(out.glyphs.begin(), out.glyphs.end(),
-                         [](const Glyph &a, const Glyph &b) { return a.start < b.start; });
-    }
+    // Selection compares glyph indices in source order. Embedded bidirectional
+    // runs can paint in reverse order in either writing mode. Keep their
+    // original rectangles and the order within each source cluster.
+    const auto bySource = [](const Glyph &a, const Glyph &b) { return a.start < b.start; };
+    if (!std::is_sorted(out.glyphs.begin(), out.glyphs.end(), bySource))
+        std::stable_sort(out.glyphs.begin(), out.glyphs.end(), bySource);
     return EXR_OK;
 }
 } // namespace desk

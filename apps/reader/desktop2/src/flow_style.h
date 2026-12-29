@@ -21,10 +21,19 @@ enum class ReaderTheme : int { Paper = 0, Day = 1, Sepia = 2, Dark = 3, Custom =
 enum class FlowMode : int { Scroll = 0, Paged = 1 };
 enum class TextAlignMode : int { Publisher = 0, Left = 1, Justify = 2 };
 
+inline constexpr size_t maxFlowPages = 200000u;
+
 struct TextPos {
     int part = -1;
     size_t offset = 0;
+    unsigned image = 0; // One-based illustration in this part, independent of the text bytes.
     bool valid() const { return part >= 0; }
+    bool matches(int pagePart, size_t start, size_t end, unsigned pageImage,
+                 const vector<unsigned> &otherImages) const {
+        if (part != pagePart) return false;
+        if (image) return image == pageImage || std::binary_search(otherImages.begin(), otherImages.end(), image);
+        return offset >= start && (offset < end || (start == end && offset == start));
+    }
     auto operator<=>(const TextPos &) const = default;
 };
 
@@ -69,11 +78,15 @@ bool parseHexColor(const wstring &raw, unsigned &outRgb);
 wstring formatHexColor(unsigned rgb);
 
 struct FlowStyle {
+    // With publisher CSS enabled, these values are fallbacks for unspecified properties.
+    static constexpr float defaultLineHeight = 1.65f;
+    static constexpr float defaultParaSpacing = 0.6f;
+
     int cjkFont = 0;           // 0 = default system fallback
     int latinFont = 0;         // 0 = default / follow CJK / embedded
     float fontSize = 18.f;     // CSS px [12, 34]
-    float lineHeight = 1.65f;  // ratio [1.2, 2.4]
-    float paraSpacing = 0.6f;  // em [0.0, 2.0]
+    float lineHeight = defaultLineHeight;  // ratio [1.2, 2.4]
+    float paraSpacing = defaultParaSpacing;  // em [0.0, 2.0]
     float marginH = 44.f;      // CSS px [12, 120]
     float marginV = 36.f;      // CSS px [12, 100]
     int indent = -1;           // -1 = publisher, 0 = none, 1 = 1em, 2 = 2em
@@ -98,15 +111,16 @@ struct FlowStyle {
 // direction, publisher styles and reading direction stay those of `base`.
 FlowStyle withReadingLayout(FlowStyle base, const FlowStyle &from);
 // Comfortable long-form layout for the window. Keeps a larger font size chosen by the reader.
-FlowStyle novelLayout(const FlowStyle &base, float windowW, float pageW, float pageH);
+FlowStyle novelLayout(const FlowStyle &base, float windowW, float pageW, float pageH, bool facing = false);
 
 struct FlowParams {
     FlowStyle style;
     float pageW = 600.f;
     float pageH = 800.f;
     float dpi = 1.f;
+    bool facing = false; // Each SDK page is one column of a wide novel spread.
     bool sameLayout(const FlowParams &o) const {
-        return style.sameLayout(o.style) &&
+        return facing == o.facing && style.sameLayout(o.style) &&
                std::fabs(pageW - o.pageW) < .5f &&
                std::fabs(pageH - o.pageH) < .5f &&
                std::fabs(dpi - o.dpi) < .01f;

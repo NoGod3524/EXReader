@@ -10,6 +10,7 @@ constexpr unsigned fixedLayoutVersion=0x45584301;
 constexpr unsigned bookViewVersion=0x45585601;
 // Optional trailer of typography.dat and fixed_layout.dat: keys keep full-width characters.
 constexpr unsigned exactKeysMark=0x45584B01;
+constexpr unsigned imagePositionsMark=0x45584901;
 constexpr size_t maxRecords=48;
 constexpr size_t maxFlowEntries=256;
 constexpr size_t maxFixedPrefEntries=256;
@@ -55,9 +56,29 @@ FlowStyle readFlowStyle(std::istream &in){
     fs.normalize();
     return fs;
 }
-bool hasExactKeys(std::istream &in){
+unsigned readMarker(std::istream &in){
     unsigned mark=0;
-    return in.read(reinterpret_cast<char*>(&mark),sizeof(mark)) && mark==exactKeysMark;
+    return in.read(reinterpret_cast<char*>(&mark),sizeof(mark))?mark:0;
+}
+bool hasExactKeys(std::istream &in){return readMarker(in)==exactKeysMark;}
+// Optional ordinals follow the existing positions and bookmarks in saved order.
+// Check the whole payload before applying it, so a torn trailer loses no history.
+void restoreImagePositions(std::istream &in,std::map<wstring,FlowBookState> &states){
+    size_t count=0;
+    for(const auto &[key,state]:states)count+=1+state.marks.size();
+    if(!count || readMarker(in)!=count)return;
+    vector<unsigned> images(count);
+    if(!in.read(reinterpret_cast<char*>(images.data()),std::streamsize(count*sizeof(unsigned))))return;
+    if(std::any_of(images.begin(),images.end(),[](unsigned n){return n>maxFlowPages;}))return;
+    size_t i=0;
+    auto apply=[&](TextPos &pos){
+        if(pos.valid())pos.image=images[i];
+        ++i;
+    };
+    for(auto &[key,state]:states){
+        apply(state.pos);
+        for(auto &mark:state.marks)apply(mark.pos);
+    }
 }
 template<class T>void renameKey(std::map<wstring,T> &states,const wstring &from,const wstring &to){
     if(states.contains(to))return;
@@ -199,7 +220,10 @@ void Settings::loadTypography(){
                 loaded.emplace(std::move(key),std::move(st));
         }
         flowStates=std::move(loaded);
-        legacyFlowKeys=!hasExactKeys(in);
+        unsigned trailer=readMarker(in);
+        legacyFlowKeys=trailer!=exactKeysMark;
+        if(!legacyFlowKeys)trailer=readMarker(in);
+        if(remember && trailer==imagePositionsMark)restoreImagePositions(in,flowStates);
     }catch(...){flowStates.clear();}
 }
 bool Settings::saveTypography()const{
@@ -219,6 +243,7 @@ bool Settings::saveTypography()const{
                 if(out.size()>=maxFlowEntries)break;
             }
             put(s,unsigned(out.size()));
+            vector<unsigned> images;
             for(const auto &[k,st]:out){
                 writeString(s,*k);
                 put(s,st->hasStyle?1u:0u);
@@ -226,16 +251,23 @@ bool Settings::saveTypography()const{
                 if(remember && st->pos.valid()){put(s,st->pos.part);put(s,u64(st->pos.offset));}
                 else{put(s,-1);put(s,u64(0));}
                 if(remember){
+                    images.push_back(st->pos.valid()?st->pos.image:0);
                     unsigned mc=unsigned(min<size_t>(st->marks.size(),maxBookmarks));
                     put(s,mc);
                     for(unsigned j=0;j<mc;++j){
                         put(s,st->marks[j].pos.part);
                         put(s,u64(st->marks[j].pos.offset));
                         writeString(s,st->marks[j].label);
+                        images.push_back(st->marks[j].pos.image);
                     }
                 }else put(s,0u);
             }
             if(!legacyFlowKeys)put(s,exactKeysMark);
+            if(std::any_of(images.begin(),images.end(),[](unsigned n){return n!=0;})){
+                put(s,imagePositionsMark);
+                put(s,unsigned(images.size()));
+                s.write(reinterpret_cast<const char*>(images.data()),std::streamsize(images.size()*sizeof(unsigned)));
+            }
             s.close();
             if(!s){DeleteFileW(temp.c_str());return false;}
         }
@@ -548,7 +580,8 @@ void App::remember(){
         if(pos.valid())settings.setFlowPos(doc->path,pos);
         settings.setFlowMarks(doc->path,flowMarks);
     }
-    if(library.recordProgress(doc->path,current,doc->total(),settings.remember))queueLibSave();
+    // The shelf shows the last visible page, while history resumes at the exact anchor.
+    if(library.recordProgress(doc->path,flowLast(),doc->total(),settings.remember))queueLibSave();
 }
 void App::save(){
     if(hwnd)KillTimer(hwnd,3);
@@ -575,7 +608,8 @@ void App::resetDisplay(){
     flowMarks.clear();
     pageNoteBadges.clear();activeNoteId.clear();editingNoteId.clear();deleteNoteId.clear();contextNoteId.clear();
     noteJumpPending=false;noteResults.clear();noteSearchEdit={};noteTextEdit={};
-    activeMatch=-1;findPending=false;matchScan=0;matchSkipped=0;
+    activeMatch=-1;matchToRestore=0;findPending=false;matchScan=0;matchSkipped=0;
+    followSearchHit=false;
     transUrlEdit={};transKeyEdit={};translateResult.clear();translateError.clear();translateStatus.clear();
     pages.clear();totalHeight=0;widest=0;offsetX=0;offsetY=0;sidebarY=0;
     spreads.clear();crops.clear();cropStamps.clear();comic={};
@@ -591,9 +625,12 @@ FlowParams App::currentFlowParams(const FlowStyle &s,ReadMode mode,bool side)con
                             clamp(availW*.184f,206.f,270.f)) : 0.f;
     float vw=max(260.f,availW-sideW);
     float vh=max(280.f,availH-(mode==ReadMode::Standard?86.f:60.f));
-    float pw=clamp(std::floor((vw-32.f)/8.f)*8.f,240.f,980.f);
+    const bool facing=mode==ReadMode::Novel && s.mode==FlowMode::Paged && !s.verticalRL &&
+                      vw>=1280.f && vw>=vh*1.18f;
+    const float column=facing ? (vw-32.f-flowGutter)*.5f : vw-32.f;
+    float pw=clamp(std::floor(column/8.f)*8.f,240.f,980.f);
     float ph=clamp(std::floor((vh-24.f)/8.f)*8.f,260.f,1400.f);
-    return {s,pw,ph,max(1.f,dpi)};
+    return {s,pw,ph,max(1.f,dpi),facing};
 }
 FlowStyle App::viewFlow(FlowStyle base,const BookView &view,bool side)const{
     if(view.flow>=0)base.mode=FlowMode(view.flow);
@@ -601,7 +638,7 @@ FlowStyle App::viewFlow(FlowStyle base,const BookView &view,bool side)const{
     if(view.novelFlow>=0)base.mode=FlowMode(view.novelFlow);
     if(view.ownNovel)return withReadingLayout(base,view.novel);
     const auto page=currentFlowParams(base,view.mode,side);
-    auto fit=novelLayout(base,W,page.pageW,page.pageH);
+    auto fit=novelLayout(base,W,page.pageW,page.pageH,page.facing);
     // A serif pair suits long text. Fonts the reader picked stay in place.
     if(!fit.cjkFont && !fit.latinFont && fontOptionAvailable(findCjkFont(2),assetsFontsDir,sysFontsDir) &&
        fontOptionAvailable(findLatinFont(1),assetsFontsDir,sysFontsDir)){
@@ -629,6 +666,8 @@ TextPos App::currentTextPos()const{
     if(!flowDoc() || current<0 || current>=doc->total())return {};
     const auto &p=doc->pages[current];
     if(p.part<0)return {};
+    // A taller viewport can combine images that used to have their own pages.
+    if(pinnedTextPos.image && p.contains(pinnedTextPos))return pinnedTextPos;
     // A reflow can place the same byte in the middle of a new page. Preserve
     // it across successive style changes until navigation changes the location.
     size_t off=p.textStart;
@@ -649,24 +688,29 @@ TextPos App::currentTextPos()const{
             }
         }
     }
-    return {p.part,off};
+    return {p.part,off,p.image};
+}
+// Resolve the same text or illustration for bookmarks, history and back navigation.
+static std::pair<int,bool> pageForTextPos(const Book &book,TextPos pos){
+    int lastInPart=-1,emptyMatch=-1;
+    for(int i=0;i<book.total();++i){
+        const auto &p=book.pages[i];
+        if(p.part==pos.part){
+            lastInPart=i;
+            if(!p.contains(pos))continue;
+            if(pos.image || p.textStart<p.textEnd)return {i,true};
+            if(emptyMatch<0)emptyMatch=i;
+        }else if(p.part>pos.part && lastInPart<0)return {i,true};
+    }
+    if(emptyMatch>=0)return {emptyMatch,true};
+    return {max(0,lastInPart),false};
 }
 void App::syncFlowMarksPages(){
     if(!flowDoc())return;
     record.marks.clear();
     for(auto &bm:flowMarks){
-        int best=0,lastInPart=-1;bool matched=false;
-        for(int i=0;i<doc->total();++i){
-            const auto &p=doc->pages[i];
-            if(p.part==bm.pos.part){
-                lastInPart=i;
-                if(bm.pos.offset>=p.textStart && bm.pos.offset<p.textEnd){best=i;matched=true;break;}
-                if(bm.pos.offset==p.textStart && p.textStart==p.textEnd){best=i;matched=true;break;}
-            }else if(p.part>bm.pos.part && lastInPart<0){best=i;matched=true;break;}
-        }
-        if(!matched && lastInPart>=0)best=lastInPart;
-        bm.page=best;
-        record.marks.insert(best);
+        bm.page=pageForTextPos(*doc,bm.pos).first;
+        record.marks.insert(bm.page);
     }
 }
 void App::scheduleRelayout(bool colorOnly,bool immediate){
@@ -675,6 +719,9 @@ void App::scheduleRelayout(bool colorOnly,bool immediate){
     if(immediate || colorOnly){
         if(hwnd)KillTimer(hwnd,8);
         relayoutQueued=false;
+        // A previous layout can already be committed in the worker but not yet
+        // in the UI. Rebuild the page geometry when superseding that request.
+        colorOnly=colorOnly && !reflowing;
         reflowing=true;
         relayoutToken=worker->relayout(currentFlowParams(),currentTextPos(),flowMarks,colorOnly);
         redraw();
@@ -701,6 +748,10 @@ void App::applyFlowStyle(const FlowStyle &next,bool savePref,bool immediate){
     }
     if(!flowDoc()){redraw();return;}
     if(here.valid())pinnedTextPos=here;
+    // A pending request may still have the opposite direction even when the
+    // new choice matches the last committed layout.
+    if(modeChanged && novelFlow() && (reflowing || !currentFlowParams().sameLayout(doc->flowParams)))
+        layoutChanged=true;
     if(layoutChanged){
         scheduleRelayout(false,immediate);
     }else if(colorChanged){
@@ -809,17 +860,8 @@ void App::opened(shared_ptr<Book> b){
             flowMarks=st->marks;
             syncFlowMarksPages();
             if(st->pos.valid()){
-                int best=0,lastInPart=-1;bool matched=false;
-                for(int i=0;i<doc->total();++i){
-                    const auto &p=doc->pages[i];
-                    if(p.part==st->pos.part){
-                        lastInPart=i;
-                        if(st->pos.offset>=p.textStart && st->pos.offset<p.textEnd){best=i;matched=true;break;}
-                        if(st->pos.offset==p.textStart && p.textStart==p.textEnd){best=i;matched=true;break;}
-                    }else if(p.part>st->pos.part && lastInPart<0){best=i;matched=true;break;}
-                }
-                if(!matched && lastInPart>=0)best=lastInPart;
-                record.page=best;
+                const auto [page,matched]=pageForTextPos(*doc,st->pos);
+                record.page=page;
                 if(matched)pinnedTextPos=st->pos;
                 record.fraction=0.f;
                 found=max(found,0);
@@ -828,7 +870,7 @@ void App::opened(shared_ptr<Book> b){
             for(int mp:record.marks){
                 if(mp>=0 && mp<doc->total()){
                     const auto &p=doc->pages[mp];
-                    if(p.part>=0)flowMarks.push_back({{p.part,p.textStart},mp,{}});
+                    if(p.part>=0)flowMarks.push_back({p.startPos(),mp,{}});
                 }
             }
         }
@@ -883,13 +925,30 @@ void App::collect(){
             if(r.code==EXR_OK && r.book){
                 stopSpeech();
                 bool wasSearch=(tab==Tab::Search && !query.empty());
+                // A page jump may have left the selected hit behind. Preserve its
+                // ordinal, but only follow it if the reader was still on that page.
+                const bool followHit=activeMatch<0 ? followSearchHit :
+                    activeMatch<int(matches.size()) && matches[activeMatch].page==current;
+                const auto here=currentTextPos();
                 doc=std::move(r.book);
                 record.pages=doc->total();
                 forgetImages();texts.clear();tileEdges.clear();selection={};
                 if(r.colorOnly){
                     // Keep exact page index, bookmarks, search matches intact!
                 }else{
-                    flowMarks=std::move(r.bookmarks);
+                    // Navigation and bookmark edits can continue while the worker is busy.
+                    if(here.valid() && here!=r.targetPos){
+                        const auto [page,matched]=pageForTextPos(*doc,here);
+                        if(matched){
+                            r.targetPage=page;
+                            r.targetPos=here;
+                            r.targetFrac=0.f;
+                        }
+                    }
+                    if(flowMarks.size()==r.bookmarks.size() &&
+                       std::equal(flowMarks.begin(),flowMarks.end(),r.bookmarks.begin(),
+                                  [](const FlowBookmark &a,const FlowBookmark &b){return a.pos==b.pos;}))
+                        flowMarks=std::move(r.bookmarks);
                     syncFlowMarksPages();
                     syncNotesPages();
                     current=clamp(r.targetPage,0,doc->total()-1);
@@ -900,7 +959,11 @@ void App::collect(){
                     pinnedTextPos=r.targetPos;
                     sideFocus();
                     if(wasSearch){
+                        // Keep a pending ordinal across consecutive resizes before the scan finishes.
+                        if(activeMatch>=0)matchToRestore=activeMatch;
+                        followSearchHit=followHit;
                         ++findToken;matches.clear();activeMatch=-1;matchScan=0;matchSkipped=0;
+                        findPending=false;matchCapped=false;
                         searching=true;worker->search(query,findToken);
                     }
                 }
@@ -965,7 +1028,11 @@ void App::collect(){
             if(r.search!=findToken)break;
             matchScan=r.scanned;matchSkipped=r.unreadable;matchCapped=r.capped;searching=!r.complete;
             for(auto &m:r.matches)matches.push_back(std::move(m));
-            if(activeMatch<0 && !matches.empty())goMatch(0);
+            // Results arrive one page at a time. Wait for the old occurrence, or
+            // the final batch if a change of page boundaries removed some hits.
+            if(activeMatch<0 && !matches.empty() && (matchToRestore<int(matches.size()) || r.complete))
+                goMatch(min(matchToRestore,int(matches.size())-1),followSearchHit);
+            else if(r.complete)followSearchHit=false;
             if(r.code!=EXR_OK)notice(L"部分页面的文字无法读取。");
             break;
         case Event::Cropped:
@@ -1053,6 +1120,7 @@ float App::zoomFor(const Paper &p)const{
     if(flowDoc()){
         float availW=max(80.f,viewport.width()-28.f);
         float availH=max(80.f,viewport.height()-20.f);
+        if(facingFlow())availW=max(40.f,(availW-flowGutter)*.5f);
         float fx=availW/max(float(p.width),.01f);
         float fy=availH/max(float(p.height),.01f);
         return clamp(flowPaged()?min(fx,fy):min(fx,1.f),.2f,4.f);
@@ -1073,7 +1141,7 @@ void App::recompute(){
     visibleSidebar=doc && (sideWanted() || tab==Tab::Search) && W>=700;
     sidebarW=visibleSidebar ? (tab==Tab::Search ? clamp(W*.255f,246.f,342.f) :
                              clamp(W*.184f,206.f,270.f)) : 0;
-    viewport={sidebarW,56,W,max(100.f,H-(focusView()?4.f:30.f))};
+    viewport={sidebarW,ui::toolbar,W,max(100.f,H-(focusView()?ui::xs:ui::footer))};
     if(!doc)return;
     const int n=doc->total();
     pages.assign(size_t(n),LayoutPage{});
@@ -1183,7 +1251,13 @@ void App::recompute(){
 }
 int App::pageAtPoint(Point pt)const{
     if(!doc || pages.empty())return 0;
-    if(flowPaged())return current;
+    if(flowPaged()){
+        if(flowFirst()!=flowLast()){
+            const bool right=pt.x>=viewport.cx();
+            return right!=doc->rtl ? flowLast() : flowFirst();
+        }
+        return current;
+    }
     if(fixedPaged()){
         int si=activeSpread();
         if(si>=0 && si<int(spreads.size())){
@@ -1284,8 +1358,12 @@ Rect App::paperRect(int page)const{
     double py=c.trimmed?(isWebtoon()?max(1.,floor(fullPy*c.height())):ceil(max(1.,fullPy*c.height()))):fullPy;
     if(record.rotation&1)std::swap(px,py);
     float dw=float(px)/dpi,dh=float(py)/dpi;
-    if(flowPaged() && page==current){
+    if(flowPaged() && page>=flowFirst() && page<=flowLast()){
         float cx=viewport.l+(viewport.width()-dw)*.5f;
+        if(flowFirst()!=flowLast()){
+            const bool right=(page==flowLast())!=doc->rtl;
+            cx=viewport.cx()+(right ? flowGutter*.5f : -flowGutter*.5f-dw);
+        }
         float cy=viewport.t+(viewport.height()-dh)*.5f;
         return box(roundf(cx*dpi)/dpi,roundf(cy*dpi)/dpi,dw,dh);
     }
@@ -1350,7 +1428,7 @@ void App::setOffsets(double y,float x,bool focusSide){
     offsetY=clamp(y,0.,max(0.,totalHeight-viewport.height()));
     offsetX=clamp(x,0.f,max(0.f,widest-viewport.width()));
     int old=current;
-    if(!fixedPaged()){
+    if(!fixedPaged() && !flowPaged()){
         current=pageAt(offsetY+viewport.height()*.5);
     }else if(!focusSide && !spreads.empty()){
         // Keep exact anchor page inside the active spread during pan/zoom.
@@ -1359,7 +1437,11 @@ void App::setOffsets(double y,float x,bool focusSide){
             current=pageAt(offsetY+viewport.height()*.5);
         }
     }
-    if(current!=old)pinnedTextPos={};
+    if(current!=old){
+        pinnedTextPos={};
+        followSearchHit=false;
+        findPending=false;
+    }
     if(current!=old || focusSide){sideFocus();buildWindowTitle();}
     if(current!=old && tracker.hasDocument()){
         tracker.onPageChanged(current,ReadingTracker::systemNow());
@@ -1422,8 +1504,12 @@ void App::jump(int page,bool keep){
     if(!doc || page<0 || page>=doc->total())return;
     int prevPage=current;
     if(keep && page!=current){
-        jumps.push_back({offsetY,offsetX,current});
+        jumps.push_back({offsetY,offsetX,current,currentTextPos()});
         if(jumps.size()>80)jumps.erase(jumps.begin());
+    }
+    if(page!=current){
+        followSearchHit=false;
+        findPending=false;
     }
     pinnedTextPos={};
     current=page;
@@ -1449,8 +1535,12 @@ void App::jump(int page,bool keep){
 void App::restoreJump(){
     if(!doc || jumps.empty())return;
     auto saved=jumps.back();jumps.pop_back();
-    if(pageAt(saved.y+viewport.height()*.5)==saved.page)setOffsets(saved.y,saved.x,true);
-    else jump(saved.page,false);
+    int target=saved.page;
+    if(flowDoc() && saved.text.valid())target=pageForTextPos(*doc,saved.text).first;
+    if(!flowPaged() && target==saved.page && pageAt(saved.y+viewport.height()*.5)==target)
+        setOffsets(saved.y,saved.x,true);
+    else jump(target,false);
+    if(flowDoc() && doc->pages[current].contains(saved.text))pinnedTextPos=saved.text;
 }
 void App::sideFocus(){
     if(!doc || !visibleSidebar)return;
@@ -1494,7 +1584,7 @@ void App::toggleSide(bool force){
     if(focusView())focusSide=force||!focusSide; // temporary, the usual sidebar choice stays
     else settings.sidebar=force||!settings.sidebar;
     reflow();sideFocus();queueSave();redraw();
-    if(flowDoc() && was!=visibleSidebar)scheduleRelayout(false,false);
+    if(flowDoc() && (reflowing || was!=visibleSidebar))scheduleRelayout(false,false);
 }
 void App::chooseTab(Tab next){
     if(!doc)return;
@@ -1514,7 +1604,8 @@ void App::bookmark(int n){
             wstring snip;
             auto tx=texts.find(n);
             if(tx!=texts.end() && tx->second.text)snip=oneLine(tx->second.text->plain,24);
-            flowMarks.push_back({{p.part,p.textStart},n,std::move(snip)});
+            auto pos=n==current && pinnedTextPos.image && p.contains(pinnedTextPos)?pinnedTextPos:p.startPos();
+            flowMarks.push_back({pos,n,std::move(snip)});
             std::sort(flowMarks.begin(),flowMarks.end(),[](const FlowBookmark &a,const FlowBookmark &b){return a.pos<b.pos;});
             syncFlowMarksPages();
             notice((settings.remember?L"已添加书签":L"临时书签 · 已关闭阅读记录")+wstring(L" · 第 ")+to_wstring(n+1)+L" 页");
@@ -1535,16 +1626,20 @@ void App::beginSearch(){
         sidebarWasOpen=settings.sidebar;
         priorTab=tab;tab=Tab::Search;sidebarY=0;
         reflow();sideFocus();
-        if(flowDoc() && was!=visibleSidebar)scheduleRelayout(false,false);
+        // The search panel is wider even when the sidebar was already open.
+        if(flowDoc() && (reflowing || was!=visibleSidebar || !currentFlowParams().sameLayout(doc->flowParams)))
+            scheduleRelayout(false,false);
     }
     requestEdit(Edit::Search);
     redraw();
 }
 void App::find(const wstring &needle){
     query=oneLine(needle,180);
+    matchToRestore=0;
     ++findToken;
     matches.clear();activeMatch=-1;matchScan=0;matchSkipped=0;
     matchCapped=false;findPending=false;searching=!query.empty();sidebarY=0;
+    followSearchHit=searching;
     worker->search(query,findToken);
     redraw();
 }
@@ -1554,15 +1649,19 @@ void App::endSearch(){
     if(hwnd)KillTimer(hwnd,4);
     clearFocus();setEntry(Edit::Search,L"");find({});
     tab=priorTab;sidebarY=0;settings.sidebar=sidebarWasOpen;reflow();sideFocus();redraw();
-    if(flowDoc() && was!=visibleSidebar)scheduleRelayout(false,false);
+    if(flowDoc() && (reflowing || was!=visibleSidebar || !currentFlowParams().sameLayout(doc->flowParams)))
+        scheduleRelayout(false,false);
 }
 void App::goMatch(int index,bool move){
     int n=int(matches.size());if(!n || !doc)return;
+    matchToRestore=0;
     activeMatch=((index%n)+n)%n;
     auto &m=matches[activeMatch];
     if(move && m.page!=current)jump(m.page,false);
-    findPending=true;
-    focusMatch();sideFocus();redraw();
+    followSearchHit=false;
+    findPending=move;
+    if(move)focusMatch();
+    sideFocus();redraw();
 }
 void App::focusMatch(){
     if(activeMatch<0 || activeMatch>=int(matches.size()) || !doc)return;
@@ -1608,13 +1707,26 @@ const Link *App::hitLink(Point point)const{
 wstring App::copiedText()const{
     if(!doc || !doc->canCopy || !selection.active)return {};
     int first=min(selection.start.page,selection.end.page),last=max(selection.start.page,selection.end.page);
+    if(first<0 || last>=doc->total())return {};
     wstring result;
+    int previous=-1;
     for(int p=first;p<=last;++p){
         if(!texts.contains(p))return {};
         auto range=selected(p);if(!range || range->end<=range->start)continue;
         auto &s=texts.at(p).text->plain;
-        if(!result.empty())result+=L"\r\n";
+        // Join adjacent chapter slices using the original whitespace. The
+        // gutter of a spread need not coincide with a paragraph boundary.
+        if(previous>=0){
+            const auto &left=doc->pages[previous], &right=doc->pages[p];
+            const auto &gap=texts.at(previous).text->separatorAfter;
+            if(flowDoc() && p==previous+1 && left.part>=0 && left.part==right.part &&
+               (left.textEnd==right.textStart || !gap.empty()))
+                result+=gap;
+            else
+                result+=L"\r\n";
+        }
         result+=s.substr(range->start,range->end-range->start);
+        previous=p;
     }
     std::replace(result.begin(),result.end(),L'\0',L'\ufffd');
     return result;

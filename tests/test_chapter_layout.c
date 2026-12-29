@@ -95,9 +95,80 @@ static void title(void) {
     exr_layout_free(l);exr_document_free(doc);
   }
 }
+static void short_indent(void) {
+  const char *paragraph="http://www.w3.org/1999/xhtml|p";
+  const exr_node_input nodes[]={
+    {EXR_NODE_DOCUMENT,SIZE_MAX,NULL,NULL,NULL,0},
+    {EXR_NODE_CHAPTER,0,"http://www.w3.org/1999/xhtml|section",NULL,NULL,0},
+    {EXR_NODE_PARAGRAPH,1,paragraph,NULL,NULL,0},
+    {EXR_NODE_TEXT,2,NULL,"甲",NULL,0},
+    {EXR_NODE_PARAGRAPH,1,paragraph,NULL,NULL,0},
+    {EXR_NODE_TEXT,4,NULL,"\u3000\u3000「……」",NULL,0},
+    {EXR_NODE_PARAGRAPH,1,paragraph,NULL,NULL,0},
+    {EXR_NODE_TEXT,6,NULL,"乙",NULL,0},
+    {EXR_NODE_PARAGRAPH,1,paragraph,NULL,NULL,0},
+    {EXR_NODE_TEXT,8,NULL,"\u3000\u3000＊＊＊",NULL,0},
+    {EXR_NODE_BREAK,8,"http://www.w3.org/1999/xhtml|br",NULL,NULL,0},
+    {EXR_NODE_TEXT,8,NULL,"甲",NULL,0},
+    {EXR_NODE_PARAGRAPH,1,paragraph,NULL,NULL,0},
+    {EXR_NODE_TEXT,12,NULL,"\u3000\u3000「",NULL,0},
+    {EXR_NODE_ELEMENT,12,"http://www.w3.org/1999/xhtml|span",NULL,NULL,0},
+    {EXR_NODE_TEXT,14,NULL,"……",NULL,0},
+    {EXR_NODE_TEXT,12,NULL,"」",NULL,0}};
+  const exr_chapter_input chapter={"short","short.xhtml",1,1};
+  const exr_document_input input={"short",nodes,sizeof(nodes)/sizeof(*nodes),&chapter,1,NULL,0};
+  const char projected[]="甲\n「……」\n乙\n＊＊＊\n甲\n「……」";
+  const char *css[]={"p{text-indent:0}","p{text-indent:1em}"};
+  /* The source contributes two em, plus CSS only at the paragraph opening.
+     The line after br starts flush and the span remains on its parent's line. */
+  const int em[][6]={{0,2,0,2,0,2},{1,3,1,3,0,3}};
+  const size_t order[]={1,5,0,3,1};
+  exr_document *doc=NULL;
+  OK(exr_document_create(&input,&doc,&error));
+  CHECK(!strcmp(exr_document_text(doc,NULL),projected));
+  for(size_t j=0;j<2;j++) {
+    exr_layout_config c=config();
+    exr_layout *layout=NULL;
+    exr_pager *pager=NULL;
+    const exr_line *lines;
+    size_t count,offset=0;
+    c.user_css=css[j];
+    c.page.font_size=j ? 20 : 18;
+    /* Leave room for one line. The next short run pauses inside finish_run. */
+    c.page.height=72;
+    OK(exr_layout_create_ex(doc,font,&c,&layout,&error));
+    lines=exr_layout_lines(layout,&count);
+    CHECK(count==6 && lines[1].page>lines[0].page);
+    for(size_t i=0;i<count;i++) {
+      const char *end=strchr(projected+offset,'\n');
+      size_t limit=end ? (size_t)(end-projected) : strlen(projected);
+      CHECK(lines[i].start==offset && lines[i].end==limit);
+      CHECK(near(lines[i].x,c.page.margin+em[j][i]*c.page.font_size));
+      CHECK(exr_layout_page_at(layout,offset)==lines[i].page);
+      offset=limit+1;
+    }
+    OK(exr_pager_create(doc,font,&c,&pager,&error));
+    OK(exr_pager_set_cache(pager,1,0,&error));
+    OK(exr_pager_set_checkpoints(pager,4,2*1024*1024,1,&error));
+    for(size_t i=0;i<sizeof(order)/sizeof(*order);i++) {
+      const exr_line *expected=&lines[order[i]],*actual;
+      const exr_layout *page=NULL;
+      size_t n,k;
+      OK(exr_pager_get(pager,expected->page,&page,&error));
+      CHECK(page);
+      actual=exr_layout_lines(page,&n);
+      for(k=0;k<n && actual[k].start!=expected->start;k++);
+      CHECK(k<n && actual[k].end==expected->end && near(actual[k].x,expected->x));
+    }
+    exr_pager_free(pager);
+    exr_layout_free(layout);
+  }
+  exr_document_free(doc);
+}
 static void indent(void) {
   const char *css[]={"", "p {text-indent:0}","p {text-indent:1em}","section {text-indent:0}","p {text-indent:2em;font-size:20px}"};
   const float expected[]={36,0,18,0,40};size_t j,i,n;
+  short_indent();
   for(j=0;j<5;j++) {
     exr_document *doc=book("甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲", "p",EXR_NODE_PARAGRAPH,NULL,0,css[j]);
     exr_layout *l=NULL;exr_layout_config c=config();const exr_line *lines;
