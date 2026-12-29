@@ -395,14 +395,15 @@ void Draw::logo(Rect r){
     poly({p(74,17),p(60,43),p(49,79),p(50,33)},0xffb28b);
     poly({p(31,58),p(49,79),p(40,50)},0xe06b4c);
 }
-void Draw::art(Rect r,bool night){
+void Draw::art(Rect r,bool night,float open){
     // A folded mountain landscape, drawn from the same planes as the app mark.
     auto p=[&](float x,float y){return Point{r.l+x*r.width()/400,r.t+y*r.height()/230};};
     float s=r.width()/400;
-    auto sun=p(264,71);
+    const float rise=24*(1-open);
+    auto sun=p(264,71+rise);
     dot(sun.x,sun.y,52*s,night?0xce573c:0xf58d6a);
     for(int i=0;i<3;i++){
-        auto a=p(226+12*i,46+9*i),b=p(296+6*i,46+9*i);
+        auto a=p(226+12*i,46+9*i+rise),b=p(296+6*i,46+9*i+rise);
         line(a.x,a.y,b.x,b.y,0xffead4,1.4f*s,.72f);
     }
     poly({p(58,144),p(177,75),p(221,103),p(303,74),p(379,142),p(201,202)},night?0x674039:0xf5b395);
@@ -413,17 +414,27 @@ void Draw::art(Rect r,bool night){
     poly({p(42,144),p(92,128),p(163,144),p(202,179),p(239,148),p(296,145),p(375,148),p(202,198)},0xd6bfa8);
     poly({p(63,125),p(165,137),p(202,177),p(202,198),p(144,164)},0xfdf4de);
     poly({p(202,198),p(202,170),p(249,139),p(362,134),p(269,169)},0xf2e1c5);
-    poly({p(32,74),p(104,81),p(173,116),p(202,174),p(202,198),p(144,141),p(65,116)},0xfffaf0);
-    poly({p(202,198),p(199,159),p(208,104),p(235,66),p(267,32),p(252,93),p(235,149)},0xf6d7ac);
-    poly({p(202,198),p(203,140),p(230,102),p(296,94),p(362,98),p(286,119),p(236,151)},0xfff8e8);
-    poly({p(202,198),p(165,112),p(106,53),p(150,69),p(185,100)},0xe96244);
-    poly({p(202,198),p(185,100),p(161,51),p(200,91),p(211,144)},0xffae7e);
-    poly({p(202,198),p(207,149),p(236,96),p(278,71),p(239,144)},0xfffdf3);
+    // Fan the leaves around the fixed spine. The ink follows the left leaf.
+    auto leaf=[&](float angle){
+        const float a=angle*(1-open),co=cosf(a),si=sinf(a);
+        return [&,co,si](float x,float y){
+            return p(202+(x-202)*co-(y-198)*si,198+(x-202)*si+(y-198)*co);
+        };
+    };
+    auto left=leaf(.16f),right=leaf(-.16f),inner=leaf(.21f),back=leaf(-.21f);
+    const auto spine=p(202,198);
+    poly({left(32,74),left(104,81),left(173,116),left(202,174),spine,left(144,141),left(65,116)},0xfffaf0);
+    poly({spine,back(199,159),back(208,104),back(235,66),back(267,32),back(252,93),back(235,149)},0xf6d7ac);
+    poly({spine,right(203,140),right(230,102),right(296,94),right(362,98),right(286,119),right(236,151)},0xfff8e8);
+    poly({spine,inner(165,112),inner(106,53),inner(150,69),inner(185,100)},0xe96244);
+    poly({spine,inner(185,100),inner(161,51),inner(200,91),inner(211,144)},0xffae7e);
+    poly({spine,right(207,149),right(236,96),right(278,71),right(239,144)},0xfffdf3);
     for(int i=0;i<4;i++){
         float dy=i*7;
-        path({p(76+3*i,93+dy),p(130+3*i,110+dy),p(163+3*i,134+dy)},0xdab9a6,.9f*s);
+        path({left(76+3*i,93+dy),left(130+3*i,110+dy),left(163+3*i,134+dy)},0xdab9a6,.9f*s);
     }
     auto star=[&](float x,float y,float size,Color c){
+        size*=.3f+.7f*open*open;
         poly({p(x,y-size),p(x+size*.18f,y-size*.2f),p(x+size*.8f,y),p(x+size*.18f,y+size*.2f),
             p(x,y+size),p(x-size*.18f,y+size*.2f),p(x-size*.8f,y),p(x-size*.18f,y-size*.2f)},c);
     };

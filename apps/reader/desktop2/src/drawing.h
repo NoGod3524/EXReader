@@ -65,7 +65,7 @@ public:
     float measure(const wstring &s,float size,int weight=400);
     void symbol(Icon type,float x,float y,float size,Color c);
     void logo(Rect r);
-    void art(Rect r,bool dark);
+    void art(Rect r,bool dark,float open=1);
     void typoCover(Rect r,const wstring &title,const wstring &author,const wstring &badge,bool dark);
     void bitmapCover(const Bitmap &img,Rect r,float radius=6,Color mat=0xffffff);
     void shadow(Rect r,float radius,float intensity=1);

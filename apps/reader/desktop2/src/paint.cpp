@@ -6,6 +6,21 @@ constexpr Color white=0xffffff;
 wstring fraction(int n,int total){return to_wstring(n)+L" / "+to_wstring(total);}
 wstring percentage(float value){return to_wstring(int(value*100+.5f))+L"%";}
 bool hasIndex(int n,size_t size){return n>=0 && size_t(n)<size;}
+Color blend(Color a,Color b,float t){
+    auto channel=[&](int shift){
+        return Color(std::lerp(float((a>>shift)&255),float((b>>shift)&255),t)+.5f)<<shift;
+    };
+    return channel(16)|channel(8)|channel(0);
+}
+}
+float App::HomeMotion::step(Track &track,float target,unsigned ms){
+    // Retarget from the last visible frame, including quick pointer reversals.
+    if(!animate || !ms)track={target,target,target,now};
+    else if(track.to!=target)track={track.value,track.value,target,now};
+    if(track.value==target || now-track.start>=ms)return track.value=target;
+    pending=true;
+    const float remaining=1-float(now-track.start)/ms;
+    return track.value=std::lerp(target,track.from,remaining*remaining*remaining);
 }
 Hit App::hit(Point p)const{
     if(busy)return {};
@@ -45,7 +60,13 @@ void App::control(Rect r,Icon icon,Action a,const wstring &tip,bool selected,boo
 void App::action(Rect r,const wstring &s,Icon icon,Action a,bool primary,int arg){
     const auto &c=colors;
     const auto fg=primary?c.onBrand:c.ink;
-    d.fill(r,c.button(primaryDown(r) && down.act==a,highlight(r),primary),ui::controlRadius);
+    const bool pressed=primaryDown(r) && down.act==a,over=highlight(r);
+    Color fill=c.button(pressed,over,primary);
+    if(!doc && primary && (a==Action::Open || a==Action::Recent)){
+        float t=motion.step(motion.primary,over?1.f:0.f,ui::hoverMs);
+        if(!pressed)fill=blend(c.brand,c.brandHover,t);
+    }
+    d.fill(r,fill,ui::controlRadius);
     if(!primary)d.border(r.pad(.5f,.5f),c.outline,ui::controlRadius);
     float lead=icon==Icon::None?0:ui::xl;
     float width=min(d.measure(s,ui::body,ui::strong),r.width()-lead-ui::sm);
@@ -67,8 +88,13 @@ void App::menuRow(Rect r,Icon icon,const wstring &s,const wstring &hint,Action a
     addHit(r,a,{},arg,enable);
 }
 void App::home(){
-    if(homeView==HomeView::Library){libraryView();return;}
-    if(homeView==HomeView::Stats){statsHomeView();return;}
+    if(homeView!=HomeView::Overview){
+        motion.book=motion.primary={};
+        for(auto &card:motion.cards)card={};
+        if(homeView==HomeView::Library)libraryView();
+        else statsHomeView();
+        return;
+    }
     const auto &c=colors;
     homeHeader();
     const bool recent=!settings.items.empty() && settings.remember;
@@ -81,7 +107,8 @@ void App::home(){
     d.fill(box(0,y,W,bandH),c.side);
     d.fill(box(0,y+bandH-1,W,1),c.border);
     const float artW=min(width*.41f,bandH*1.40f),artH=artW*230/400;
-    d.art(box(right-artW,mid-artH/2,artW,artH),settings.dark);
+    const float open=motion.step(motion.book,1,ui::bookMs);
+    d.art(box(right-artW,mid-artH/2,artW,artH),settings.dark,open);
     if(recent){
         const auto &r=settings.items.front();
         d.symbol(Icon::Clock,left+9,mid-71,16,c.accent);
@@ -91,7 +118,7 @@ void App::home(){
                box(left,mid-11,textW,24),ui::body,c.muted);
         const float track=min(textW,320.f);
         d.fill(box(left,mid+21,track,4),c.border,2);
-        if(r.pages>0)d.fill(box(left,mid+21,track*clamp((r.page+1.f)/r.pages,0.f,1.f),4),c.accent,2);
+        if(r.pages>0)d.fill(box(left,mid+21,track*clamp((r.page+1.f)/r.pages,0.f,1.f)*open,4),c.accent,2);
         action(box(left,mid+43,132,40),L"继续阅读",Icon::Book,Action::Recent,true,0);
         action(box(left+144,mid+43,120,40),L"打开文件",Icon::Open,Action::Open);
     }else{
@@ -139,11 +166,12 @@ void App::home(){
         const wstring sub[]={L"试读 6 页示例文档",L"翻页、搜索与缩放",settings.remember?L"在本机保存进度与书签":L"已暂停保存阅读进度"};
         for(int i=0;i<3;++i){
             Rect r=box(left+i*(cardWidth+gap),homeBody.t,cardWidth,compact?100.f:124.f);
-            const bool over=highlight(r);
-            d.fill(r,c.button(primaryDown(r),over,false),ui::overlayRadius);
-            d.border(r,over?c.accent:c.border,ui::overlayRadius);
+            const float t=motion.step(motion.cards[i],highlight(r)?1.f:0.f,ui::hoverMs);
+            d.fill(r,primaryDown(r)?c.pressed:blend(c.panel,c.hover,t),ui::overlayRadius);
+            d.border(r,blend(c.border,c.accent,t),ui::overlayRadius);
             d.symbol(icons[i],r.l+26,r.t+24,20,c.accent);
-            d.symbol(Icon::Next,r.r-24,r.t+24,14,c.muted);
+            const float shift=motion.animate?ui::xs*t:0;
+            d.symbol(Icon::Next,r.r-24+shift,r.t+24,14,blend(c.muted,c.accent,t));
             d.text(titles[i],box(r.l+16,r.b-56,cardWidth-32,22),ui::body,c.ink,ui::strong);
             d.text(sub[i],box(r.l+16,r.b-32,cardWidth-32,20),ui::caption,c.muted);
             addHit(r,i==0?Action::Guide:i==1?Action::Keys:Action::SaveHistory,i==2?L"切换是否保留阅读记录":L"");
@@ -1026,7 +1054,7 @@ void App::hint(){
     d.shadow(r,ui::controlRadius);d.fill(r,colors.ink,ui::controlRadius,.97f);
     d.text(s,r.pad(10,0),ui::caption,colors.panel,ui::regular,Align::Center);
 }
-void App::paint(){
+void App::paint(u64 timeMs){
     if(!ready || W<1 || H<1 || !d.ready())return;
     ++frame;
     hits.clear();urgent.clear();render.clear();thumbs.clear();prefetch.clear();inView.clear();
@@ -1038,6 +1066,7 @@ void App::paint(){
     colors=Palette::withTheme(settings.dark);
     d.start(colors.background);
     if(doc){
+        if(motion.marker.value)motion={};
         canvas();sidebar();toolbar();footer();
         if(findPending && activeMatch>=0 && activeMatch<int(matches.size())){
             int page=matches[activeMatch].page;
@@ -1048,7 +1077,13 @@ void App::paint(){
             urgent.insert(urgent.begin(),Key{Work::Text,translateWantPage});
         if(speechWantPage>=0 && speechWantPage<doc->total() && !texts.contains(speechWantPage))
             urgent.insert(urgent.begin(),Key{Work::Text,speechWantPage});
-    }else home();
+    }else{
+        motion.animate=homeAnimations && winActive && !winMinimized && !busy && popup==Popup::None;
+        motion.now=timeMs?timeMs:GetTickCount64();
+        motion.pending=false;
+        home();
+    }
+    setHomeTimer(motion.pending);
     paintPopup();notification();hint();
     if(!d.finish()){
         recoverTarget();

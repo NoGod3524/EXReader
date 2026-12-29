@@ -12,6 +12,7 @@ inline constexpr float caption=12, body=14, subtitle=20, title=28;
 inline constexpr int regular=400, strong=600;
 inline constexpr float controlRadius=4, coverRadius=6, overlayRadius=8;
 inline constexpr float target=32, controlHeight=36, focusStroke=2;
+inline constexpr unsigned hoverMs=140, tabMs=200, bookMs=380;
 
 struct Theme {
     Color surface, pane, ink, secondary, edge, outline, hover, pressed;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "app.h"
 #include <commctrl.h>
+#include <cstdlib>
 #include <string_view>
 
 namespace desk {
@@ -114,10 +115,13 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
                   "all 40 packaged file icons and primary PDF/EPUB assets present");
         }
         if(!check(exr_abi_version()==EXR_ABI_VERSION,"compatible SDK"))return 4;
-        auto click=[&](Action a,int arg=0){
+        auto actionPoint=[&](Action a,int arg=0){
             auto it=std::find_if(hits.begin(),hits.end(),[&](auto &h){return h.act==a && h.arg==arg && h.enabled;});
             if(it==hits.end())throw std::runtime_error("missing UI action "+std::to_string(int(a)));
-            auto pt=Point{it->rect.cx(),it->rect.cy()};
+            return Point{it->rect.cx(),it->rect.cy()};
+        };
+        auto click=[&](Action a,int arg=0){
+            auto pt=actionPoint(a,arg);
             press(pt,1);release(pt,1);
         };
         auto imageReady=[&](int page){
@@ -128,7 +132,54 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
             for(const auto &[k,b]:images)if(k.page==page && k.type==kind && b.bitmap && !b.error && b.nonwhite)return true;
             return false;
         };
+        // Drive the real renderer at fixed times. Extra film frames are opt-in.
+        const bool capture=std::getenv("EXR_CAPTURE_HOME_MOTION")!=nullptr;
+        int filmFrame=0;
+        auto checkMotion=[&](bool recent){
+            resize(810,520,1);
+            motion={};homeAnimations=true;
+            u64 tick=1000;
+            auto advance=[&](unsigned ms){
+                paint(tick);
+                for(unsigned i=0;capture && i<ms;i+=20){
+                    if(i)paint(tick+i);
+                    d.savePNG(out/("motion-"+std::to_string(filmFrame++)+".png"));
+                }
+                tick+=ms;paint(tick);
+            };
+            advance(80);
+            check(motion.pending && motion.book.value>0 && motion.book.value<1,"home motion opens once");
+            d.savePNG(out/(recent?"recent-opening.png":"home-opening.png"));
+            advance(560);
+            check(!motion.pending && motion.book.value==1,"home motion rests without more frames");
+            d.savePNG(out/(recent?"recent-rest.png":"home-rest.png"));
+            pointer(actionPoint(recent?Action::Recent:Action::Open));advance(420);
+            check(motion.primary.value==1 && !motion.pending,"home motion primary hover completes");
+            if(!recent){
+                pointer(actionPoint(Action::Guide));advance(60);
+                const float hover=motion.cards[0].value;
+                check(hover>0 && hover<1 && hit(mouse).act==Action::Guide,"home motion keeps the card hit area");
+                pointer({-1,-1});advance(40);
+                check(motion.cards[0].value>0 && motion.cards[0].value<hover,"home motion reverses from current hover");
+                pointer(actionPoint(Action::Guide));advance(400);
+                d.savePNG(out/"home-hover.png");
+                pointer(actionPoint(Action::Keys));advance(460);
+                pointer(actionPoint(Action::SaveHistory));advance(460);
+                pointer({-1,-1});advance(260);
+                const float start=motion.marker.value;
+                click(Action::HomeLibrary);advance(60);
+                check(homeView==HomeView::Library && motion.marker.value>start &&
+                      motion.marker.value<actionPoint(Action::HomeLibrary).x,"home motion follows the active tab");
+                advance(560);click(Action::HomeOverview);advance(620);
+            }
+            pointer({-1,-1});advance(360);
+            pointer(actionPoint(recent?Action::Recent:Action::Open));paint(tick);
+            homeAnimations=false;paint(tick);
+            check(!motion.pending && motion.primary.value==1,"home motion stops immediately when disabled");
+            pointer({-1,-1});paint();
+        };
         resize(810,520,1);shot(out/"01-home-narrow.png");
+        checkMotion(false);
         resize(1698,1062,1.5f);shot(out/"01-home-hidpi.png");
         resize(1336,838,1);shot(out/"01-home.png");
         click(Action::Guide);
@@ -237,6 +288,8 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
         // Keep build paths out of screenshot evidence. Restore the saved record below.
         if(!settings.items.empty())settings.items.front().path=fs::path(L"示例文档")/guide.filename();
         shot(out/"11-recent.png");
+        checkMotion(true);
+        resize(1336,838,1);
         settings.items.clear();settings.load();
         check(settings.items.size()==1 && settings.items.front().marks.contains(2),"saved bookmarks reload");
         open(guide);settle();
