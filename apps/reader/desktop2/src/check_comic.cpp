@@ -473,6 +473,7 @@ void App::checkComic(const fs::path &out, const fs::path &fixtures, std::ostream
               app.doc->bytes==fs::file_size(seven) && app.doc->total()==3 &&
               app.doc->pages[1].width<app.doc->pages[1].height && app.doc->pages[2].width>app.doc->pages[2].height,
               "SDK opens real Unicode 7Z in natural 1, 2, 10 order with original archive identity");
+        check(app.doc && app.doc->fontCount==0,"image archives skip the text fallback fonts");
         app.key(VK_RIGHT,false,false,false);app.settle();
         auto shot=out/"11-archive-seven.png";app.shot(shot);
         Pixels rendered;size_t teal=0,coral=0;
@@ -575,6 +576,7 @@ void App::checkComic(const fs::path &out, const fs::path &fixtures, std::ostream
         check(app.settle(30000) && app.doc && app.doc->total() == 7 &&
               app.comic.mode == PageMode::Single,
               "CBZ opens in Single page-at-a-time mode by default");
+        check(app.doc && app.doc->fontCount==0,"CBZ pages do not load text fallback fonts");
         app.shot(out / "05-cbz-single-light.png");
 
         // Switch to Dual mode via keyboard 'D'

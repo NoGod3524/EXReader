@@ -171,7 +171,7 @@ exr_status FlowDocument::select(size_t part, exr_control control) {
     auto cfg = makeConfig(control);
     exr_layout *view = nullptr;
     if (!pagedParts.contains(part)) {
-        status = exr_layout_create_ex(doc, font, &cfg, &view, &err);
+        status = exr_layout_create_ex(doc, font.get(), &cfg, &view, &err);
         if (status == EXR_LIMIT && publication) {
             size_t count = 0, images = 0;
             const auto *nodes = exr_document_nodes(doc, &count);
@@ -183,7 +183,7 @@ exr_status FlowDocument::select(size_t part, exr_control control) {
     }
     if (!layout) {
         exr_pager *stream = nullptr;
-        status = exr_pager_create(doc, font, &cfg, &stream, &err);
+        status = exr_pager_create(doc, font.get(), &cfg, &stream, &err);
         if (status != EXR_OK) return status;
         pager.reset(stream);
         // Text-only extraction may return without requesting any page. The
@@ -220,7 +220,7 @@ exr_status FlowDocument::pageView(const Span &span, exr_control ctrl, const exr_
             view = nullptr;
             auto cfg = makeConfig(ctrl);
             exr_pager *fresh = nullptr;
-            status = exr_pager_create(document.get(), font, &cfg, &fresh, &err);
+            status = exr_pager_create(document.get(), font.get(), &cfg, &fresh, &err);
             if (status != EXR_OK) return status;
             pager.reset(fresh);
             status = getPage();
@@ -311,23 +311,23 @@ vector<FlowDocument::Span> FlowDocument::illustrationPages(const vector<Plate> &
     return result;
 }
 
-exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_font *nextFont,
+exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, const shared_ptr<exr_font> &nextFont,
                                   exr_control control, bool initial) {
     if (cancelled(control)) return EXR_CANCELLED;
     FlowParams prevParams = params;
     string prevCss = userCss;
-    exr_font *prevFont = font;
+    auto prevFont = font;
     float prevScale = layoutScale, prevEffH = effH, prevEffV = effV;
 
     auto restore = [&]() {
         params = prevParams;
         userCss = std::move(prevCss);
-        font = prevFont;
         layoutScale = prevScale;
         effH = prevEffH;
         effV = prevEffV;
         layout.reset();
         pager.reset();
+        font = prevFont;
         loaded = SIZE_MAX;
         rendered = -1;
         exr_bitmap_free(&surface);
@@ -618,7 +618,7 @@ exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_
     return cancelled(control) ? EXR_CANCELLED : EXR_OK;
 }
 
-exr_status FlowDocument::open(Book &book, exr_font *fallback, const exr_source &source,
+exr_status FlowDocument::open(Book &book, const shared_ptr<exr_font> &fallback, const exr_source &source,
                               const vector<uchar> &data, const FlowParams &initial) {
     exr_error err{};
     exr_publication *raw = nullptr;
@@ -693,7 +693,7 @@ bool FlowDocument::recolor(const FlowParams &nextParams) {
     return true;
 }
 
-exr_status FlowDocument::relayout(Book &book, exr_font *nextFont, const FlowParams &nextParams,
+exr_status FlowDocument::relayout(Book &book, const shared_ptr<exr_font> &nextFont, const FlowParams &nextParams,
                                   TextPos anchor, exr_control ctrl, int &outPage, float &outFrac,
                                   vector<FlowBookmark> &bookmarks) {
     exr_status status = paginate(book, nextParams, nextFont, ctrl, false);

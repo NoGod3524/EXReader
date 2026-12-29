@@ -295,7 +295,7 @@ bool checkIllustrationPixels(const fs::path &file, const fs::path &fontPath, int
     exr_font *raw = nullptr;
     exr_error error{};
     if (exr_font_open(utf8(fontPath.wstring()).c_str(), &raw, &error) != EXR_OK) return false;
-    std::unique_ptr<exr_font, decltype(&exr_font_free)> font(raw, exr_font_free);
+    shared_ptr<exr_font> font(raw, exr_font_free);
     std::ifstream in(file, std::ios::binary);
     vector<uchar> data{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
     exr_source source{};
@@ -315,7 +315,7 @@ bool checkIllustrationPixels(const fs::path &file, const fs::path &fontPath, int
     FlowParams p;
     p.pageW = 800; p.pageH = 600;
     p.style.marginH = p.style.marginV = 30;
-    if (flow.open(book, font.get(), source, data, p) != EXR_OK || book.total() < 3 ||
+    if (flow.open(book, font, source, data, p) != EXR_OK || book.total() < 3 ||
         flow.pageForPos({0, 0}) != 0) return false;
     if (galleryCount) {
         if (book.total() != galleryCount + 1 || book.coveredTextBytes != book.sourceTextBytes) return false;

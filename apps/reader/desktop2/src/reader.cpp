@@ -228,16 +228,15 @@ vector<Match> PageText::find(int page,const wstring &needle,size_t limit) const{
 }
 
 class FontCatalog {
-    struct Entry {
-        std::pair<int,int> key{0,0};
-        exr_font *font=nullptr;
-        u64 stamp=0;
-    };
     fs::path assetsDir,sysDir;
-    vector<Entry> cache;
-    u64 tick=0;
+    // Reuse the live document's font without keeping old typefaces alive.
+    std::pair<int,int> lastKey{};
+    std::weak_ptr<exr_font> last;
+    friend exr_font *createFallbackFont();
     exr_font *build(int cjkId,int latinId){
-        vector<vector<uchar>> data;
+        // exr_font_create copies its inputs. Map the originals only for this call.
+        using View=std::unique_ptr<void,decltype(&UnmapViewOfFile)>;
+        vector<View> data;
         vector<exr_font_input> inputs;
         std::set<std::pair<wstring,unsigned>> seen;
         size_t totalBytes=0;
@@ -247,19 +246,23 @@ class FontCatalog {
             if(inputs.size()>=maxFaces)return false;
             std::pair<wstring,unsigned> id{pathKey(file.wstring()),index};
             if(seen.contains(id))return false;
-            std::ifstream in(file,std::ios::binary|std::ios::ate);
-            if(!in)return false;
-            auto n=in.tellg();
-            if(n<=0 || n>36*1024*1024)return false;
-            size_t sz=size_t(n);
-            if(totalBytes+sz>maxBytes)return false;
-            vector<uchar> bytes(sz);
-            in.seekg(0);
-            if(!in.read(reinterpret_cast<char*>(bytes.data()),n))return false;
+            HANDLE in=CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
+                                  nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+            if(in==INVALID_HANDLE_VALUE)return false;
+            LARGE_INTEGER n{};
+            const bool valid=GetFileSizeEx(in,&n) && n.QuadPart>0 && n.QuadPart<=36*1024*1024 &&
+                             size_t(n.QuadPart)<=maxBytes-totalBytes;
+            HANDLE map=valid?CreateFileMappingW(in,nullptr,PAGE_READONLY,0,0,nullptr):nullptr;
+            CloseHandle(in);
+            if(!map)return false;
+            const size_t sz=size_t(n.QuadPart);
+            View bytes(MapViewOfFile(map,FILE_MAP_READ,0,0,sz),UnmapViewOfFile);
+            CloseHandle(map);
+            if(!bytes)return false;
             seen.insert(std::move(id));
             totalBytes+=sz;
             data.push_back(std::move(bytes));
-            inputs.push_back({data.back().data(),data.back().size(),index});
+            inputs.push_back({data.back().get(),sz,index});
             return true;
         };
         auto addOption=[&](const FontOption &opt){
@@ -317,46 +320,20 @@ public:
         wchar_t windows[MAX_PATH+1]{};
         if(GetWindowsDirectoryW(windows,MAX_PATH))sysDir=fs::path(windows)/L"Fonts";
     }
-    ~FontCatalog(){
-        for(auto &e:cache)if(e.font)exr_font_free(e.font);
-    }
-    exr_font *get(int cjkId=0,int latinId=0){
+    shared_ptr<exr_font> get(int cjkId,int latinId){
         if(!fontOptionAvailable(findCjkFont(cjkId),assetsDir,sysDir))cjkId=0;
         if(!fontOptionAvailable(findLatinFont(latinId),assetsDir,sysDir))latinId=0;
         std::pair<int,int> key{cjkId,latinId};
-        for(auto &e:cache){
-            if(e.key==key){e.stamp=++tick;return e.font;}
-        }
-        exr_font *f=build(cjkId,latinId);
+        if(key==lastKey)if(auto cached=last.lock())return cached;
+        shared_ptr<exr_font> f(build(cjkId,latinId),exr_font_free);
         if(!f && (cjkId!=0 || latinId!=0))return get(0,0);
-        if(cache.size()>=4){
-            auto victim=std::min_element(cache.begin(),cache.end(),
-                [](const Entry &a,const Entry &b){return a.stamp<b.stamp;});
-            if(victim->font)exr_font_free(victim->font);
-            cache.erase(victim);
-        }
-        cache.push_back({key,f,++tick});
+        lastKey=key;
+        last=f;
         return f;
     }
 };
 exr_font *createFallbackFont(){
-    FontCatalog catalog;
-    auto f=catalog.get(0,0);
-    // Transfer ownership out by rebuilding standalone (catalog frees cached entries).
-    if(!f)return nullptr;
-    vector<vector<uchar>> blobs;
-    vector<exr_font_input> inputs;
-    size_t n=exr_font_count(f);
-    for(size_t i=0;i<n;++i){
-        exr_font_input src{};exr_error err{};
-        if(exr_font_source(f,i,&src,&err)==EXR_OK && src.data && src.size){
-            blobs.emplace_back(static_cast<const uchar*>(src.data),static_cast<const uchar*>(src.data)+src.size);
-            inputs.push_back({blobs.back().data(),blobs.back().size(),src.face_index});
-        }
-    }
-    exr_font *out=nullptr;exr_error err{};
-    if(!inputs.empty())exr_font_create(inputs.data(),inputs.size(),&out,&err);
-    return out;
+    return FontCatalog().build(0,0);
 }
 static exr_control cancellable(std::atomic<bool> &stop){
     exr_control ctrl{};
@@ -367,6 +344,7 @@ static exr_control cancellable(std::atomic<bool> &stop){
 
 class Document {
     HANDLE file=INVALID_HANDLE_VALUE;
+    shared_ptr<exr_font> fixedFallback;
     exr_fixed_document *pdf=nullptr;
     std::unique_ptr<FlowDocument> flow;
     AdaptiveTiles tiles;
@@ -409,7 +387,7 @@ public:
         if(pdf)exr_fixed_free(pdf);
         if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);
     }
-    exr_status load(const fs::path &path,const string &password,exr_font *fonts,const FlowParams &flowParams,exr_control ctrl,bool comicZip){
+    exr_status load(const fs::path &path,const string &password,FontCatalog &catalog,const FlowParams &flowParams,exr_control ctrl,bool comicZip){
         const auto *format=formatOf(path,comicZip);
         if(!format)return EXR_ARGUMENT;
         book->kind=format->kind;
@@ -421,7 +399,6 @@ public:
         b.bytes=(u64(info.nFileSizeHigh)<<32)|info.nFileSizeLow;
         b.stamp=(u64(info.ftLastWriteTime.dwHighDateTime)<<32)|info.ftLastWriteTime.dwLowDateTime;
         if(!b.bytes)return EXR_FORMAT;
-        b.fontCount=fonts ? int(exr_font_count(fonts)) : 0;
         vector<uchar> inputBytes;
         if(b.kind!=EXR_PDF && b.kind!=EXR_EPUB){
             // The non-streaming SDK entry points take at most EXR_MAX_INPUT.
@@ -440,6 +417,9 @@ public:
             auto status=prepareComic(path,inputBytes,ctrl);
             if(status!=EXR_OK)return status;
         }
+        shared_ptr<exr_font> fallback;
+        if(b.kind!=EXR_CBZ)fallback=catalog.get(flowParams.style.cjkFont,flowParams.style.latinFont);
+        b.fontCount=int(exr_font_count(fallback.get()));
         if(!isFixed(b.kind)){
             flow=std::make_unique<FlowDocument>();
             exr_source input{};
@@ -448,13 +428,14 @@ public:
                 size_t got=0;
                 return readBytes(self,offset,buf,n,&got)==EXR_OK ? got : 0;
             };
-            return flow->open(b,fonts,input,inputBytes,flowParams);
+            return flow->open(b,fallback,input,inputBytes,flowParams);
         }
         exr_pdf_security_info security{};
         security.struct_size=sizeof(security);
         exr_fixed_open_options open{};
         open.struct_size=sizeof(open);
-        open.fallback_font=fonts;
+        fixedFallback=std::move(fallback);
+        open.fallback_font=fixedFallback.get();
         open.pdf_password=password.empty()?nullptr:password.data();
         open.pdf_password_size=password.size();
         open.pdf_security=&security;
@@ -497,7 +478,7 @@ public:
     }
     bool isFlow()const{return bool(flow);}
     bool supportsEnhance()const{return !flow;}
-    exr_status relayout(const FlowParams &nextFlow,exr_font *font,TextPos anchor,exr_control ctrl,
+    exr_status relayout(const FlowParams &nextFlow,const shared_ptr<exr_font> &font,TextPos anchor,exr_control ctrl,
                         int &outPage,float &outFrac,vector<FlowBookmark> &bookmarks,shared_ptr<Book> &outBook){
         if(!flow)return EXR_UNSUPPORTED;
         auto copy=make_shared<Book>(*book);
@@ -736,8 +717,7 @@ void Worker::run(){
                 }else{
                     if(!fonts)fonts=std::make_unique<FontCatalog>();
                     candidate=std::make_unique<Document>();
-                    auto f=fonts->get(opening->flow.style.cjkFont,opening->flow.style.latinFont);
-                    r.code=candidate->load(opening->path,opening->password,f,opening->flow,ctrl,opening->comicZip);
+                    r.code=candidate->load(opening->path,opening->password,*fonts,opening->flow,ctrl,opening->comicZip);
                     if(r.code==EXR_OK){r.event=Event::Opened;r.book=candidate->book;}
                 }
             }else if(relayoutReq){

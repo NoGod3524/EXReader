@@ -36,6 +36,7 @@ target_compile_features(EXReader PRIVATE cxx_std_20)
 target_compile_definitions(EXReader PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN
     UNICODE _UNICODE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 target_compile_options(EXReader PRIVATE
+    "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CXX>>:-O2;-fno-align-functions;-fno-align-jumps;-fno-align-labels;-fno-align-loops>"
     "$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic;-finput-charset=UTF-8;-fexec-charset=UTF-8;-fno-ident>")
 target_include_directories(EXReader PRIVATE "${root}" "${engine}/include" "${root}/src")
 set_source_files_properties(src/app.rc PROPERTIES OBJECT_DEPENDS

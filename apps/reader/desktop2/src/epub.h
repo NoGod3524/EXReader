@@ -9,6 +9,7 @@ namespace desk {
 // single chapter layout and a single native bitmap, never a book of bitmaps.
 class FlowDocument {
     template<class T, auto release> using Owned = std::unique_ptr<T,decltype(release)>;
+    shared_ptr<exr_font> font;
     Owned<exr_publication,exr_publication_free> publication{nullptr,exr_publication_free};
     Owned<exr_document,exr_document_free> document{nullptr,exr_document_free};
     Owned<exr_layout,exr_layout_free> layout{nullptr,exr_layout_free};
@@ -31,7 +32,6 @@ class FlowDocument {
     std::map<size_t,string> textCache;
     size_t loaded=SIZE_MAX;
     size_t cachedBytes=0;
-    exr_font *font=nullptr; // worker owns the font catalog
     exr_bitmap surface{};
     int rendered=-1;
     FlowParams params{};
@@ -49,14 +49,14 @@ class FlowDocument {
     static bool collectPlates(const exr_layout *view,size_t first,vector<Plate> &plates,
                               vector<size_t> &nodePages,bool gallery);
     vector<Span> illustrationPages(const vector<Plate> &plates,exr_control control)const;
-    exr_status paginate(Book &book,const FlowParams &nextParams,exr_font *nextFont,
+    exr_status paginate(Book &book,const FlowParams &nextParams,const shared_ptr<exr_font> &nextFont,
                         exr_control control,bool initial);
     wstring snippetFromText(size_t part,size_t offset)const;
 public:
     ~FlowDocument();
-    exr_status open(Book &book,exr_font *fallback,const exr_source &source,
+    exr_status open(Book &book,const shared_ptr<exr_font> &fallback,const exr_source &source,
                     const vector<uchar> &data,const FlowParams &initial);
-    exr_status relayout(Book &book,exr_font *nextFont,const FlowParams &nextParams,
+    exr_status relayout(Book &book,const shared_ptr<exr_font> &nextFont,const FlowParams &nextParams,
                         TextPos anchor,exr_control ctrl,int &outPage,float &outFrac,
                         vector<FlowBookmark> &bookmarks);
     bool recolor(const FlowParams &nextParams);
