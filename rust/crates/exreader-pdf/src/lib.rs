@@ -7,8 +7,8 @@
 #![cfg_attr(doctest, doc = include_str!("../../../docs/pdf.md"))]
 
 pub mod annotations_edit;
-mod cmaps;
 mod appearance;
+mod cmaps;
 pub(crate) mod edit;
 pub mod encoding;
 mod font;

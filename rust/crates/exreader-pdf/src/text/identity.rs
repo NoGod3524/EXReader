@@ -574,7 +574,7 @@ fn integral_advance(width: f32) -> Option<u16> {
 // Profiles identify the glyph order, not merely the font family.
 // Both independent anchors must exist in the embedded subset.
 use super::{Dict, Name, Object, Stream};
-use hayro_interpret::hayro_cmap::{BfString, CMap, CMapName, load_embedded};
+use hayro_interpret::hayro_cmap::{BfString, CMap, CMapName, CidFamily, load_embedded};
 use skrifa::raw::{
     TableProvider,
     tables::glyf::{Anchor, Component, CompositeGlyphFlags, Glyph, Transform},
@@ -770,7 +770,7 @@ pub(super) fn declared_japan(parent: &Dict<'_>, child: &Dict<'_>) -> bool {
     {
         return false;
     }
-    has_order(parent, child, b"Japan1")
+    declared_collection(parent, child) == Some(CidFamily::AdobeJapan1)
 }
 
 fn has_identity_order(parent: &Dict<'_>, child: &Dict<'_>) -> bool {
@@ -781,20 +781,30 @@ fn has_identity_order(parent: &Dict<'_>, child: &Dict<'_>) -> bool {
     {
         return false;
     }
-    has_order(parent, child, b"Identity")
+    declared_collection(parent, child) == Some(CidFamily::AdobeIdentity)
 }
 
-fn has_order(parent: &Dict<'_>, child: &Dict<'_>, ordering: &[u8]) -> bool {
+pub(super) fn declared_collection(parent: &Dict<'_>, child: &Dict<'_>) -> Option<CidFamily> {
     let scope = if child.contains_key(b"CIDSystemInfo") {
         child
     } else {
         parent
     };
-    let Some(info) = scope.get::<Dict<'_>>(b"CIDSystemInfo") else {
-        return false;
+    let info = scope.get::<Dict<'_>>(b"CIDSystemInfo")?;
+    let Object::String(registry) = info.get::<Object<'_>>(b"Registry")? else {
+        return None;
     };
-    matches!(info.get::<Object<'_>>(b"Registry"),Some(Object::String(v)) if v.as_bytes()==b"Adobe")
-        && matches!(info.get::<Object<'_>>(b"Ordering"),Some(Object::String(v)) if v.as_bytes()==ordering)
+    let Object::String(ordering) = info.get::<Object<'_>>(b"Ordering")? else {
+        return None;
+    };
+    match (registry.as_bytes(), ordering.as_bytes()) {
+        (b"Adobe", b"Identity") => Some(CidFamily::AdobeIdentity),
+        (b"Adobe", b"Japan1") => Some(CidFamily::AdobeJapan1),
+        (b"Adobe", b"GB1") => Some(CidFamily::AdobeGB1),
+        (b"Adobe", b"CNS1") => Some(CidFamily::AdobeCNS1),
+        (b"Adobe", b"Korea1") => Some(CidFamily::AdobeKorea1),
+        _ => None,
+    }
 }
 
 // A single untransformed component can reuse another outline with a

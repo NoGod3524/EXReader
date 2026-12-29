@@ -29,13 +29,26 @@ fn unembedded<'a>(dict: &Dict<'a>) -> Option<Dict<'a>> {
     missing.then_some(child)
 }
 
-/// A predefined CMap other than the identity names the characters by itself,
-/// so that any face can carry them through extraction.
-fn predefined(dict: &Dict<'_>) -> bool {
-    unembedded(dict).is_some()
-        && dict
-            .get::<Name<'_>>(b"Encoding")
-            .is_some_and(|name| !name.as_str().starts_with("Identity"))
+#[derive(PartialEq)]
+enum Mapping {
+    Predefined,
+    Identity(CidFamily),
+}
+
+/// Identity maps codes to CIDs only. Require an Adobe collection that can
+/// supply the Unicode mapping when the PDF omits ToUnicode.
+fn mapping(dict: &Dict<'_>) -> Option<Mapping> {
+    let child = unembedded(dict)?;
+    let encoding = dict.get::<Name<'_>>(b"Encoding")?;
+    match encoding.as_str() {
+        "Identity-H" | "Identity-V" => {
+            let family = super::identity::declared_collection(dict, &child)?;
+            family.ucs2_cmap()?;
+            Some(Mapping::Identity(family))
+        }
+        name if name.starts_with("Identity") => None,
+        _ => Some(Mapping::Predefined),
+    }
 }
 
 fn eligible(dict: &Dict<'_>) -> bool {
@@ -100,8 +113,9 @@ pub(crate) fn host_only(
     latin_host(&**resolve, &*InterpreterSettings::default().font_resolver)
 }
 
-/// Base names of which every font passes `test`.
-fn candidates(resources: &Dict<'_>, test: fn(&Dict<'_>) -> bool) -> HashMap<String, bool> {
+/// The resolver sees only a base name and collection. Do not guess when
+/// resources sharing that name disagree about how their codes are mapped.
+fn candidates(resources: &Dict<'_>) -> HashMap<String, Option<Mapping>> {
     let mut names = HashMap::new();
     if let Some(fonts) = resources.get::<Dict<'_>>(b"Font") {
         for (index, key) in fonts.keys().enumerate() {
@@ -118,10 +132,14 @@ fn candidates(resources: &Dict<'_>, test: fn(&Dict<'_>) -> bool) -> HashMap<Stri
             if family.len() > 255 {
                 continue;
             }
-            let permitted = test(&dict);
+            let permitted = mapping(&dict);
             names
                 .entry(family.to_owned())
-                .and_modify(|allow| *allow &= permitted)
+                .and_modify(|previous| {
+                    if *previous != permitted {
+                        *previous = None;
+                    }
+                })
                 .or_insert(permitted);
         }
     }
@@ -129,26 +147,20 @@ fn candidates(resources: &Dict<'_>, test: fn(&Dict<'_>) -> bool) -> HashMap<Stri
 }
 
 pub(super) fn configure(settings: &mut InterpreterSettings, resources: &Dict<'_>) {
-    let allowed = candidates(resources, eligible);
-    let named = candidates(resources, predefined);
+    let named = candidates(resources);
     let builtin = InterpreterSettings::default().font_resolver;
     let resolve = settings.font_resolver.clone();
     settings.font_resolver = Arc::new(move |query| match query {
         FontQuery::Standard(_) => builtin(query).or_else(|| resolve(query)),
         FontQuery::Fallback(request) => resolve(query).or_else(|| {
-            if named.get(request.post_script_name.as_ref()?) == Some(&true) {
-                let latin = FontQuery::Standard(StandardFont::Helvetica);
-                return resolve(&latin).or_else(|| builtin(&latin));
-            }
-            if !request
-                .character_collection
-                .as_ref()
-                .is_some_and(|c| c.family == CidFamily::AdobeJapan1)
-                || allowed.get(request.post_script_name.as_ref()?) != Some(&true)
+            let mapping = named.get(request.post_script_name.as_ref()?)?.as_ref()?;
+            if let Mapping::Identity(family) = mapping
+                && request.character_collection.as_ref()?.family != *family
             {
                 return None;
             }
-            latin_host(&*resolve, &*builtin)
+            let latin = FontQuery::Standard(StandardFont::Helvetica);
+            resolve(&latin).or_else(|| builtin(&latin))
         }),
     });
 }
@@ -198,14 +210,15 @@ mod tests {
     }
 
     #[test]
-    fn only_missing_unmapped_japan1_uses_the_host_carrier() {
+    fn missing_fonts_of_a_collection_use_the_host_or_builtin_carrier() {
         assert_eq!(resolve(CidFamily::AdobeJapan1, "", false, true), Some(2));
         assert_eq!(resolve(CidFamily::AdobeJapan1, "", true, true), Some(1));
-        assert_eq!(resolve(CidFamily::AdobeJapan1, "", false, false), None);
         assert_eq!(resolve(CidFamily::AdobeGB1, "", false, true), None);
+        // The built-in face has index 0.
+        assert_eq!(resolve(CidFamily::AdobeJapan1, "", false, false), Some(0));
         assert_eq!(
             resolve(CidFamily::AdobeJapan1, "/ToUnicode << >>", false, true),
-            None
+            Some(2)
         );
     }
 }
