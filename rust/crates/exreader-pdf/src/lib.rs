@@ -645,7 +645,7 @@ impl PdfDocument {
             device,
             &renderer::interpreter::InterpretOptions {
                 native_reader: self.native_reader,
-                partial_tile: false,
+                tile: None,
                 settings: &self.interpreter_settings,
                 control,
             },

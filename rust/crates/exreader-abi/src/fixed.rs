@@ -411,6 +411,7 @@ impl Host {
         )?;
         canvas.set_layer_budget(o.layer_budget)?;
         canvas.set_work_budget(o.work_budget)?;
+        canvas.set_image_origin(t.x, t.y);
         with_sink(&mut canvas, |sink| {
             self.draw(page, m, Sink::Extended(sink), c)
         })?;

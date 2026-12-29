@@ -958,7 +958,8 @@ impl CbzDocument {
         let layer = ImageLayer {
             bitmap: decoded,
             mask: None,
-            interpolate: !(tile.is_none() && (scale - 1.0).abs() < f64::EPSILON),
+            // Integer crop translations preserve the original sample grid.
+            interpolate: (scale - 1.0).abs() >= f64::EPSILON,
             mask_mode: MASK_ALPHA,
             matte: None,
         };
@@ -970,6 +971,9 @@ impl CbzDocument {
             mask_budget: options.layer_budget,
         })?;
         check_cancelled(control)?;
+        if let Some(tile) = tile {
+            canvas.set_image_origin(tile.x, tile.y);
+        }
         canvas.draw_image(&layer, view.matrix, 1.0)?;
         let out = canvas.take()?;
         poll_control(control, Stage::Render, 1, 1)?;

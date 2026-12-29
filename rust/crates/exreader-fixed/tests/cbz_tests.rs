@@ -6,7 +6,7 @@ use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
 use exreader_core::error::{Control, Status};
-use exreader_core::fixed::{FixedDocument, RenderOptions};
+use exreader_core::fixed::{FixedDocument, RenderOptions, TileRect};
 use exreader_fixed::cbz::CbzDocument;
 use exreader_reflow::decode_image_page;
 use flate2::Compression;
@@ -232,6 +232,31 @@ fn comic_fixture_pages_metadata_and_pixels() {
         .render(4, 1.0, &RenderOptions::default(), None)
         .expect_err("out of range");
     assert_eq!(err.status, Status::Argument);
+}
+
+#[test]
+fn cropped_comic_panels_preserve_full_page_pixels() {
+    let doc = CbzDocument::open_path(fixtures().join("comic.cbz")).unwrap();
+    for scale in [1.0, 1.75, 2.5] {
+        let options = RenderOptions::default();
+        let page = doc.render(0, scale, &options, None).unwrap();
+        let rect = TileRect {
+            x: 1,
+            y: 0,
+            width: page.width - 1,
+            height: page.height,
+        };
+        let crop = doc.render_tile(0, scale, rect, &options, None).unwrap();
+        for y in 0..crop.height {
+            for x in 0..crop.width {
+                assert_eq!(
+                    crop.pixel_rgba(x, y),
+                    page.pixel_rgba(x + 1, y),
+                    "scale {scale} at {x},{y}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

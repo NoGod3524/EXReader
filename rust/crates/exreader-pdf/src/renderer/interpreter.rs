@@ -63,10 +63,28 @@ const MAX_OPERATORS: usize = Limits::MAX_ITEMS;
 /// DeviceCMYK fill and stroke components.
 type Inks = ([f64; 4], [f64; 4]);
 
+/// Keep the original page transform alongside the local transform for
+/// image samples on a cropped tile. A later product with a decimal CTM
+/// can round differently if the integer offset has already been subtracted.
+#[derive(Clone, Copy)]
+pub(crate) struct ImageGrid {
+    pub matrix: [f64; 6],
+    pub origin: [u32; 2],
+}
+
+impl ImageGrid {
+    fn concat(self, m: [f64; 6]) -> Self {
+        Self {
+            matrix: mul_matrix(self.matrix, m),
+            ..self
+        }
+    }
+}
+
 /// Options controlling PDF page interpretation.
 pub(crate) struct InterpretOptions<'a> {
     pub native_reader: bool,
-    pub partial_tile: bool,
+    pub tile: Option<ImageGrid>,
     pub settings: &'a InterpreterSettings,
     pub control: Option<&'a Control<'a>>,
 }
@@ -118,7 +136,7 @@ pub(crate) fn interpret_page(
         xref,
         settings: options.settings,
         native_reader: options.native_reader,
-        partial_tile: options.partial_tile,
+        tile: options.tile,
         hayro_cache: &hayro_cache,
         bound_fonts: None,
         outlines: Outlines::default(),
@@ -152,6 +170,7 @@ pub(crate) fn interpret_page(
             false,
             None,
         );
+        runner.state.image_grid = options.tile;
         runner.incomplete_text = incomplete;
         let res = runner.execute(&content, &resources, false);
         let unwind_res = runner.unwind_all(res.is_ok());
@@ -247,6 +266,7 @@ fn render_annotation<'doc>(
     let fit = [sx, 0.0, 0.0, sy, rect[0] - sx * tx0, rect[1] - sy * ty0];
     let annot_ctm = mul_matrix(page_matrix, fit);
     let mut runner = StreamRunner::new(device, env, annot_ctm, page_matrix, group_cs, false, None);
+    runner.state.image_grid = runner.env.tile.map(|grid| grid.concat(fit));
     runner.annotation_pen = annot.get::<bool>(b"EXReaderGenerated").unwrap_or(false);
     let res = runner.render_form_xobject(&ap_stream, page_resources, false);
     let unwind = runner.unwind_all(res.is_ok());
@@ -460,6 +480,7 @@ impl Default for TextState {
 #[derive(Clone)]
 struct GState {
     ctm: [f64; 6],
+    image_grid: Option<ImageGrid>,
     fill_cs: ColorSpace,
     stroke_cs: ColorSpace,
     fill_color: Vec<f64>,
@@ -486,6 +507,7 @@ impl GState {
     fn initial(ctm: [f64; 6]) -> Self {
         Self {
             ctm,
+            image_grid: None,
             fill_cs: ColorSpace::DeviceGray,
             stroke_cs: ColorSpace::DeviceGray,
             fill_color: vec![0.0],
@@ -550,7 +572,7 @@ impl<'doc> SharedEnv<'_, 'doc> {
 
 struct SharedEnv<'a, 'doc> {
     native_reader: bool,
-    partial_tile: bool,
+    tile: Option<ImageGrid>,
     xref: &'doc XRef,
     settings: &'a InterpreterSettings,
     hayro_cache: &'a InterpreterCache<'doc>,
@@ -1090,6 +1112,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                 let next = mul_matrix(self.state.ctm, m);
                 self.preserve_path(next);
                 self.state.ctm = next;
+                self.state.image_grid = self.state.image_grid.map(|grid| grid.concat(m));
                 Ok(())
             }
             b"w" => {
@@ -2012,6 +2035,9 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                 // applying the parent alpha here would clip the edges twice.
                 let viewport = self.device.mask_viewport();
                 canvas.mask_viewport = viewport;
+                if let Some(grid) = self.state.image_grid {
+                    canvas.image_origin = grid.origin;
+                }
                 if let Some(inks) = bc_inks {
                     begin_ink_backdrop(&mut canvas, form_dict, self.state.ctm, (w, h), inks)?;
                 }
@@ -2027,6 +2053,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                         false,
                         None,
                     );
+                    child.state.image_grid = self.state.image_grid;
                     child.render_form_xobject(&form, resources, true)
                 };
                 self.env.mask_depth -= 1;
@@ -2753,7 +2780,11 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         let stencil = self.eval_paint_color(false)?;
         let [a, b, c, d, ..] = self.state.ctm;
         // PDF image space starts at the bottom, bitmap rows at the top.
-        let img_matrix = mul_matrix(self.state.ctm, [1.0, 0.0, 0.0, -1.0, 0.0, 1.0]);
+        let transform = self
+            .state
+            .image_grid
+            .map_or(self.state.ctm, |grid| grid.matrix);
+        let img_matrix = mul_matrix(transform, [1.0, 0.0, 0.0, -1.0, 0.0, 1.0]);
         let target = ImageTarget {
             matrix: img_matrix,
             inks: self.device.image_space() == GROUP_CMYK,
@@ -2762,7 +2793,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             intent: self.state.rendering_intent,
             uncolored: self.uncolored_glyph,
             size: [a.hypot(b), c.hypot(d)],
-            tile: self.env.partial_tile,
+            tile: self.env.tile.is_some(),
             reduce_masks: !inline && self.device.accepts_reduced_masks(),
         };
         let (budget, control) = (&mut *self.env.budget, self.env.control);
@@ -2877,6 +2908,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                 self.device.begin_group(opacity, mode, group.flags)?;
                 let mut child_state = self.state.clone();
                 child_state.ctm = new_ctm;
+                child_state.image_grid = self.state.image_grid.map(|grid| grid.concat(form_matrix));
                 child_state.fill_alpha = 1.0;
                 child_state.stroke_alpha = 1.0;
                 child_state.blend_mode = PdfBlendMode::Normal;
@@ -2912,6 +2944,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                     .clip(&bbox_path, new_ctm, PdfFillRule::NonZero, false)?;
                 let mut child_state = self.state.clone();
                 child_state.ctm = new_ctm;
+                child_state.image_grid = self.state.image_grid.map(|grid| grid.concat(form_matrix));
                 child_state.soft_mask_bytes = 0;
                 child_state.text = TextState::default();
                 let mut sub = StreamRunner::new(
@@ -3064,6 +3097,11 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                             self.env.type3_depth += 1;
                             let mut child_state = self.state.clone();
                             child_state.ctm = glyph_ctm;
+                            child_state.image_grid = self.state.image_grid.map(|grid| {
+                                grid.concat(self.state.text.tm)
+                                    .concat([tfs * th, 0.0, 0.0, tfs, 0.0, rise])
+                                    .concat(font_matrix)
+                            });
                             child_state.soft_mask_bytes = 0;
                             child_state.text = TextState::default();
                             let mut sub = StreamRunner::new(
@@ -3834,6 +3872,7 @@ struct EmbeddedTrueType {
 impl EmbeddedTrueType {
     /// The width of the PDF without the rounding of the layout engine. A fit
     /// just below one keeps a design point off a pixel grid tie.
+    #[allow(clippy::float_cmp)] // Require the same rounded advance before restoring precision.
     fn exact_width(&self, code: u32, advance: f64) -> f64 {
         let exact = if let Some(simple) = &self.simple_widths {
             Some(simple.advance_width(code, advance))

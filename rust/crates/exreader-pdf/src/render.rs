@@ -93,6 +93,19 @@ pub(crate) fn render_with_policy(
 
     check_cancelled(control)?;
     canvas.tile_origin = Some(tile.map_or((0, 0), |t| (t.x, t.y)));
+    let grid = tile
+        .filter(|rect| {
+            rect.x != 0
+                || rect.y != 0
+                || base_view.pixel_size().ok() != Some((rect.width, rect.height))
+        })
+        .map(|rect| crate::renderer::interpreter::ImageGrid {
+            matrix: base_view.matrix,
+            origin: [rect.x, rect.y],
+        });
+    if let Some(grid) = grid {
+        canvas.image_origin = grid.origin;
+    }
     // Clip to the intersected page CropBox/MediaBox so fractional page bounds
     // match exact edge coverage (e.g. CropBox [2 1 5.5 2.5]).
     let [bx0, by0, bx1, by1] = geometry.bounds;
@@ -110,11 +123,7 @@ pub(crate) fn render_with_policy(
         &mut canvas,
         &InterpretOptions {
             native_reader,
-            partial_tile: tile.is_some_and(|rect| {
-                rect.x != 0
-                    || rect.y != 0
-                    || base_view.pixel_size().ok() != Some((rect.width, rect.height))
-            }),
+            tile: grid,
             settings: interpreter_settings,
             control,
         },

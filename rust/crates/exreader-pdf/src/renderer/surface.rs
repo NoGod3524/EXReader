@@ -1365,6 +1365,9 @@ fn display_coverage(fg: f64, coverage: u8) -> u8 {
 /// Pure-Rust ISO 32000 compositing canvas implementing [`PdfDevice`].
 pub struct PdfCanvas<'a> {
     pub(crate) tile_origin: Option<(u32, u32)>,
+    // Also used by soft masks, where the display and text policy of a
+    // fixed-page tile must not affect the mask itself.
+    pub(crate) image_origin: [u32; 2],
     pub(super) mask_viewport: Option<[u32; 4]>,
     display_text: bool,
     geometric_glyph: bool,
@@ -1417,6 +1420,7 @@ impl<'a> PdfCanvas<'a> {
         };
         Ok(Self {
             tile_origin: None,
+            image_origin: [0; 2],
             mask_viewport: None,
             display_text: false,
             geometric_glyph: false,
@@ -1875,7 +1879,15 @@ impl<'a> PdfCanvas<'a> {
             };
             let space = c.current_space();
             let inks = inks.filter(|_| space == GROUP_CMYK);
-            let r = c.clipped().transformed_unit(matrix);
+            let [ox, oy] = if layer.is_some() {
+                c.image_origin.map(f64::from)
+            } else {
+                [0.; 2]
+            };
+            let mut local = matrix;
+            local[4] -= ox;
+            local[5] -= oy;
+            let r = c.clipped().transformed_unit(local);
             if r.area() == 0 {
                 return Ok(());
             }
@@ -1904,7 +1916,8 @@ impl<'a> PdfCanvas<'a> {
                     let mut opacity = 0.0;
                     let mut shape = 0.0;
                     for (dx, dy) in SAMPLES {
-                        let (u, v) = apply_matrix(inv, f64::from(x) + dx, f64::from(y) + dy);
+                        let (u, v) =
+                            apply_matrix(inv, f64::from(x) + ox + dx, f64::from(y) + oy + dy);
                         if !(u.is_finite() && v.is_finite()) {
                             return Err(Error::limit("Affine image sample exceeds precision"));
                         }

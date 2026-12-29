@@ -317,6 +317,7 @@ impl Layer {
 /// Immediate drawing surface. An error is sticky until the canvas is discarded.
 pub struct Canvas<'a> {
     reflow: bool,
+    image_origin: [u32; 2],
     bitmap: Bitmap,
     state: State,
     stack: Vec<State>,
@@ -367,6 +368,7 @@ impl<'a> Canvas<'a> {
         };
         Ok(Self {
             reflow: false,
+            image_origin: [0; 2],
             bitmap: Bitmap::filled(config.width, config.height, format, config.background)?,
             state: State::default(),
             stack: Vec::new(),
@@ -386,6 +388,12 @@ impl<'a> Canvas<'a> {
             poisoned: None,
         })
     }
+    /// Place the canvas at an integer offset in the page's image sampling grid.
+    /// Drawing and clipping still use coordinates local to this canvas.
+    pub fn set_image_origin(&mut self, x: u32, y: u32) {
+        self.image_origin = [x, y];
+    }
+
     /// Set an owned cancellation hook for hosts that retain a canvas across calls.
     pub fn set_cancel_callback(&mut self, poll: impl Fn() -> bool + 'a) {
         self.poll = Some(Box::new(poll));
@@ -1793,14 +1801,21 @@ impl<'a> Canvas<'a> {
             if !(0.0..=1.0).contains(&alpha) {
                 return Err(Error::argument("Invalid image alpha"));
             }
-            let Some(inv) = inverse(matrix)? else {
+            // The sink receives a tile-local placement. Restore page space
+            // before inversion so a sample on an exact texel boundary is
+            // evaluated in the same order as a full-page draw.
+            let [ox, oy] = c.image_origin.map(f64::from);
+            let mut placement = matrix;
+            placement[4] += ox;
+            placement[5] += oy;
+            let Some(inv) = inverse(placement)? else {
                 return Ok(());
             };
             // Use the SDK's order of operations at image edges. Scaling before
             // the determinant can turn a negative coordinate into a positive
             // one at a tap on the boundary. Keep the robust inverse for
             // extreme scales where direct products underflow or overflow.
-            let [a, b, skew, d, tx, ty] = matrix;
+            let [a, b, skew, d, tx, ty] = placement;
             let det = a * d - b * skew;
             let inv = if det.is_normal() {
                 let [xx, xy, yx, yy] = [d, -b, -skew, a].map(|v| v / det);
@@ -1841,7 +1856,8 @@ impl<'a> Canvas<'a> {
                     let mut opacity = 0.0;
                     let mut shape = 0.0;
                     for (dx, dy) in SAMPLES {
-                        let (u, v) = apply_matrix(inv, f64::from(x) + dx, f64::from(y) + dy);
+                        let (u, v) =
+                            apply_matrix(inv, f64::from(x) + ox + dx, f64::from(y) + oy + dy);
                         if !(u.is_finite() && v.is_finite()) {
                             return Err(Error::limit("Affine image sample exceeds precision"));
                         }
