@@ -13,10 +13,16 @@ use hayro_interpret::hayro_cmap::{CMapName, load_embedded};
 macro_rules! completed {
     ($name:literal, $ordering:literal) => {
         concat!(
-            "/", $name, ".coded usecmap\n",
+            "/",
+            $name,
+            ".coded usecmap\n",
             "/CIDSystemInfo 3 dict dup begin /Registry (Adobe) def\n",
-            "/Ordering (", $ordering, ") def /Supplement 0 def end def\n",
-            "/CMapName /", $name, " def /WMode 0 def\n",
+            "/Ordering (",
+            $ordering,
+            ") def /Supplement 0 def end def\n",
+            "/CMapName /",
+            $name,
+            " def /WMode 0 def\n",
             "1 begincodespacerange <0000> <ffff> endcodespacerange\n",
             "1 beginnotdefrange <0000> <ffff> 0 endnotdefrange\n",
         )

@@ -5,6 +5,7 @@ use exreader_reflow::{
     FontSet, GLYPH_BOLD, GLYPH_ITALIC, Layout, LayoutConfig, LayoutOptions, Pager,
 };
 use std::{
+    fmt::Write as _,
     io::{Cursor, Write},
     sync::Arc,
 };
@@ -174,10 +175,12 @@ fn a_sheet_of_many_chapters_loads_its_face_only_where_it_is_used() {
     );
     let mut spine = String::new();
     for i in 0..40 {
-        items.push_str(&format!(
+        write!(
+            items,
             r#"<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>"#
-        ));
-        spine.push_str(&format!(r#"<itemref idref="c{i}"/>"#));
+        )
+        .unwrap();
+        write!(spine, r#"<itemref idref="c{i}"/>"#).unwrap();
         let class = if i == 39 { r#" class="t""# } else { "" };
         let page = format!(
             r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="s.css"/></head><body><p{class}>A</p></body></html>"#

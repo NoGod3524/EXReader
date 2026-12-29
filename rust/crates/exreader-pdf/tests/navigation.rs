@@ -135,7 +135,7 @@ fn names_and_strings_resolve_for_outlines_and_links() {
         assert_eq!(link.properties[0].key, LINK_PAGE);
         assert_eq!(link.properties[0].value, page);
     }
-    assert!(links[2].properties.is_empty());
+    assert_eq!(links[2].properties.len(), 0);
 
     // Public lookup checks /Dests first. Streaming keeps distinct namespaces.
     assert_eq!(streamed_pages(&doc), [Some(1), None, Some(1)]);

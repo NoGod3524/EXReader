@@ -11,7 +11,10 @@ fn color(css: &str) -> u32 {
     let doc = exreader_formats::open_memory(Format::Html, html.as_bytes()).unwrap();
     let styles =
         StyleSheet::compute(&doc, 16., 1.4, 0., Direction::Auto, true, Some(css), None).unwrap();
-    let paragraph = doc.nodes().iter().position(|n| n.kind == NodeKind::Paragraph);
+    let paragraph = doc
+        .nodes()
+        .iter()
+        .position(|n| n.kind == NodeKind::Paragraph);
     styles.get(paragraph.unwrap()).color
 }
 

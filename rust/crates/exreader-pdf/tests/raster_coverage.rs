@@ -291,8 +291,8 @@ fn translated_glyphs_use_their_own_color_and_phase() {
     };
     let items = [
         (0.25, 0xff),
-        (10.25, 0xe68749ff),
-        (20.5, 0x17191bff),
+        (10.25, 0xe687_49ff),
+        (20.5, 0x1719_1bff),
         (30.25, 0xff),
     ];
     let row = draw(&items);

@@ -63,7 +63,7 @@ fn missing_images_do_not_extrapolate_an_unspecified_dimension() {
     let whole = Layout::create_ex(&doc, None, &cfg, None).unwrap();
     check(&whole);
     let mut pager = Pager::create(doc, None, &cfg).unwrap();
-    check(&pager.get(0, None).unwrap());
+    check(pager.get(0, None).unwrap());
 }
 
 /// Page, source range and position of every line, equal in both pagers.

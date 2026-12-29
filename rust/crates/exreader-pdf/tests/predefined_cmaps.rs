@@ -10,7 +10,7 @@ use lopdf::{Document, Object, Stream, dictionary};
 
 fn page(encoding: &str, ordering: &str, text: &str) -> PdfDocument {
     let codes: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
-    page_codes(encoding, ordering, &codes, None, PdfOpenOptions::default())
+    page_codes(encoding, ordering, &codes, None, &PdfOpenOptions::default())
 }
 
 fn page_codes(
@@ -18,7 +18,7 @@ fn page_codes(
     ordering: &str,
     codes: &[u8],
     to_unicode: Option<&str>,
-    options: PdfOpenOptions,
+    options: &PdfOpenOptions,
 ) -> PdfDocument {
     let mut doc = Document::with_version("1.5");
     let pages_id = doc.new_object_id();
@@ -68,7 +68,7 @@ fn page_codes(
     doc.trailer.set("Root", catalog);
     let mut bytes = Vec::new();
     doc.save_to(&mut bytes).unwrap();
-    PdfDocument::open_memory(&bytes, &options, None).unwrap()
+    PdfDocument::open_memory(&bytes, options, None).unwrap()
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn identity_codes_of_every_cjk_collection_stay_two_bytes() {
                     ordering,
                     &[0, 0x22, 3, 0x74],
                     to_unicode,
-                    options,
+                    &options,
                 );
                 let layer = doc.load_text(0, None).unwrap();
                 assert_eq!(layer.as_str(), text, "{ordering} {to_unicode:?}");

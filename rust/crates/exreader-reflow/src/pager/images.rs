@@ -461,12 +461,12 @@ mod tests {
         let mut damaged = bmp(2);
         damaged.truncate(54);
         assert_eq!(image_page_dimensions(&damaged, 0).unwrap(), (2, 2));
-        for height in [100., 175.] {
+        for (height, on_second_page) in [(100., true), (175., false)] {
             let mut pager = bmp_pager(vec![bmp(1), damaged.clone()], height);
             let assets = pager.flow.page_images_for_test().unwrap();
             assets.lookahead_limit.set(Some(16));
             let first = pager.next(None).unwrap().unwrap();
-            let page = if height == 100. {
+            let page = if on_second_page {
                 assert!(!first.boxes().iter().any(|b| b.resource == 1));
                 pager.next(None).unwrap().unwrap()
             } else {
@@ -495,9 +495,9 @@ mod tests {
                 Arc::new(|_, _| Bitmap::new(1, 1, PixelFormat::Rgba8)),
             );
             if cached {
-                assert!(pager.get(0, None).unwrap().images().is_empty());
+                assert_eq!(pager.get(0, None).unwrap().images().len(), 0);
             } else {
-                assert!(pager.next(None).unwrap().unwrap().images().is_empty());
+                assert_eq!(pager.next(None).unwrap().unwrap().images().len(), 0);
             }
             // Sizing decoded the resource, but zero width suppressed its box.
             let assets = pager.flow.page_images_for_test().unwrap();

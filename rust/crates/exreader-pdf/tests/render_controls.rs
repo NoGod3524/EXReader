@@ -115,7 +115,10 @@ fn cmyk_soft_mask_fits_the_native_tile_budgets() {
             let from = y * page.stride as usize;
             let offset = y * tile.stride as usize;
             let len = edge as usize * 4;
-            assert!(page.pixels[from..from + len] == tile.pixels[offset..offset + len]);
+            assert_eq!(
+                page.pixels[from..from + len],
+                tile.pixels[offset..offset + len]
+            );
         }
     }
     assert_eq!(render(256, 64).unwrap_err().status, Status::Limit);

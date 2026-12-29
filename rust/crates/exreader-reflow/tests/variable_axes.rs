@@ -9,7 +9,9 @@ const FONT: &[u8] = include_bytes!("../../../../tests/fixtures/fonts/variable.tt
 // The fixture has two 20-byte axis records followed by the Heavy instance.
 fn fixture() -> (Vec<u8>, usize) {
     let record = FONT[12..]
-        .chunks_exact(16)
+        .as_chunks::<16>()
+        .0
+        .iter()
         .find(|r| &r[..4] == b"fvar")
         .unwrap();
     let table = u32::from_be_bytes(record[8..12].try_into().unwrap()) as usize;
