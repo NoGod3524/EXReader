@@ -193,12 +193,17 @@ impl FlowBuilder<'_> {
         let declared = block
             .map(|v| v + insets)
             .filter(|_| st.float_side != FloatSide::None);
+        let declared_inline = if vertical { st.height } else { st.width };
         (st.width, st.height) = (CssLength::Auto, CssLength::Auto);
         if st.display == CssDisplay::Table {
-            // Columns fill the assigned width instead of shrinking again.
-            // The rows still share a declared block extent.
+            // Keep an explicit inline size filled so fixed-layout and
+            // percentage tables do not shrink again; leave `auto` automatic so
+            // percentage cell padding re-resolves like the native table path.
             let content = unit.inline - table::sizing::table_frame(&st, vertical);
-            let inline = CssLength::Px(content.max(0.));
+            let inline = match declared_inline {
+                CssLength::Auto => CssLength::Auto,
+                _ => CssLength::Px(content.max(0.)),
+            };
             let block = block.map_or(CssLength::Auto, CssLength::Px);
             (st.width, st.height) = if vertical {
                 (block, inline)

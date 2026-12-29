@@ -232,3 +232,75 @@ fn indivisible_content_wider_than_its_float_is_still_rejected() {
         "Floating content exceeds its containing inline extent"
     );
 }
+
+#[test]
+fn auto_table_beside_float_or_floating_re_resolves_percentage_cell_padding() {
+    let fonts = fonts(&[LATIN]);
+    // LATIN advances are 10 px at 20 px. In a 480 px inline extent, 5% padding
+    // on each side adds 48 px, yielding a 58 px assigned table extent. When the
+    // table stays automatic while laid out, 5% of 58 px is 2.9 px per side
+    // (15.8 px total) instead of keeping 58 px.
+    for mode in ["horizontal-tb", "vertical-lr"] {
+        let (width, height) = if mode == "vertical-lr" {
+            (320., 480.)
+        } else {
+            (480., 320.)
+        };
+        let css = format!(
+            "html{{writing-mode:{mode}}}td{{padding:5%;vertical-align:top;background:#eee}}"
+        );
+        let inline_of = |cell: &exreader_reflow::LayoutBox| {
+            if mode == "vertical-lr" {
+                cell.height
+            } else {
+                cell.width
+            }
+        };
+        let cfg = LayoutConfig {
+            page: LayoutOptions {
+                width,
+                height,
+                margin: 0.,
+                font_size: 20.,
+                line_height: 1.2,
+                paragraph_spacing: 0.,
+            },
+            ..LayoutConfig::default()
+        };
+        let plain = book(&css, "<table><tr><td>A</td></tr></table>");
+        let plain_page = layout(&plain, &fonts, &cfg);
+        assert!(
+            (inline_of(&plain_page.boxes()[0]) - 58.).abs() < 0.01,
+            "{mode}"
+        );
+
+        for (body, expected) in [
+            (
+                r#"<span style="float:right;width:60px"></span><table><tr><td>A</td></tr></table>"#,
+                if mode == "vertical-lr" { 15.8 } else { 58. },
+            ),
+            (
+                r#"<span style="float:right;width:60px;height:60px"></span><table><tr><td>A</td></tr></table>"#,
+                15.8,
+            ),
+            (
+                r#"<table style="float:left"><tr><td>A</td></tr></table>"#,
+                15.8,
+            ),
+            (
+                r#"<span style="float:right;width:60px"></span><table style="width:100px"><tr><td>A</td></tr></table>"#,
+                if mode == "vertical-lr" { 15.8 } else { 100. },
+            ),
+        ] {
+            let doc = book(&css, body);
+            let page = layout(&doc, &fonts, &cfg);
+            let cell = &page.boxes()[0];
+            assert_eq!(cell.kind, BoxKind::Cell);
+            assert!(
+                (inline_of(cell) - expected).abs() < 0.01,
+                "{mode} {body}: got {}, want {expected}",
+                inline_of(cell)
+            );
+        }
+    }
+}
