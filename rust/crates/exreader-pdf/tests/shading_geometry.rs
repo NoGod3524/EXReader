@@ -612,3 +612,60 @@ fn mask_shading_respects_parent_bounds_without_squaring_clip_coverage() {
     assert_eq!(image.pixel_rgba(19, 50).unwrap(), [255; 4]);
     assert_eq!(image.pixel_rgba(35, 46).unwrap(), [255, 0, 0, 255]);
 }
+
+#[test]
+fn radial_shading_rejects_outside_tangent_cone_and_zero_radii() {
+    let ramp = |c0: f64, c1: f64| {
+        dictionary! {
+            "FunctionType" => 2i64,
+            "Domain" => vec![0.into(), 1.into()],
+            "C0" => vec![c0.into()],
+            "C1" => vec![c1.into()],
+            "N" => 1i64,
+        }
+    };
+    // Both circles have radius 0: ISO 32000-1 / native C paints nothing.
+    let zero_sh = dictionary! {
+        "ShadingType" => 3i64,
+        "ColorSpace" => "DeviceGray",
+        "Coords" => vec![4.into(), 8.into(), 0.into(), 20.into(), 8.into(), 0.into()],
+        "Extend" => vec![true.into(), true.into()],
+        "Function" => ramp(0.0, 0.0),
+    };
+    // Align the line of centres with the renderer's quarter-pixel samples.
+    // Treating the double root as coverage would leave a grey stripe.
+    let zero_pdf = build_pdf(32.0, 16.0, zero_sh.into(), b"1 0 0 1 0 .25 cm /Sh sh", None);
+    let zero_doc =
+        PdfDocument::open_reader_memory(&zero_pdf, &PdfOpenOptions::default(), None).unwrap();
+    let zero_bmp = zero_doc
+        .render(0, 1.0, &RenderOptions::default(), None)
+        .unwrap();
+    assert!(zero_bmp.pixels.iter().all(|&b| b == 255));
+
+    // Cone tangent line: c0=(10,16,r=1), c1=(20,16,r=2) => at x=10, |y-16| ≈ 1.00504.
+    let cone_sh = dictionary! {
+        "ShadingType" => 3i64,
+        "ColorSpace" => "DeviceGray",
+        "Coords" => vec![
+            10.into(), 16.into(), 1.into(),
+            20.into(), 16.into(), 2.into(),
+        ],
+        "Extend" => vec![true.into(), true.into()],
+        "Function" => ramp(0.0, 0.0),
+    };
+    // Shift so pixel (10, 14) sits cleanly outside the tangent cone while (10, 15) hits.
+    let cone_pdf = build_pdf(
+        32.0,
+        32.0,
+        cone_sh.into(),
+        b"1 0 0 1 0 -0.0051 cm /Sh sh",
+        None,
+    );
+    let cone_doc =
+        PdfDocument::open_reader_memory(&cone_pdf, &PdfOpenOptions::default(), None).unwrap();
+    let cone_bmp = cone_doc
+        .render(0, 1.0, &RenderOptions::default(), None)
+        .unwrap();
+    assert_eq!(cone_bmp.pixel_rgba(10, 14).unwrap(), [255; 4]);
+    assert_eq!(cone_bmp.pixel_rgba(10, 15).unwrap(), [0, 0, 0, 255]);
+}

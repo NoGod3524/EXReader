@@ -142,12 +142,7 @@ pub(crate) enum ShadingKind {
         function: ShadingFunction,
     },
     Radial {
-        x0: f64,
-        y0: f64,
-        r0: f64,
-        dx: f64,
-        dy: f64,
-        dr: f64,
+        cone: RadialCone,
         domain: [f64; 2],
         extend: [bool; 2],
         function: ShadingFunction,
@@ -309,16 +304,9 @@ impl PdfShading {
                     add(x + dy, y - dx);
                 }
             }
-            ShadingKind::Radial {
-                x0,
-                y0,
-                r0,
-                dx,
-                dy,
-                dr,
-                ..
-            } => {
-                for (x, y, r) in [(*x0, *y0, *r0), (x0 + dx, y0 + dy, r0 + dr)] {
+            ShadingKind::Radial { cone, .. } => {
+                let [x0, y0, r0, x1, y1, r1] = cone.coords;
+                for (x, y, r) in [(x0, y0, r0), (x1, y1, r1)] {
                     add(x - r, y - r);
                     add(x + r, y + r);
                 }
@@ -975,17 +963,12 @@ impl ShadingSampler<'_, '_, '_> {
                 })
             }
             ShadingKind::Radial {
-                x0,
-                y0,
-                r0,
-                dx,
-                dy,
-                dr,
+                cone,
                 domain,
                 extend,
                 function,
             } => {
-                let Some(s) = solve_radial(*x0, *y0, *r0, *dx, *dy, *dr, *extend, x, y) else {
+                let Some(s) = cone.parameter(x, y, *extend) else {
                     let u = self.uncovered(space);
                     return Ok(PdfPaintSample {
                         components: u.components.map(|c| c * 255.0),
@@ -1263,98 +1246,135 @@ impl PdfPaintSource for ShadingSampler<'_, '_, '_> {
     }
 }
 
-/// Exact ISO 32000-1 Section 8.7.4.5.4 radial shading root solver.
-#[allow(clippy::too_many_arguments)]
-fn solve_radial(
-    x0: f64,
-    y0: f64,
-    r0: f64,
+/// Keep the original endpoints for bounds and extreme transforms. Normalizing
+/// them *before* subtraction also keeps opposite-sign large coordinates finite.
+#[derive(Clone, Debug)]
+pub(crate) struct RadialCone {
+    coords: [f64; 6],
+    scale: f64,
+    unit: UnitCone,
+}
+
+#[derive(Clone, Debug)]
+struct UnitCone {
+    x: f64,
+    y: f64,
+    r: f64,
     dx: f64,
     dy: f64,
     dr: f64,
-    extend: [bool; 2],
-    x: f64,
-    y: f64,
-) -> Option<f64> {
-    // Identical start and end circles paint nothing.
-    if dx == 0.0 && dy == 0.0 && dr == 0.0 {
-        return None;
-    }
-    let px_raw = x - x0;
-    let py_raw = y - y0;
-    // Normalize by max magnitude so extreme scales (e.g. 1e200) never overflow on squaring.
-    let scale = dx
-        .abs()
-        .max(dy.abs())
-        .max(dr.abs())
-        .max(r0.abs())
-        .max(px_raw.abs())
-        .max(py_raw.abs());
-    if !scale.is_finite() || scale == 0.0 {
-        return None;
-    }
-    let (px, py, r0, dx, dy, dr) = (
-        px_raw / scale,
-        py_raw / scale,
-        r0 / scale,
-        dx / scale,
-        dy / scale,
-        dr / scale,
-    );
-    let a = dx * dx + dy * dy - dr * dr;
-    let b = -2.0 * (px * dx + py * dy + r0 * dr);
-    let c = px * px + py * py - r0 * r0;
+    a: f64,
+}
 
-    let valid = |s: f64| -> bool {
-        if !s.is_finite() {
-            return false;
+impl RadialCone {
+    fn new(coords: [f64; 6]) -> Self {
+        let scale = coords.into_iter().map(f64::abs).fold(0., f64::max);
+        let unit = UnitCone::new(coords, if scale == 0. { 1. } else { scale });
+        Self {
+            coords,
+            scale,
+            unit,
         }
-        if r0 + s * dr < -1e-9 {
-            return false;
-        }
-        if s < 0.0 && !extend[0] {
-            return false;
-        }
-        if s > 1.0 && !extend[1] {
-            return false;
-        }
-        true
-    };
+    }
 
-    if a.abs() <= 1e-12 * (dx * dx + dy * dy + dr * dr).max(1.0) {
-        // Linear or degenerate (tangent circles) case.
-        if b.abs() <= 1e-12 * (px.abs() + py.abs() + r0 + 1.0) * (dx.abs() + dy.abs() + dr.abs()) {
-            // Common tangent point where every circle passes through (x, y).
-            if c.abs() <= 1e-9 {
-                // Largest valid s wins: 1.0 is always valid if r0 + dr >= 0.
-                return if extend[1] || r0 + dr >= -1e-9 {
-                    Some(1.0)
-                } else if r0 >= -1e-9 {
-                    Some(0.0)
-                } else {
-                    None
-                };
-            }
+    #[allow(clippy::float_cmp)]
+    fn empty(&self) -> bool {
+        let [x, y, r, x1, y1, r1] = self.coords;
+        (r == 0. && r1 == 0.) || (x == x1 && y == y1 && r == r1)
+    }
+
+    fn parameter(&self, x: f64, y: f64, extend: [bool; 2]) -> Option<f64> {
+        if self.empty() || !x.is_finite() || !y.is_finite() {
             return None;
         }
-        let s = -c / b;
-        return valid(s).then_some(s);
+        // The cone is shared by all samples within the original coordinate
+        // range. For a distant sample keep both it and the endpoints in [-1,1].
+        let outside = x.abs().max(y.abs());
+        if outside > self.scale {
+            UnitCone::new(self.coords, outside).solve(x / outside, y / outside, extend)
+        } else {
+            self.unit.solve(x / self.scale, y / self.scale, extend)
+        }
+    }
+}
+
+impl UnitCone {
+    fn new(coords: [f64; 6], scale: f64) -> Self {
+        let [x, y, r, x1, y1, r1] = coords.map(|v| v / scale);
+        let (dx, dy, dr) = (x1 - x, y1 - y, r1 - r);
+        let a = dx * dx + dy * dy - dr * dr;
+        Self {
+            x,
+            y,
+            r,
+            dx,
+            dy,
+            dr,
+            a,
+        }
     }
 
-    let disc = b * b - 4.0 * a * c;
-    if disc < -1e-9 * (b * b + (4.0 * a * c).abs()).max(1.0) {
-        return None;
-    }
-    let root = disc.max(0.0).sqrt();
-    let s1 = (-b + root) / (2.0 * a);
-    let s2 = (-b - root) / (2.0 * a);
-    let (hi, lo) = if s1 >= s2 { (s1, s2) } else { (s2, s1) };
-    if valid(hi) {
-        Some(hi)
-    } else if valid(lo) {
-        Some(lo)
-    } else {
-        None
+    fn solve(&self, x: f64, y: f64, extend: [bool; 2]) -> Option<f64> {
+        let (px, py) = (x - self.x, y - self.y);
+        let Self {
+            r: r0,
+            dx,
+            dy,
+            dr,
+            a,
+            ..
+        } = *self;
+        let b = -2.0 * (px * dx + py * dy + r0 * dr);
+        let c = px * px + py * py - r0 * r0;
+
+        let mut roots = [0.0f64; 2];
+        let n = if a == 0.0 {
+            if b != 0.0 {
+                roots[0] = -c / b;
+                1
+            } else if c == 0.0 {
+                // At the shared tangent of a cone every circle contains the sample.
+                // The last one supplies its colour, including a zero-radius endpoint.
+                roots[0] = 1.0;
+                1
+            } else {
+                0
+            }
+        } else {
+            let product = 4.0 * a * c;
+            let mut disc = b * b - product;
+            if disc < 0.0 && disc >= -8.0 * f64::EPSILON * (b * b + product.abs()) {
+                disc = 0.0;
+            }
+            if disc < 0.0 {
+                return None;
+            }
+            if disc == 0.0 {
+                roots[0] = -b / (2.0 * a);
+                1
+            } else {
+                let q = -0.5 * (b + disc.sqrt().copysign(b));
+                roots[0] = q / a;
+                roots[1] = c / q;
+                2
+            }
+        };
+
+        // ISO 32000-1 8.7.4.5.4: the last admissible circle wins. Reject negative
+        // radii (preserving fused rounding) and disabled extensions before selecting.
+        let mut best: Option<f64> = None;
+        for &s in &roots[..n] {
+            if !s.is_finite() || (s < 0.0 && !extend[0]) || (s > 1.0 && !extend[1]) {
+                continue;
+            }
+            if ((s < 0.0 && dr > 0.0) || (s > 1.0 && dr < 0.0)) && s.mul_add(dr, r0) < 0.0 {
+                continue;
+            }
+            if best.is_none_or(|prev| s > prev) {
+                best = Some(s);
+            }
+        }
+        best
     }
 }
 
@@ -1533,12 +1553,7 @@ fn parse_type3(
     let extend = parse_extend(dict)?;
     let function = ShadingFunction::parse(dict, 1, n_comp, control)?;
     Ok(ShadingKind::Radial {
-        x0: nums[0],
-        y0: nums[1],
-        r0: nums[2],
-        dx: nums[3] - nums[0],
-        dy: nums[4] - nums[1],
-        dr: nums[5] - nums[2],
+        cone: RadialCone::new([nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]]),
         domain,
         extend,
         function,
@@ -2485,22 +2500,39 @@ mod tests {
 
     #[test]
     fn radial_common_tangent_selects_last_circle() {
-        // Circles (0,0,r=0) and (4,0,r=4) share tangent point (0,0).
-        let s = solve_radial(0.0, 0.0, 0.0, 4.0, 0.0, 4.0, [false, false], 0.0, 0.0);
-        assert_eq!(s, Some(1.0));
-        // (0.5, 0.0) has s = 0.0625.
-        let s2 = solve_radial(0.0, 0.0, 0.0, 4.0, 0.0, 4.0, [false, false], 0.5, 0.0).unwrap();
-        assert!((s2 - 0.0625).abs() < 1e-9);
-        // (0.0, 0.5) is outside all circles.
-        assert_eq!(
-            solve_radial(0.0, 0.0, 0.0, 4.0, 0.0, 4.0, [false, false], 0.0, 0.5),
-            None
-        );
-        // Identical circles leave no marks.
-        assert_eq!(
-            solve_radial(20.0, 20.0, 4.0, 0.0, 0.0, 0.0, [true, true], 20.0, 20.0),
-            None
-        );
+        let cone = RadialCone::new([0., 0., 0., 4., 0., 4.]);
+        let no_extend = [false; 2];
+        assert_eq!(cone.parameter(0., 0., no_extend), Some(1.));
+        assert_eq!(cone.parameter(0.5, 0., no_extend), Some(0.0625));
+        assert_eq!(cone.parameter(0., 0.5, no_extend), None);
+        for coords in [[20., 20., 4., 20., 20., 4.], [4., 8., 0., 20., 8., 0.]] {
+            assert_eq!(RadialCone::new(coords).parameter(12., 8., [true; 2]), None);
+        }
+    }
+
+    #[test]
+    fn radial_rejects_samples_beyond_the_cone() {
+        let cone = RadialCone::new([10., 16., 1., 20., 16., 2.]);
+        // A small negative discriminant beyond rounding error is a miss.
+        assert_eq!(cone.parameter(10., 17.005_037_825, [true; 2]), None);
+        // The extension stops at the tip, where the radius reaches zero.
+        assert_eq!(cone.parameter(-1e-9, 16., [true, false]), None);
+    }
+
+    #[test]
+    fn radial_preserves_small_roots_and_large_coordinates() {
+        // The minus root is outside the domain, and the plus root is close
+        // to zero. Subtracting two nearly equal numbers loses that root.
+        let tiny = RadialCone::new([0., 0., 1., 2., 0., 1.]);
+        let x = -1. + 1e-10;
+        let t = tiny.parameter(x, 0., [false; 2]).unwrap();
+        assert!((t - f64::midpoint(1., x)).abs() < 1e-18);
+        let large = RadialCone::new([-1e308, 0., 1e307, 1e308, 0., 1e307]);
+        let t = large.parameter(0., 0., [false; 2]).unwrap();
+        assert!((t - 0.55).abs() < 1e-14);
+        // Two roots survive: the larger one is beyond the end circle.
+        let near = RadialCone::new([0., 0., 1., 1., 0., 2. - 1e-13]);
+        assert!(near.parameter(0.5, 0., [true; 2]).unwrap() > 1e12);
     }
 
     #[test]
