@@ -76,10 +76,21 @@ void App::checkNative(const fs::path &fixtures,const std::function<void(bool,con
     };
     auto escape=[&](){SendMessageW(w,WM_KEYDOWN,VK_ESCAPE,0);};
     check(paintWindow() && !hits.empty() && wpx==r.right && hpx==r.bottom,"native WM_SIZE and WM_PAINT");
+    homeAnimations=true;motion={};
+    check(paintWindow() && homeTimer,"native home motion requests a frame");
+    SendMessageW(w,WM_SIZE,SIZE_MINIMIZED,0);
+    check(!homeTimer,"native home motion pauses when minimized");
+    SendMessageW(w,WM_SIZE,SIZE_RESTORED,MAKELPARAM(r.right,r.bottom));
+    motion={};paintWindow();
     SendMessageW(w,WM_KEYDOWN,VK_F1,0);
-    check(popup==Popup::Keys && paintWindow(),"native keyboard shortcuts dialog");
+    check(popup==Popup::Keys && paintWindow() && !homeTimer,"native keyboard shortcuts dialog interrupts home motion");
     escape();
     check(popup==Popup::None && paintWindow(),"native Escape dismisses dialog");
+    check(hitAction(Action::HomeLibrary) && paintWindow() && homeTimer &&
+          hitAction(Action::HomeOverview) && paintWindow() && homeView==HomeView::Overview,
+          "native home motion accepts rapid mouse tab changes");
+    SendMessageW(w,WM_SETTINGCHANGE,SPI_SETCLIENTAREAANIMATION,0);
+    check(!homeTimer && paintWindow() && !motion.pending,"native home motion responds to disabled animations");
     check(key('O',true,false,false) && !busy && !doc,"Ctrl+O picker cancellation");
     testChoice=guide;
     check(key('O',true,false,false) && settle() && doc && doc->path==guide,

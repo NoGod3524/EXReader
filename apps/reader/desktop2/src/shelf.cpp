@@ -47,6 +47,7 @@ void App::homeHeader(){
     d.logo(box(24,16,34,34));
     d.text(L"EXReader",box(70,10,116,46),ui::subtitle,c.ink,700);
     float tabX=188;
+    Rect selected{};
     auto navTab=[&](const wstring &label,Icon icon,bool active,Action act,const wstring &tip){
         const float tw=d.measure(label,ui::body,ui::strong);
         Rect r=box(tabX,15,tw+48,ui::controlHeight);
@@ -54,7 +55,10 @@ void App::homeHeader(){
         auto fg=active?c.accent:c.muted;
         d.symbol(icon,r.l+20,r.cy(),17,fg);
         d.text(label,box(r.l+36,r.t,tw+4,r.height()),ui::body,active?c.accent:c.ink,active?ui::strong:ui::regular);
-        if(active)d.fill(box(r.cx()-12,r.b-2,24,2),c.accent,1);
+        if(active){
+            if(act==Action::SyncOpen || act==Action::OpdsOpen)d.fill(box(r.cx()-12,r.b-2,24,2),c.accent,1);
+            else selected=r;
+        }
         addHit(r,act,tip);
         tabX=r.r+ui::xs;
     };
@@ -62,6 +66,8 @@ void App::homeHeader(){
     navTab(L"首页",Icon::Home,homeView==HomeView::Overview,Action::HomeOverview,L"首页与最近阅读");
     navTab(libLabel,Icon::Library,homeView==HomeView::Library,Action::HomeLibrary,L"封面书库");
     navTab(L"统计",Icon::Stats,homeView==HomeView::Stats,Action::StatsOpen,L"阅读统计、日历与热力图  Ctrl + Shift + S");
+    const float centerX=motion.step(motion.marker,selected.cx(),motion.marker.value?ui::tabMs:0);
+    d.fill(box(centerX-12,selected.b-2,24,2),c.accent,1);
     navTab(L"同步",Icon::Sync,popup==Popup::Sync || popup==Popup::SyncDisconnect,Action::SyncOpen,L"WebDAV / NAS 与跨设备同步  Ctrl + Shift + Y");
 
     navTab(L"书源",Icon::Globe,popup==Popup::Opds,Action::OpdsOpen,L"在线书源  Ctrl + Shift + B");

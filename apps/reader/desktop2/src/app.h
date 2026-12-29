@@ -244,6 +244,15 @@ class App {
     bool editingNoteIsNew=false,noteJumpPending=false;
     Rect noteSearchEdit{},noteTextEdit{};
     HomeView homeView=HomeView::Overview;
+    struct HomeMotion {
+        struct Track {float value=0,from=0,to=0;u64 start=0;};
+        Track marker,book,primary,cards[3];
+        u64 now=0;
+        bool animate=false,pending=false;
+        float step(Track &track,float target,unsigned ms);
+    } motion;
+    bool homeAnimations=false,homeTimer=false;
+    void setHomeTimer(bool run);
     LibraryQuery libQuery;
     vector<int> libResults;
     std::map<u64,CachedCover> coverCache;
@@ -616,7 +625,7 @@ class App {
     Hit hit(Point p)const;
     void track();
     // Rendering. All coordinates in the interface are device-independent.
-    void paint();
+    void paint(u64 timeMs=0);
     void home();
     void toolbar();
     void sidebar();

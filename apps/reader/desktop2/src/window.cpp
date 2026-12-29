@@ -10,6 +10,11 @@
 namespace desk {
 namespace {
 constexpr int editBase=230;
+constexpr UINT_PTR homeFrameTimer=14;
+bool clientAnimations(){
+    BOOL enabled=FALSE;
+    return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0) && enabled;
+}
 constexpr wchar_t className[]=L"EXReader.Desktop.Native.1";
 bool held(int vk){return (GetKeyState(vk)&0x8000)!=0;}
 bool menu(Popup p){
@@ -21,8 +26,19 @@ bool menu(Popup p){
 }
 bool validItem(int i,size_t count){return i>=0 && size_t(i)<count;}
 }
+void App::setHomeTimer(bool run){
+    if(!hwnd || run==homeTimer)return;
+    if(run){
+        homeTimer=SetTimer(hwnd,homeFrameTimer,16,nullptr)!=0;
+        if(!homeTimer){homeAnimations=false;redraw();}
+    }else{
+        KillTimer(hwnd,homeFrameTimer);
+        homeTimer=false;
+    }
+}
 void App::init(HWND w){
     hwnd=w;
+    homeAnimations=interactive() && clientAnimations();
     settings.load();colors=Palette::withTheme(settings.dark);
     library.load();
     vector<fs::path> libraryPaths;
@@ -941,6 +957,11 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
     auto p=[&](){return Point{GET_X_LPARAM(lp)/dpi,GET_Y_LPARAM(lp)/dpi};};
     switch(msg){
     case WM_CREATE:init(hwnd);buildWindowTitle();return 0;
+    case WM_SETTINGCHANGE:
+        homeAnimations=interactive() && clientAnimations();
+        if(!homeAnimations)setHomeTimer(false);
+        if(!doc)redraw();
+        break;
     case WM_ERASEBKGND:return 1;
     case WM_PAINT:{
         PAINTSTRUCT ps{};BeginPaint(hwnd,&ps);
@@ -963,6 +984,7 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
     }
     case WM_SIZE:
         if(wp==SIZE_MINIMIZED){
+            setHomeTimer(false);
             if(!winMinimized){
                 winMinimized=true;
                 tracker.onMinimizedChanged(true,ReadingTracker::systemNow());
@@ -1030,6 +1052,7 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
         break;
     case WM_TIMER:
         switch(wp){
+        case homeFrameTimer:if(homeTimer)redraw();break;
         case 1:KillTimer(hwnd,1);tipReady=true;redraw();break;
         case 2:KillTimer(hwnd,2);infoTip.clear();redraw();break;
         case 3:save();break;
@@ -1081,6 +1104,7 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
     case WM_ACTIVATE:
         if(LOWORD(wp)==WA_INACTIVE){
             winActive=false;
+            if(homeTimer){setHomeTimer(false);redraw();}
             tracker.onFocusChanged(false,ReadingTracker::systemNow());
             syncStatsTimer();
             if(menu(popup))setPopup(Popup::None);
@@ -1100,6 +1124,7 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
         DestroyWindow(hwnd);return 0;
     case WM_ENDSESSION:if(wp){stopSpeech(true);cancelTranslation(true);if(ready){tracker.onDocumentClosed(ReadingTracker::systemNow());syncStatsTimer();save();saveLibrary();saveNotes();saveStats();}}return 0;
     case WM_DESTROY:
+        setHomeTimer(false);
         stopSpeech(true);cancelTranslation(true);
         ready=false;
         if(!quietNative)PostQuitMessage(0);
