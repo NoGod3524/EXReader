@@ -14,8 +14,9 @@ use exreader_core::source::read_file_limited;
 use exreader_core::text::Direction;
 use harfrust::UnicodeBuffer;
 use skrifa::color::ColorGlyphFormat;
-use skrifa::instance::{LocationRef, Size};
+use skrifa::instance::{Location, LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::raw::types::Fixed;
 use skrifa::raw::{TableProvider as _, tables::os2::Os2};
 use skrifa::{FontRef as SkrifaFontRef, GlyphId, MetadataProvider, Tag};
 mod context;
@@ -941,7 +942,7 @@ struct FontFace {
     space_glyph: u32,
     axes: Vec<FontAxis>,
     norm_coords: Vec<i16>,
-    var_settings: Vec<(Tag, f32)>,
+    location: Location,
     metrics: FaceMetrics,
     /// `GLYPH_BOLD` and `GLYPH_ITALIC` of the drawn design.
     style: u32,
@@ -1123,7 +1124,7 @@ impl FontSet {
         // Validate coordinate references before constructing faces.
         let mut per_face: Vec<BTreeMap<u32, f64>> = vec![BTreeMap::new(); inputs.len()];
         for c in coords {
-            if c.font_index >= inputs.len() || !c.value.is_finite() {
+            if c.font_index >= inputs.len() || c.tag == 0 || !c.value.is_finite() {
                 return Err(Error::argument("Invalid variable font coordinate"));
             }
             if per_face[c.font_index].insert(c.tag, c.value).is_some() {
@@ -1179,34 +1180,50 @@ impl FontSet {
                     "Font face lacks a Unicode charmap",
                 ));
             }
-            let raw_axes = font_ref.axes();
-            if raw_axes.len() > MAX_FONT_AXES {
+            // The high-level axis API rounds 16.16 values to f32, losing
+            // both range endpoints and narrow changes in named instances.
+            let fvar = font_ref.fvar().ok();
+            if fvar
+                .as_ref()
+                .is_some_and(|f| usize::from(f.axis_count()) > MAX_FONT_AXES)
+            {
                 return Err(Error::limit("Font face exceeds 64 variation axes"));
             }
-            let mut axes = Vec::with_capacity(raw_axes.len());
-            let mut var_settings = Vec::new();
+            let raw_axes = fvar
+                .as_ref()
+                .map(|f| f.axes())
+                .transpose()
+                .map_err(|_| Error::new(exreader_core::error::Status::Font, "Invalid font axes"))?
+                .unwrap_or_default();
+            let mut axes: Vec<FontAxis> = Vec::with_capacity(raw_axes.len());
             let mut assigned = per_face[idx].clone();
             let named = (input.face_index >> 16) as usize;
             let instance = if named == 0 {
-                Vec::new()
+                None
             } else {
-                font_ref
-                    .named_instances()
-                    .get(named - 1)
-                    .ok_or_else(|| {
-                        Error::new(
-                            exreader_core::error::Status::Font,
-                            "Unknown named font instance",
-                        )
-                    })?
-                    .user_coords()
-                    .collect::<Vec<_>>()
+                Some(
+                    fvar.as_ref()
+                        .and_then(|f| f.instances().ok()?.get(named - 1).ok())
+                        .ok_or_else(|| {
+                            Error::new(
+                                exreader_core::error::Status::Font,
+                                "Unknown named font instance",
+                            )
+                        })?,
+                )
             };
             for (axis_index, axis) in raw_axes.iter().enumerate() {
-                let tag_u32 = u32::from_be_bytes(axis.tag().into_bytes());
-                let min = f64::from(axis.min_value());
-                let init = f64::from(axis.default_value());
-                let max = f64::from(axis.max_value());
+                let tag_u32 = u32::from_be_bytes(axis.axis_tag().into_bytes());
+                let min = axis.min_value().to_f64();
+                let init = axis.default_value().to_f64();
+                let max = axis.max_value().to_f64();
+                if tag_u32 == 0 || min > init || init > max || axes.iter().any(|a| a.tag == tag_u32)
+                {
+                    return Err(Error::new(
+                        exreader_core::error::Status::Font,
+                        "Invalid or duplicate variable font axis",
+                    ));
+                }
                 let val = if let Some(req) = assigned.remove(&tag_u32) {
                     if req < min || req > max {
                         return Err(Error::argument("Variable font coordinate out of range"));
@@ -1214,14 +1231,14 @@ impl FontSet {
                     // Round to 16.16 fixed-point precision matching OpenType fvar.
                     (req * 65_536.0).round() / 65_536.0
                 } else {
-                    instance.get(axis_index).copied().map_or(init, f64::from)
+                    instance
+                        .as_ref()
+                        .and_then(|i| i.coordinates.get(axis_index))
+                        .map_or(init, |coord| coord.get().to_f64())
                 };
-                if (val - init).abs() > 1e-6 {
-                    var_settings.push((axis.tag(), val as f32));
-                }
                 axes.push(FontAxis {
                     tag: tag_u32,
-                    flags: u32::from(axis.is_hidden()),
+                    flags: u32::from(axis.flags() & 1),
                     minimum: min,
                     initial: init,
                     maximum: max,
@@ -1231,13 +1248,25 @@ impl FontSet {
             if !assigned.is_empty() {
                 return Err(Error::argument("Unknown variable font axis tag"));
             }
-            let loc = raw_axes.location(var_settings.iter().copied());
-            let norm_coords: Vec<i16> = loc
+            let mut location = Location::new(axes.len());
+            if let Some(fvar) = fvar {
+                let settings = raw_axes.iter().zip(&axes).map(|(axis, selected)| {
+                    let value = Fixed::from_f64(selected.value);
+                    (axis.axis_tag(), value)
+                });
+                fvar.user_to_normalized(
+                    font_ref.avar().ok().as_ref(),
+                    settings,
+                    location.coords_mut(),
+                );
+            }
+            let norm_coords: Vec<i16> = location
                 .coords()
                 .iter()
                 .map(|c| skrifa::raw::types::F2Dot14::to_bits(*c))
                 .collect();
-            let sk_metrics = font_ref.metrics(Size::unscaled(), LocationRef::new(loc.coords()));
+            let sk_metrics =
+                font_ref.metrics(Size::unscaled(), LocationRef::new(location.coords()));
             let upem = f32::from(sk_metrics.units_per_em.max(1));
             let os2 = font_ref.os2().ok();
             let weight = os2.as_ref().map_or(400, Os2::us_weight_class);
@@ -1342,7 +1371,7 @@ impl FontSet {
                 space_glyph,
                 axes,
                 norm_coords,
-                var_settings,
+                location,
                 metrics,
                 style,
                 decorations,
@@ -1478,9 +1507,8 @@ impl FontSet {
         let face = self.faces.get(g.font_index)?;
         let font =
             SkrifaFontRef::from_index(&face.input.data, face.input.collection_index()).ok()?;
-        let loc = font.axes().location(face.var_settings.iter().copied());
         let bounds = font
-            .glyph_metrics(Size::new(g.size), LocationRef::new(loc.coords()))
+            .glyph_metrics(Size::new(g.size), &face.location)
             .bounds(GlyphId::new(g.glyph))?;
         Some([-g.offset_y - bounds.y_max, -g.offset_y - bounds.y_min])
     }
@@ -1664,9 +1692,8 @@ impl FontSet {
                         .color_glyphs()
                         .get_with_format(gid, ColorGlyphFormat::ColrV1)
                     {
-                        let coords = font_ref.axes().location(face.var_settings.iter().copied());
                         let clip_box = cg
-                            .bounding_box(&coords, Size::new(1_000.0))
+                            .bounding_box(&face.location, Size::new(1_000.0))
                             .map(|b| [b.x_min, b.y_min, b.x_max, b.y_max]);
                         let variable = colr.item_variation_store().is_some();
                         return Ok(FontColorInfo {
@@ -1883,7 +1910,6 @@ impl FontSet {
         let Some(outline) = font_ref.outline_glyphs().get(GlyphId::new(glyph)) else {
             return Ok(Vec::new());
         };
-        let loc = font_ref.axes().location(face.var_settings.iter().copied());
         let mut pen = SegmentPen {
             start: None,
             segments: Vec::new(),
@@ -1891,10 +1917,7 @@ impl FontSet {
             error: None,
         };
         outline
-            .draw(
-                DrawSettings::unhinted(size, LocationRef::new(loc.coords())),
-                &mut pen,
-            )
+            .draw(DrawSettings::unhinted(size, &face.location), &mut pen)
             .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
         if let Some(error) = pen.error {
             return Err(error);
@@ -2081,10 +2104,9 @@ impl FontSet {
         let font = SkrifaFontRef::from_index(&face.input.data, face.input.collection_index())
             .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
         let cmap = font.charmap();
-        let location = font.axes().location(face.var_settings.iter().copied());
         // Fixed-point scaling could lose a design unit.
         let scale = options.font_size / face.metrics.units_per_em.max(1.);
-        let metrics = font.glyph_metrics(Size::unscaled(), LocationRef::new(location.coords()));
+        let metrics = font.glyph_metrics(Size::unscaled(), &face.location);
         let bold = options.style_flags & GLYPH_BOLD != 0;
         let glyphs = text.char_indices().map(|(start, ch)| {
             let mut glyph = ShapedGlyph {
@@ -2293,7 +2315,7 @@ impl FontSet {
             .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
         let prepared = face
             .shaper
-            .get_or_init(|| shaping::FaceShaper::new(&hb_font, &face.var_settings));
+            .get_or_init(|| shaping::FaceShaper::new(&hb_font, &face.norm_coords));
         let shaper = prepared.shaper(&hb_font);
         // The SDK processes supplied combining marks as distinct scalars.
         // Preserve them through the shaper's normalization without changing
