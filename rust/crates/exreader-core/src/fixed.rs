@@ -3,6 +3,9 @@
 //! Format-independent fixed-page text, selection, hit testing, reading order,
 //! anchors, annotations, navigation items, and document provider trait.
 
+mod search;
+pub use search::FixedSearchCursor;
+
 use crate::bitmap::Bitmap;
 use crate::error::{Control, Error, Limits, Result, check_cancelled};
 use crate::text::{
@@ -867,55 +870,7 @@ pub trait FixedDocument {
         needle: &str,
         control: Option<&Control<'_>>,
     ) -> Result<Option<SearchMatch>> {
-        let matcher = KmpMatcher::new(needle.as_bytes(), control)?;
-        let count = self.page_count();
-        let mut bases = Vec::with_capacity(count + 1);
-        let mut total = 0usize;
-        let mut j = 0usize;
-        for page in 0..count {
-            bases.push(total);
-            let text = match self.page_text(page, control) {
-                Ok(t) => t,
-                Err(err) if err.status == crate::error::Status::NoTextLayer => continue,
-                Err(err) => return Err(err),
-            };
-            let bytes = text.as_bytes();
-            if bytes.len() > usize::MAX - total {
-                return Err(Error::limit("Document text offsets overflow"));
-            }
-            let start_i = if offset > total {
-                let mut rel = (offset - total).min(bytes.len());
-                while rel < bytes.len() && (bytes[rel] & 0xc0) == 0x80 {
-                    rel += 1;
-                }
-                rel
-            } else {
-                0
-            };
-            if let Some(end_rel) = matcher.scan_from(bytes, start_i, &mut j, control)? {
-                let start = total + end_rel - needle.len();
-                let mut first = page;
-                while first > 0 && bases[first] > start {
-                    first -= 1;
-                }
-                while first < page && bases[first + 1] <= start {
-                    first += 1;
-                }
-                return Ok(Some(SearchMatch {
-                    start,
-                    end: total + end_rel,
-                    start_page: first,
-                    start_offset: start - bases[first],
-                    end_page: page,
-                    end_offset: end_rel,
-                }));
-            }
-            total += bytes.len();
-        }
-        if total == 0 {
-            return Err(Error::no_text_layer("Document has no text layer"));
-        }
-        Ok(None)
+        FixedSearchCursor::default().find(self, offset, needle, control)
     }
 
     /// Search across pages with optional Unicode normalization and case folding.
@@ -1013,6 +968,9 @@ pub trait FixedDocument {
         options: SearchOptions,
         control: Option<&Control<'_>>,
     ) -> Result<Vec<SearchMatch>> {
+        if options.case_sensitive && !options.normalize_unicode {
+            return FixedSearchCursor::all(self, from, needle, control);
+        }
         let mut matches = Vec::new();
         let mut cursor = from;
         loop {

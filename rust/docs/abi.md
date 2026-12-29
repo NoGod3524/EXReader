@@ -4,6 +4,15 @@ The native Rust library exports **532 of 532** public SDK functions across all p
 
 `exr_fixed_open` opens a PDF, CBZ, PPT or PPTX by path. For owned input, call `exr_fixed_open_memory` with the appropriate format. A PDF range reader can use `exr_fixed_open_source` with a cache budget and chunk size. Keep the callback and context alive until `exr_fixed_free`. The reader requests the page directory and content as needed. Authentication and some document-wide operations can require the complete file. The [Rust PDF API](pdf.md) describes the corresponding reader.
 
+For repeated exact searches on one fixed document, pass the previous
+`exr_search_match.end` to `exr_document_search`. Use `start + 1` to include
+overlapping hits. Offsets count UTF-8 bytes across pages, including empty
+pages with no intervening separator. The handle remembers the page where
+the hit began and reloads it on continuation. It keeps no copy of the text.
+Start at zero after a provider edit that changes earlier offsets.
+Rust callers can use `FixedSearchCursor::find` or collect non-overlapping
+hits in one pass with `FixedDocument::search_all` and `SearchOptions::exact()`.
+
 ## Build and link
 
 From `rust/`, run the following in an x64 MSVC developer shell.

@@ -78,6 +78,7 @@ pub(crate) struct Fixed {
     arena: Arena,
     pages: Vec<OnceCell<PageView>>,
     directory: OnceCell<Vec<exr_fixed_page>>,
+    search: Cell<FixedSearchCursor>,
 }
 impl Handle for exr_fixed_document {
     type Data = Fixed;
@@ -94,6 +95,7 @@ pub(crate) fn give_fixed(backend: Box<dyn Backend>, gate: Rc<Gate>) -> *mut exr_
         arena,
         pages,
         directory: OnceCell::new(),
+        search: Cell::default(),
     })
 }
 impl Fixed {
@@ -930,13 +932,17 @@ pub unsafe extern "C" fn exr_document_search(
             let len = (1..=Limits::MAX_QUERY)
                 .find(|&i| *needle.add(i) == 0)
                 .ok_or_else(|| Error::limit("Search query exceeds 1 MiB"))?;
+            // Keep the continuation on this handle. Errors, including a
+            // cancellation at entry, leave the next call with a fresh cursor.
+            let mut cursor = d.search.take();
             if let Some(m) = controlled(control, |c| {
                 let query = text(needle, len, Limits::MAX_QUERY)?;
                 if !d.backend.has_text_provider() {
                     return Err(Error::unsupported("Fixed document has no text provider"));
                 }
-                let result = d.backend.search(offset, query, c)?;
+                let result = cursor.find(&*d.backend, offset, query, c)?;
                 check_cancelled(c)?;
+                d.search.set(cursor);
                 Ok(result)
             })? {
                 *out = exr_search_match {

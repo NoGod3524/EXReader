@@ -3,7 +3,7 @@
 use exreader_core::bitmap::Bitmap;
 use exreader_core::error::{Control, Error, Result, Status};
 use exreader_core::fixed::{
-    FixedDocument, FixedPage, FixedText, PageAnnotation, RenderOptions, TileRect,
+    FixedDocument, FixedPage, FixedSearchCursor, FixedText, PageAnnotation, RenderOptions, TileRect,
 };
 use exreader_core::text::{MetadataEntry, SearchOptions, find_mapped};
 use std::cell::Cell;
@@ -60,6 +60,114 @@ impl FixedDocument for Reader<'_> {
     fn load_metadata(&self, _: Option<&Control<'_>>) -> Result<Vec<MetadataEntry>> {
         unreachable!()
     }
+}
+
+#[test]
+fn repeated_exact_searches_load_at_most_two_pages_per_match() {
+    let pages = [Some("abc"); 400];
+    let reader = Reader::new(&pages);
+    let mut cursor = FixedSearchCursor::default();
+    for i in 0..pages.len() {
+        let m = cursor.find(&reader, i * 3, "abc", None).unwrap().unwrap();
+        assert_eq!((m.start, m.end, m.start_page), (i * 3, i * 3 + 3, i));
+    }
+    let end = pages.len() * 3;
+    assert!(cursor.find(&reader, end, "abc", None).unwrap().is_none());
+    assert_eq!(reader.reads.get(), 2 * pages.len());
+    reader.reads.set(0);
+    assert!(cursor.find(&reader, end, "abc", None).unwrap().is_none());
+    assert_eq!(reader.reads.get(), 1);
+    assert!(
+        cursor
+            .find(&reader, usize::MAX, "abc", None)
+            .unwrap()
+            .is_none()
+    );
+    reader.reads.set(0);
+    let all = reader
+        .search_all(0, "abc", SearchOptions::exact(), None)
+        .unwrap();
+    assert_eq!(all.len(), pages.len());
+    assert_eq!(reader.reads.get(), pages.len());
+}
+
+#[test]
+fn continued_and_fresh_searches_agree_across_empty_pages_and_utf8() {
+    let pages = [
+        "", "xab", "", "", "cab", "éabc", "", "ab", "c", "ca", "bcafé", "é", "aaaa", "",
+    ]
+    .map(Some);
+    let reader = Reader::new(&pages);
+    let mut cursor = FixedSearchCursor::default();
+    let first = cursor.find(&reader, 0, "abc", None).unwrap().unwrap();
+    assert_eq!(
+        (
+            first.start_page,
+            first.start_offset,
+            first.end_page,
+            first.end_offset
+        ),
+        (1, 1, 4, 1)
+    );
+    assert_eq!(
+        cursor.find(&reader, first.end, "a", None).unwrap(),
+        reader.search(first.end, "a", None).unwrap()
+    );
+    for query in ["abc", "a", "aa", "é", "éé", "bcab", "missing"] {
+        for overlap in [true, false] {
+            let mut offset = 0;
+            let mut found = Vec::new();
+            loop {
+                let hit = cursor.find(&reader, offset, query, None).unwrap();
+                assert_eq!(hit, reader.search(offset, query, None).unwrap());
+                let Some(m) = hit else { break };
+                found.push(m);
+                offset = if overlap { m.start + 1 } else { m.end };
+            }
+            if !overlap {
+                assert_eq!(
+                    found,
+                    reader
+                        .search_all(0, query, SearchOptions::exact(), None)
+                        .unwrap()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn continuation_is_revalidated_and_errors_discard_it() {
+    let mut reader = Reader::new(&[Some("abc"), Some(""), Some("abc"), Some("abc")]);
+    let mut cursor = FixedSearchCursor::default();
+    let m = cursor.find(&reader, 3, "abc", None).unwrap().unwrap();
+    assert_eq!(m.start_page, 2);
+    reader.pages = &[Some("abcabc"), Some(""), Some(""), Some("abc")];
+    let m = cursor.find(&reader, m.end, "abc", None).unwrap().unwrap();
+    assert_eq!((m.start, m.start_page), (6, 3));
+    reader.pages = &[None, Some(""), Some(""), None];
+    assert_eq!(
+        cursor.find(&reader, 9, "abc", None).unwrap_err().status,
+        Status::Format
+    );
+    reader.pages = &[None, Some(""), Some(""), Some("abc")];
+    assert_eq!(
+        cursor.find(&reader, 9, "abc", None).unwrap_err().status,
+        Status::Format
+    );
+    reader.pages = &[Some("abc"), Some("abc")];
+    cursor.find(&reader, 3, "abc", None).unwrap();
+    let cancelled = Control::with_cancel(&|| true);
+    assert_eq!(
+        cursor
+            .find(&reader, 6, "abc", Some(&cancelled))
+            .unwrap_err()
+            .status,
+        Status::Cancelled
+    );
+    reader.reads.set(0);
+    assert!(cursor.find(&reader, 6, "abc", None).unwrap().is_none());
+    assert_eq!(reader.reads.get(), 2);
 }
 
 #[test]
