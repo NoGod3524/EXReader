@@ -337,12 +337,39 @@ static void variation_sequences(const char *dir) {
     exr_layout_free(lay); exr_document_free(doc); exr_font_free(font);
   }
 }
+static void released(void *p) { ++*(unsigned *)p; }
+static void borrowed_inputs(void) {
+  const char *parts[]={"ABC"};
+  unsigned releases=0;
+  exr_font *font=NULL;
+  exr_font_input inputs[2]={sources[0],sources[1]}, view={0};
+  exr_document *doc;
+  exr_layout *lay;
+  exr_bitmap bitmap={0};
+  CHECK(exr_font_create_borrowed(inputs,2,&releases,NULL,&font,&error)==EXR_ARGUMENT && !font);
+  inputs[1].size=SIZE_MAX;
+  CHECK(exr_font_create_borrowed(inputs,2,&releases,released,&font,&error)==EXR_LIMIT && !font);
+  inputs[1]=(exr_font_input){"not a font",10,0};
+  CHECK(exr_font_create_borrowed(inputs,2,&releases,released,&font,&error)==EXR_FONT && !font);
+  CHECK(releases==0);
+  inputs[1]=sources[1];
+  OK(exr_font_create_borrowed(inputs,2,&releases,released,&font,&error));
+  memset(inputs,0,sizeof(inputs));
+  OK(exr_font_source(font,1,&view,&error));
+  CHECK(view.data==sources[1].data && view.size==sources[1].size);
+  doc=document(parts,1,0); lay=layout(doc,font);
+  exr_font_free(font);
+  CHECK(releases==0);
+  OK(exr_render_page(lay,NULL,0,&bitmap,&error));
+  exr_bitmap_free(&bitmap); exr_layout_free(lay); exr_document_free(doc);
+  CHECK(releases==1);
+}
 int main(int argc, char **argv) {
   size_t i;
   if (argc != 2) return 2;
   load(argv[1], "primary.ttf", &sources[0]); load(argv[1], "fallback.ttf", &sources[1]);
   load(argv[1], "marks.ttf", &sources[2]); load(argv[1], "collection.ttc", &sources[3]);
-  validation(argv[1]); selection(); rendering(); copied_inputs(); session_and_pages(); variation_sequences(argv[1]);
+  validation(argv[1]); selection(); rendering(); copied_inputs(); borrowed_inputs(); session_and_pages(); variation_sequences(argv[1]);
   for (i = 0; i < 4; i++) free((void *)sources[i].data);
   printf("%u font fallback checks passed\n", checks);
   return 0;

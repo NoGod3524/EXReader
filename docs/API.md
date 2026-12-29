@@ -777,6 +777,20 @@ int main(int argc, char **argv) {
 
 **所有权** 输入字节被复制；输出由 exr_font_free。
 
+### `exr_font_create_borrowed`
+
+**签名** `exr_status exr_font_create_borrowed(const exr_font_input *inputs, size_t count, void *context, exr_context_release_fn release, exr_font **out, exr_error *error);`
+
+**ABI** 实验。声明见 [exr/text.h](../include/exr/text.h)。
+
+**参数** `inputs` 按回退顺序提供 1 到 32 个字体及其集合索引，`count` 是条目数。总大小上限 128 MiB。`context` 传给必填的 `release` 回调。`out` 接收字体集合，`error` 可选。
+
+**返回与失败** 成功返回 EXR_OK。参数、限制、字体及内存错误依次返回 EXR_ARGUMENT、EXR_LIMIT、EXR_FONT、EXR_MEMORY。失败时有效的输出位置置空，调用方自行清理，库不会调用回调。
+
+**线程** 对同一字体及其布局的操作要串行。回调在最后一个引用释放的线程上同步执行，不得重入正在释放的对象。
+
+**所有权** 调用结束即可丢弃描述符数组。成功时用 `exr_font_free` 释放字体引用。文档或布局可能继续引用字体，直到最后一个引用释放时才会调用一次 `release(context)`。在回调执行前，所有字体字节必须保持可读且不变。
+
 ### `exr_font_create_glyphs`
 
 **签名** `exr_status exr_font_create_glyphs(const exr_font_input *inputs, size_t count, exr_font **out, exr_error *error);`
