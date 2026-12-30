@@ -123,6 +123,70 @@ pub(crate) struct PdfShading {
     pub kind: ShadingKind,
 }
 
+/// Normalize both ends of an axial shading before taking their
+/// difference. Moving the division after the subtraction can change
+/// the rounded color of an entire line at a half-byte boundary.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AxialProjection {
+    coords: [f64; 4],
+    scale: f64,
+    origin: [f64; 2],
+    unit: [f64; 2],
+    length: f64,
+}
+
+impl AxialProjection {
+    fn new(coords: [f64; 4]) -> Result<Self> {
+        let scale = coords.into_iter().map(f64::abs).fold(0., f64::max);
+        if scale == 0. || coords[..2] == coords[2..] {
+            return Err(Error::format("Degenerate axial shading Coords"));
+        }
+        Self::normalized(coords, scale)
+    }
+
+    fn normalized(coords: [f64; 4], scale: f64) -> Result<Self> {
+        let [x, y, x1, y1] = coords.map(|v| v / scale);
+        let (dx, dy) = (x1 - x, y1 - y);
+        let squared = dx * dx + dy * dy;
+        let length = if squared > 1e-280 {
+            squared.sqrt()
+        } else {
+            dx.hypot(dy)
+        };
+        if length == 0. {
+            return Err(Error::limit(
+                "PDF axial shading exceeds coordinate precision",
+            ));
+        }
+        Ok(Self {
+            coords,
+            scale,
+            origin: [x, y],
+            unit: [dx / length, dy / length],
+            length,
+        })
+    }
+
+    fn parameter(&self, x: f64, y: f64) -> Result<f64> {
+        let scaled;
+        let axis = if x.abs() > self.scale || y.abs() > self.scale {
+            scaled = Self::normalized(self.coords, self.scale.max(x.abs()).max(y.abs()))?;
+            &scaled
+        } else {
+            self
+        };
+        let dx = x / axis.scale - axis.origin[0];
+        let dy = y / axis.scale - axis.origin[1];
+        let t = (dx * axis.unit[0] + dy * axis.unit[1]) / axis.length;
+        if !t.is_finite() {
+            return Err(Error::limit(
+                "PDF axial shading exceeds coordinate precision",
+            ));
+        }
+        Ok(t)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum ShadingKind {
     FunctionBased {
@@ -131,12 +195,7 @@ pub(crate) enum ShadingKind {
         function: ShadingFunction,
     },
     Axial {
-        x0: f64,
-        y0: f64,
-        dx: f64,
-        dy: f64,
-        scale: f64,
-        len2: f64,
+        axis: AxialProjection,
         domain: [f64; 2],
         extend: [bool; 2],
         function: ShadingFunction,
@@ -289,17 +348,11 @@ impl PdfShading {
                     }
                 }
             }
-            ShadingKind::Axial {
-                x0,
-                y0,
-                dx,
-                dy,
-                scale,
-                ..
-            } => {
+            ShadingKind::Axial { axis, .. } => {
                 // A strip as wide as the axis is long on either side.
-                let (dx, dy) = (dx * scale, dy * scale);
-                for (x, y) in [(*x0, *y0), (x0 + dx, y0 + dy)] {
+                let [x0, y0, x1, y1] = axis.coords;
+                let (dx, dy) = (x1 - x0, y1 - y0);
+                for (x, y) in [(x0, y0), (x1, y1)] {
                     add(x - dy, y + dx);
                     add(x + dy, y - dx);
                 }
@@ -900,19 +953,12 @@ impl ShadingSampler<'_, '_, '_> {
                 })
             }
             ShadingKind::Axial {
-                x0,
-                y0,
-                dx,
-                dy,
-                scale,
-                len2,
+                axis,
                 domain,
                 extend,
                 function,
             } => {
-                let px = (x - *x0) / *scale;
-                let py = (y - *y0) / *scale;
-                let s = (px * *dx + py * *dy) / *len2;
+                let s = axis.parameter(x, y)?;
                 if (s >= 0.0 || extend[0])
                     && (s <= 1.0 || extend[1])
                     && let Some(sample) = self.tabled(s, space)
@@ -1157,18 +1203,66 @@ impl ShadingSampler<'_, '_, '_> {
 }
 
 impl PdfPaintSource for ShadingSampler<'_, '_, '_> {
-    fn dither(&self, inv: [f64; 6]) -> bool {
-        if let ShadingKind::Axial {
-            dx,
-            dy,
-            scale,
-            len2,
-            ..
-        } = self.shading.kind
+    fn constant_axes(&self, inv: [f64; 6], space: u32) -> [Option<f64>; 2] {
+        let ShadingKind::Axial { axis, .. } = self.shading.kind else {
+            return [None; 2];
+        };
+        // Coordinates outside the original scale must be normalized
+        // per tap, even for an otherwise perfectly horizontal ramp.
+        if self.bbox_clip.is_some()
+            || self
+                .gradient_table
+                .as_ref()
+                .is_none_or(|(group, _)| *group != space)
         {
+            return [None; 2];
+        }
+        let [dx, dy] = axis.unit;
+        let fixed =
+            |a: f64, b: f64| ((dx == 0. || a == 0.) && (dy == 0. || b == 0.)).then_some(axis.scale);
+        [fixed(inv[0], inv[1]), fixed(inv[2], inv[3])]
+    }
+
+    fn rgb_row_bound(&self, inv: [f64; 6]) -> Option<(f64, f64)> {
+        let ShadingKind::Axial {
+            axis,
+            extend: [true, true],
+            ..
+        } = &self.shading.kind
+        else {
+            return None;
+        };
+        let (group, table) = self.gradient_table.as_ref()?;
+        if self.bbox_clip.is_some()
+            || *group != GROUP_RGB
+            || inv[1] != 0.
+            || inv[2] != 0.
+            || axis.coords[0].to_bits() != axis.coords[2].to_bits()
+            || !(1e-30..=1e30).contains(&axis.scale)
+            || axis.length < 0.25
+            || !table.iter().all(|p| {
+                p.shape.to_bits() == 1f64.to_bits()
+                    && p.opacity.to_bits() == 1f64.to_bits()
+                    && p.components.iter().all(|v| (0.0..=1.0).contains(v))
+            })
+        {
+            return None;
+        }
+        // At scales S..2S the normalized endpoints are within [-1, 1],
+        // at least 1/8 apart. The x term vanishes. The rounded differences
+        // deviate by < 4 eps, and the square root and two divisions keep
+        // the projection error below 1e-11 even at the shortest span.
+        // Clamping followed by the 512-entry linear table is continuous,
+        // with slope <= 511. Allow for errors at both ends and filtering.
+        Some((2. * axis.scale, 1e-7))
+    }
+
+    fn dither(&self, inv: [f64; 6]) -> bool {
+        if let ShadingKind::Axial { axis, .. } = self.shading.kind {
+            let [dx, dy] = axis.unit;
             let gx = inv[0] * dx + inv[1] * dy;
             let gy = inv[2] * dx + inv[3] * dy;
-            return 255. * gx.hypot(gy) < scale * len2;
+            return 255. * gx.hypot(gy) < axis.scale * axis.length;
         }
         false
     }
@@ -1509,25 +1603,12 @@ fn parse_type2(
     if nums.len() != 4 {
         return Err(Error::format("Axial shading Coords must have 4 numbers"));
     }
-    let raw_dx = nums[2] - nums[0];
-    let raw_dy = nums[3] - nums[1];
-    let scale = raw_dx.abs().max(raw_dy.abs());
-    if !scale.is_finite() || scale == 0.0 {
-        return Err(Error::format("Degenerate axial shading Coords"));
-    }
-    let dx = raw_dx / scale;
-    let dy = raw_dy / scale;
-    let len2 = dx * dx + dy * dy;
+    let axis = AxialProjection::new([nums[0], nums[1], nums[2], nums[3]])?;
     let domain = parse_domain_1d(dict)?;
     let extend = parse_extend(dict)?;
     let function = ShadingFunction::parse(dict, 1, n_comp, control)?;
     Ok(ShadingKind::Axial {
-        x0: nums[0],
-        y0: nums[1],
-        dx,
-        dy,
-        scale,
-        len2,
+        axis,
         domain,
         extend,
         function,
@@ -2472,6 +2553,67 @@ fn subdivide_patch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn axial_half_byte_ties_change_only_outside_the_original_projection() {
+        use crate::{PdfDocument, PdfOpenOptions};
+        use exreader_core::fixed::{FixedDocument, RenderOptions, TileRect};
+        use lopdf::{Document, Stream, dictionary};
+
+        // A small vertical ramp crosses a one-byte step at y=1.5.
+        // The two rows of taps average to exactly half a byte in real
+        // arithmetic. Outside ±3.9 the reference renormalizes each tap.
+        let mut doc = Document::with_version("1.7");
+        let tree = doc.new_object_id();
+        let table = doc.add_object(Stream::new(
+            dictionary! {
+                "FunctionType"=>0, "Size"=>vec![512.into()], "BitsPerSample"=>8,
+                "Domain"=>vec![0.into(), 1.into()],
+                "Range"=>vec![0.into(), 1.into(), 0.into(), 1.into(), 0.into(), 1.into()],
+            },
+            (0..512)
+                .flat_map(|i| [if i < 320 { 50 } else { 49 }, 0, 0])
+                .collect(),
+        ));
+        let shade = doc.add_object(dictionary! {
+            "ShadingType"=>2, "ColorSpace"=>"DeviceRGB", "Function"=>table,
+            "Coords"=>vec![0.into(), 3.9.into(), 0.into(), 0.1.into()],
+            "Extend"=>vec![true.into(), true.into()],
+        });
+        let contents = doc.add_object(Stream::new(
+            dictionary! {},
+            b"q 1 0 0 -1 0 3 cm /S sh Q".to_vec(),
+        ));
+        let page = doc.add_object(dictionary! {
+            "Type"=>"Page", "Parent"=>tree, "MediaBox"=>vec![0.into(), 0.into(), 12.into(), 3.into()],
+            "Resources"=>dictionary!{"Shading"=>dictionary!{"S"=>shade}}, "Contents"=>contents,
+        });
+        doc.objects.insert(
+            tree,
+            dictionary! {"Type"=>"Pages", "Kids"=>vec![page.into()], "Count"=>1}.into(),
+        );
+        let root = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>tree});
+        doc.trailer.set("Root", root);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let pdf = PdfDocument::open_memory(&bytes, &PdfOpenOptions::default(), None).unwrap();
+        let opts = RenderOptions::default();
+        let page = pdf.render(0, 1., &opts, None).unwrap();
+        let expected = [50, 50, 50, 50, 49, 50, 49, 49, 50, 49, 49, 49];
+        for (x, red) in expected.into_iter().enumerate() {
+            assert_eq!(page.pixel_rgba(x as u32, 1), Some([red, 0, 0, 255]));
+        }
+        let tile = TileRect {
+            x: 2,
+            y: 0,
+            width: 8,
+            height: 3,
+        };
+        let part = pdf.render_tile(0, 1., tile, &opts, None).unwrap();
+        for x in 0..tile.width {
+            assert_eq!(part.pixel_rgba(x, 1), page.pixel_rgba(x + tile.x, 1));
+        }
+    }
 
     #[test]
     fn overlapping_triangles_bound_grid_memory_and_preserve_paint_order() {

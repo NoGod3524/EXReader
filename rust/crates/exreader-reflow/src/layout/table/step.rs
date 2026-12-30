@@ -6,7 +6,7 @@ use super::borders::CollapsedGrid;
 use super::sizing::column_edges;
 use super::*;
 use crate::layout::floats::{MAX_FLOATS, logical_sides};
-use crate::layout::fragment::{Fragment, Slice, Unit};
+use crate::layout::fragment::{Fragment, Probe, Slice, Unit};
 
 /// Limit of the row and cell operations spent on splitting one table.
 const MAX_FRAGMENT_WORK: usize = 64 * 1024 * 1024;
@@ -68,6 +68,13 @@ struct Trial {
 
 fn limit(message: &'static str) -> Error {
     Error::limit(message)
+}
+
+/// Check both the initial grid walk and each extra pass over displaced rows.
+fn fragment_work(used: usize, extra: usize) -> Result<usize> {
+    used.checked_add(extra)
+        .filter(|&total| total <= MAX_FRAGMENT_WORK)
+        .ok_or_else(|| limit("Table fragment work budget exceeded"))
 }
 
 impl TableContinuation {
@@ -272,10 +279,10 @@ impl FlowBuilder<'_> {
             return Ok(());
         }
         let step = if table.fragmented {
-            self.split_rows(&mut table, control)?
+            self.split_rows(&mut table, control)
         } else {
-            self.place_rows(&mut table, control)?
-        };
+            self.place_rows(&mut table, control)
+        }?;
         if matches!(step, Step::Pause) {
             self.table_resume = Some(table);
             return self.advance_floats(control);
@@ -345,7 +352,7 @@ impl FlowBuilder<'_> {
             let mut height;
             let mut fragment;
             if self.allow_breaks && !(aligned && tall) {
-                let slice = self.flow_fragment(unit, None, room, 0., false, control)?;
+                let slice = self.flow_fragment(unit, None, room, 0., Probe::Normal, control)?;
                 let Some(slice) = slice else {
                     return Err(self.cell_too_tall());
                 };
@@ -629,10 +636,8 @@ impl FlowBuilder<'_> {
             return Err(limit("Table borders leave no row fragment extent"));
         }
         let cells = table.first..table.last;
-        table.work += cells.len() + (table.end - table.row + 1) * (grid.ncols + 1);
-        if table.work > MAX_FRAGMENT_WORK {
-            return Err(limit("Table fragment work budget exceeded"));
-        }
+        let operations = cells.len() + (table.end - table.row + 1) * (grid.ncols + 1);
+        let mut work = fragment_work(table.work, operations)?;
         let mut heights = table.heights.clone();
         let mut positions = table.positions.clone();
         let origin = positions[table.row];
@@ -661,12 +666,17 @@ impl FlowBuilder<'_> {
                 let extent = budget - trial.gap;
                 let y = self.cursor_block + trial.gap;
                 let unit = table.unit(i);
-                match self.flow_fragment_at(y, unit, cursor, extent, 0., false, control)? {
+                let mut postponed = false;
+                let probe = Probe::SplitCell(&mut postponed);
+                match self.flow_fragment_at(y, unit, cursor, extent, 0., probe, control)? {
                     Some(slice) => {
                         trial.finished = slice.finished;
                         trial.slice = Some(slice);
                     }
                     None if trial.gap > 0. || self.cursor_block > self.margin + 0.01 => {
+                        if postponed && let Some((frame, parents)) = self.frames.split_last_mut() {
+                            parents.last_mut().unwrap_or(frame).deferred_table_float = true;
+                        }
                         trial.gap = budget;
                     }
                     None => return Err(self.cell_too_tall()),
@@ -684,7 +694,7 @@ impl FlowBuilder<'_> {
             let end = cell.row + cell.rowspan;
             let allotted = positions[end] - origin - table.block_spacing;
             if needed > allotted {
-                table.work += table.end - end + 1;
+                work = fragment_work(work, table.end - end + 1)?;
                 heights[end - 1] += needed - allotted;
                 for row in end - 1..table.end {
                     positions[row + 1] = positions[row] + heights[row] + table.block_spacing;
@@ -763,6 +773,7 @@ impl FlowBuilder<'_> {
         );
         table.heights = heights;
         table.positions = positions;
+        table.work = work;
         table.consumed += height;
         self.cursor_block += height;
         if !last {
@@ -957,5 +968,20 @@ impl FlowBuilder<'_> {
                 [right, extent],
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_FRAGMENT_WORK, fragment_work, limit};
+
+    #[test]
+    fn extending_rows_checks_the_remaining_fragment_budget_before_reflow() {
+        let initial = fragment_work(MAX_FRAGMENT_WORK - 9, 6).unwrap();
+        assert_eq!(fragment_work(initial, 3), Ok(MAX_FRAGMENT_WORK));
+        let exceeded = Err(limit("Table fragment work budget exceeded"));
+        assert_eq!(fragment_work(initial, 4), exceeded);
+        assert_eq!(fragment_work(MAX_FRAGMENT_WORK, 1), exceeded);
+        assert_eq!(fragment_work(initial, usize::MAX), exceeded);
     }
 }

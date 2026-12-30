@@ -160,7 +160,7 @@ fn read_actions(
     let Some(aa) = aa_value.as_dict() else {
         return Err(Error::unsupported("Unsupported PDF dynamic form action"));
     };
-    for (key, value) in &aa.entries {
+    for (key, value) in aa.entries() {
         if key.as_slice() == b"C" {
             if model.fields[index].kind != PdfFieldKind::Text {
                 return Err(Error::unsupported("Unsupported PDF dynamic form action"));

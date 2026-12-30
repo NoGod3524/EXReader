@@ -55,15 +55,14 @@ impl PdfDocument {
             .position(|w| w == b"%PDF-")
             .ok_or_else(invalid)?;
         let bytes = &data[base..];
-        let open = |data| {
-            let mut pdf = Self::open_bytes_with_title(data, title, options, control)?;
+        let finish = |mut pdf: Self| {
             for page in &pdf.pages {
                 page.as_ref().map_err(Clone::clone)?;
             }
             pdf.native_reader = true;
             Ok(pdf)
         };
-        let preflight = match EditDocument::open(bytes) {
+        let preflight = match EditDocument::open_reader(bytes) {
             Ok(mut doc) => {
                 // A well-framed object stream with an invalid catalog index is
                 // malformed. Never rediscover a different catalog by scanning it.
@@ -80,12 +79,24 @@ impl PdfDocument {
                 {
                     return Err(Error::format("PDF Pages Count exceeds 10000"));
                 }
-                preflight(doc, control)
+                match preflight(&mut doc, control) {
+                    Ok(()) => Ok(doc),
+                    Err(error) if doc.invalid_compressed_member() => return Err(error),
+                    Err(error) => Err(error),
+                }
             }
             Err(error) => Err(error),
         };
         match preflight {
-            Ok(()) => return open(if base == 0 { data } else { bytes.to_vec() }),
+            Ok(mut doc) => {
+                Self::check_open_input(bytes, options, control)?;
+                doc.finish_preflight();
+                let summary = crate::validate::structure_from(doc, control)?;
+                let input = if base == 0 { data } else { bytes.to_vec() };
+                return finish(Self::from_validated(
+                    input, title, options, control, summary,
+                )?);
+            }
             Err(e) if e.status != Status::Format => return Err(e),
             _ => {}
         }
@@ -98,11 +109,11 @@ impl PdfDocument {
             }
             Err(e) => return Err(e),
         };
-        open(fixed)
+        finish(Self::open_bytes_with_title(fixed, title, options, control)?)
     }
 }
 
-fn preflight(mut doc: EditDocument<'_>, control: Option<&Control<'_>>) -> Result<()> {
+fn preflight(doc: &mut EditDocument<'_>, control: Option<&Control<'_>>) -> Result<()> {
     if !doc.input().trim_ascii_end().ends_with(b"%%EOF") {
         return Err(invalid());
     }
@@ -125,7 +136,7 @@ fn preflight(mut doc: EditDocument<'_>, control: Option<&Control<'_>>) -> Result
         for page in doc.pages()? {
             check_cancelled(control)?;
             if let Some(raw) = page.dict.get(b"Contents") {
-                let contents = doc.resolve(raw)?;
+                let contents = doc.resolved(raw)?;
                 if let Some(array) = contents.as_array() {
                     for item in array {
                         doc.resolve(item)?;
@@ -335,6 +346,9 @@ impl Index {
         }
         let plain = decode_stream_data(dict, raw)?;
         let mut header = Parser::new(plain.get(..first).ok_or_else(invalid)?, 0, None);
+        // Rebuilding without an authoritative type-2 xref cannot
+        // disambiguate duplicate object numbers in the same stream.
+        let mut seen = std::collections::HashSet::new();
         let mut last = first;
         for _ in 0..count {
             check_cancelled(control)?;
@@ -343,7 +357,7 @@ impl Index {
                 .ok()
                 .and_then(|n| n.checked_add(first))
                 .ok_or_else(invalid)?;
-            if pos < last || pos >= plain.len() {
+            if pos < last || pos >= plain.len() || !seen.insert(id) {
                 return Err(invalid());
             }
             let mut parser = Parser::new(&plain, pos, None);

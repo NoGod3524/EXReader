@@ -88,9 +88,11 @@ mod tests {
     use crate::{EditDoc, EditPager, FontSet, LayoutConfig, ShapeFeature, ShapeOptions};
     use std::path::Path;
 
+    // Use a script outside the SDK's ordering models. Even a missing
+    // character needs the correct shaper plan when the text is edited.
     fn font() -> FontSet {
-        let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/indic/dev2.ttf");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../bindings/assets/NotoSans-Regular.ttf");
         FontSet::open(path).unwrap()
     }
 
@@ -104,12 +106,12 @@ mod tests {
     #[test]
     fn edits_reuse_a_plan_across_run_cache_misses() {
         let face = Arc::new(font());
-        let mut doc = EditDoc::new("Draft", &["कत", "नम"]);
+        let mut doc = EditDoc::new("Draft", &["⠁⠃", "⠉⠙"]);
         let id = doc.blocks()[0].id;
         let config = LayoutConfig::default();
         let mut pager = EditPager::create(&doc, Some(Arc::clone(&face)), &config).unwrap();
         let first = newest_plan(&face);
-        for text in ["कतन", "कतनम", "कत नम"] {
+        for text in ["⠁⠃⠉", "⠁⠃⠉⠙", "⠁⠃ ⠉⠙"] {
             let before = face.cache_stats().shaping_misses;
             doc.update_block(id, text).unwrap();
             pager.layout_after(&doc, id).unwrap();
@@ -125,8 +127,8 @@ mod tests {
     #[test]
     fn plans_follow_resolved_properties_and_are_bounded() {
         let face = font();
-        let no_akhn = [ShapeFeature {
-            tag: u32::from_be_bytes(*b"akhn"),
+        let no_pref = [ShapeFeature {
+            tag: u32::from_be_bytes(*b"pref"),
             value: 0,
         }];
         let mut opts = ShapeOptions::default();
@@ -139,13 +141,53 @@ mod tests {
             assert!(previous.iter().all(|p| !Arc::ptr_eq(p, &plan)));
             previous.push(plan);
         };
-        check("कति", &opts, false);
-        check("कति", &opts, true);
-        check("ကတ", &opts, false);
-        opts.language = u32::from_be_bytes(*b"NEP ");
-        check("कति", &opts, false);
-        opts.features = &no_akhn;
-        check("कति", &opts, false);
+        check("⠁⠃⠉", &opts, false);
+        check("⠁⠃⠉", &opts, true);
+        check("ᎠᎡ", &opts, false);
+        opts.language = u32::from_be_bytes(*b"ENG ");
+        check("⠁⠃⠉", &opts, false);
+        opts.features = &no_pref;
+        check("⠁⠃⠉", &opts, false);
+    }
+
+    #[test]
+    fn edits_of_reordered_syllables_match_a_fresh_pager() {
+        for (file, blocks, updates) in [
+            (
+                "indic/dev2.ttf",
+                ["कत", "नम"],
+                ["कतन", "क्ष", "क्\u{200d}ष", "क्\u{200c}ष", "कत नम"],
+            ),
+            (
+                "wp7/fonts/khmr-real.ttf",
+                ["កខ", "គង"],
+                ["កខគ", "កខគង", "កខ គង", "ក្រេ", "កើ"],
+            ),
+            (
+                "wp7/fonts/mymr-real.ttf",
+                ["ကတ", "ခင"],
+                ["ကတခ", "ကြ", "ကြေ", "င်္က", "င်္ကြေ"],
+            ),
+        ] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../tests/fixtures")
+                .join(file);
+            let open = || Arc::new(FontSet::open(&path).unwrap());
+            let font = open();
+            let cfg = LayoutConfig::default();
+            let mut doc = EditDoc::new("Draft", &blocks);
+            let id = doc.blocks()[0].id;
+            let mut pager = EditPager::create(&doc, Some(Arc::clone(&font)), &cfg).unwrap();
+            for text in updates {
+                doc.update_block(id, text).unwrap();
+                pager.layout_after(&doc, id).unwrap();
+                assert_eq!(pager.work_statistics().paragraphs_shaped, 1);
+                let fresh = EditPager::create(&doc, Some(open()), &cfg).unwrap();
+                assert_eq!(pager.layout().glyphs(), fresh.layout().glyphs(), "{text}");
+                assert_eq!(pager.layout().lines(), fresh.layout().lines(), "{text}");
+            }
+            assert!(font.faces[0].shaper.get().is_none());
+        }
     }
 
     #[test]

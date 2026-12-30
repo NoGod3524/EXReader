@@ -54,6 +54,29 @@ fn separators_and_decorations_do_not_break_page_ranges() {
 }
 
 #[test]
+fn reflow_page_dimensions_match_the_sdk_endpoints() {
+    use exreader_reflow::validate_config;
+    let mut cfg = config();
+    cfg.page.margin = 0.;
+    for (width, height, valid) in [
+        (32., 32., true),
+        (31.99, 32., false),
+        (32., 31.99, false),
+        (16_384., 16_384., true),
+        (16_385., 16_384., false),
+        (16_384., 16_385., false),
+    ] {
+        cfg.page.width = width;
+        cfg.page.height = height;
+        if valid {
+            validate_config(&cfg).unwrap();
+        } else {
+            assert_eq!(validate_config(&cfg).unwrap_err().status, Status::Argument);
+        }
+    }
+}
+
+#[test]
 fn oversized_css_line_cannot_be_placed_on_empty_page() {
     let doc = Arc::new(
         exreader_formats::open_memory(

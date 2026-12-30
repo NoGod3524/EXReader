@@ -19,7 +19,8 @@ use skrifa::{
     raw::{
         TableProvider,
         tables::bitmap::{BitmapContent, BitmapDataFormat, BitmapMetrics, BitmapSize},
-        tables::glyf::{CompositeGlyphFlags, Glyph},
+        tables::glyf::{CompositeGlyphFlags, Glyph, bytecode::Opcode, is_hint_reliant},
+        types::Fixed,
     },
 };
 use std::{
@@ -87,6 +88,8 @@ const MAX_SCALERS: usize = 4;
 #[derive(Default)]
 pub(super) struct Widths {
     scalers: Vec<(ScalerKey, Option<Arc<ScalerFont>>)>,
+    // One immutable location per face. Cache unsuccessful encodings too.
+    native_gvar: HashMap<usize, Option<Arc<Vec<u8>>>>,
     /// Faces which share their automatic rules between all sizes.
     automatic: HashMap<usize, Font>,
     /// Scripts of the mapped glyphs of such a face, and the rules of a script.
@@ -135,14 +138,13 @@ impl Widths {
             let font = if let Some(font) = known {
                 font
             } else {
-                let font = varied(replaced(face.input, vec![(*b"GSUB", Vec::new())])?);
+                let font = varied(replaced(face.input, vec![(*b"GSUB", Vec::new())], None)?);
                 self.automatic.insert(index, font.clone());
                 font
             };
             (font, HintOptions::auto())
         } else {
-            let policy = smoothing(&face.font, ppem);
-            let font = varied(replaced(face.input, vec![(*b"gasp", policy)])?);
+            let font = varied(interpreter_font(face, ppem, Vec::new(), None)?);
             (font, HintOptions::interpreter())
         };
         let scaler = ScalerFont::hinted(font, ppem, options);
@@ -473,7 +475,11 @@ impl AsRef<[u8]> for Table {
 }
 
 /// The font of a source with some of its tables replaced.
-fn replaced(source: &FontInput, tables: Vec<([u8; 4], Vec<u8>)>) -> Option<Font> {
+fn replaced(
+    source: &FontInput,
+    tables: Vec<([u8; 4], Vec<u8>)>,
+    gvar: Option<Arc<Vec<u8>>>,
+) -> Option<Font> {
     let font = FontRef::from_index(&source.data, source.collection_index()).ok()?;
     let mut found = HashMap::new();
     for record in font.table_directory().table_records() {
@@ -487,6 +493,10 @@ fn replaced(source: &FontInput, tables: Vec<([u8; 4], Vec<u8>)>) -> Option<Font>
         let range = 0..bytes.len();
         found.insert(Tag::new(&tag), (Arc::new(bytes), range));
     }
+    if let Some(bytes) = gvar {
+        let range = 0..bytes.len();
+        found.insert(Tag::new(b"gvar"), (bytes, range));
+    }
     let table = move |tag| {
         let (data, range) = found.get(&tag)?;
         Some(Blob::Shared(Arc::new(Table(
@@ -495,6 +505,153 @@ fn replaced(source: &FontInput, tables: Vec<([u8; 4], Vec<u8>)>) -> Option<Font>
         ))))
     };
     Font::new(TableFunction::new(Arc::new(table)), 0)
+}
+
+/// Encode the exact 16.16 multiplier in an intermediate region without
+/// changing the 2.14 location the interpreter, CVT and other axes see.
+/// For a positive location c the factor is (c - start)/(peak - start).
+/// Reflect the region for a negative coordinate. Try each representable
+/// width once and accept only exact equality in the loader's arithmetic.
+fn exact_region(coord: NormalizedCoord, exact: Fixed) -> Option<[i16; 3]> {
+    let c = i32::from(coord.to_bits()).abs();
+    let target = exact.abs();
+    for width in 2..=16384 {
+        let span = Fixed::from_bits(width);
+        let offset = (span * target).to_bits();
+        let start = c - offset;
+        let peak = start + width;
+        if start >= 0
+            && start < c
+            && c < peak
+            && peak <= 16384
+            && Fixed::ONE.mul_div(Fixed::from_bits(offset), span) == target
+        {
+            let (peak, start) = (i16::try_from(peak).ok()?, i16::try_from(start).ok()?);
+            return Some(if coord < NormalizedCoord::ZERO {
+                [-peak, -peak, -start]
+            } else {
+                [peak, start, peak]
+            });
+        }
+    }
+    None
+}
+
+/// Keep just the active tuple's original packed point numbers and deltas.
+/// Only a face with one active shared peak and no private regions qualifies.
+/// The replacement is local to this immutable font location. It never
+/// changes the input file or the tables used by shaping and measurement.
+fn native_gvar(face: &Face<'_>, axis: usize, exact: Fixed) -> Option<Vec<u8>> {
+    use skrifa::raw::tables::variations::PackedPointNumbers;
+
+    const MAX_BYTES: usize = 128 * 1024;
+    let table = face.font.gvar().ok()?;
+    let count = usize::from(table.glyph_count());
+    let shared = usize::from(table.shared_tuple_count());
+    let coords = &face.coords;
+    if count > 4096
+        || shared > 64
+        || table.as_bytes().len() > 1024 * 1024
+        || coords.len() != usize::from(table.axis_count())
+        || coords.len() > 64
+    {
+        return None;
+    }
+    let mut factors = vec![Fixed::ZERO; shared];
+    if table.compute_scalars(coords, &mut factors) != shared {
+        return None;
+    }
+    let mut active = factors
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| **v != Fixed::ZERO);
+    let (selected, factor) = active.next()?;
+    let coord = *coords.get(axis)?;
+    if active.next().is_some()
+        || *factor != coord.to_fixed().abs()
+        || table
+            .shared_tuples()
+            .ok()?
+            .tuples()
+            .get(selected)
+            .ok()?
+            .values()
+            .get(axis)?
+            .get()
+            .to_fixed()
+            .abs()
+            != Fixed::ONE
+    {
+        return None;
+    }
+    let mut region = vec![0; 6 * coords.len()];
+    for (i, value) in exact_region(coord, exact)?.into_iter().enumerate() {
+        let at = 2 * (i * coords.len() + axis);
+        region[at..at + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    // Version 1, long offsets, no shared peaks. Each nonempty record has
+    // one embedded peak, an intermediate range and private point numbers.
+    let start = 20 + 4 * (count + 1);
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(MAX_BYTES).ok()?;
+    bytes.resize(start, 0);
+    bytes[1] = 1;
+    bytes[4..6].copy_from_slice(&table.axis_count().to_be_bytes());
+    bytes[12..14].copy_from_slice(&table.glyph_count().to_be_bytes());
+    bytes[15] = 1;
+    bytes[16..20].copy_from_slice(&(start as u32).to_be_bytes());
+    let mut headers = 32768_usize;
+    let mut input = 1024 * 1024_usize;
+    for id in 0..count {
+        if let Some(raw) = table.data_for_gid(GlyphId::new(id as u32)).ok()? {
+            input = input.checked_sub(raw.len())?;
+            let flags = raw.read_at::<u16>(0).ok()?;
+            let tuples = usize::from(flags & 0x0fff);
+            headers = headers.checked_sub(tuples)?;
+            let offset = usize::from(raw.read_at::<u16>(2).ok()?);
+            if offset < 4 + 4 * tuples || tuples > 64 {
+                return None;
+            }
+            let payload = raw.slice(offset..)?;
+            let runs = if flags & 0x8000 != 0 {
+                PackedPointNumbers::split_off_front(payload).1
+            } else {
+                payload
+            };
+            let points = &payload.as_bytes()[..payload.len().checked_sub(runs.len())?];
+            let mut cursor = 0;
+            let mut written = false;
+            for i in 0..tuples {
+                let size = usize::from(raw.read_at::<u16>(4 + i * 4).ok()?);
+                let tag = raw.read_at::<u16>(6 + i * 4).ok()?;
+                let peak = usize::from(tag & 0x0fff);
+                if tag & 0xc000 != 0 || peak >= shared {
+                    return None;
+                }
+                let data = runs.as_bytes().get(cursor..cursor + size)?;
+                cursor += size;
+                if peak != selected {
+                    continue;
+                }
+                let prefix = if tag & 0x2000 == 0 { points } else { &[] };
+                let length = u16::try_from(prefix.len() + data.len()).ok()?;
+                if written || bytes.len() + 8 + region.len() + usize::from(length) > MAX_BYTES {
+                    return None;
+                }
+                written = true;
+                for field in [1u16, (8 + region.len()) as u16, length, 0xe000] {
+                    bytes.extend_from_slice(&field.to_be_bytes());
+                }
+                bytes.extend_from_slice(&region);
+                bytes.extend_from_slice(prefix);
+                bytes.extend_from_slice(data);
+            }
+        }
+        let at = 20 + (id + 1) * 4;
+        let end = (bytes.len() - start) as u32;
+        bytes[at..at + 4].copy_from_slice(&end.to_be_bytes());
+    }
+    Some(bytes)
 }
 
 /// Programs can ask whether both directions are smoothed, and choose heavier
@@ -513,6 +670,85 @@ fn smoothing(font: &FontRef<'_>, ppem: f32) -> Vec<u8> {
         |range| range.range_gasp_behavior().bits() & 8 != 0,
     );
     vec![0, 1, 0, 1, 255, 255, 0, 4 | (u8::from(symmetric) << 3)]
+}
+
+/// The origin probe and the painted outlines must run the same size program.
+fn interpreter_font(
+    face: &Face<'_>,
+    ppem: f32,
+    mut tables: Vec<([u8; 4], Vec<u8>)>,
+    gvar: Option<Arc<Vec<u8>>>,
+) -> Option<Font> {
+    tables.push((*b"gasp", smoothing(&face.font, ppem)));
+    if program(&face.font) == Program::Bytecode
+        && let Some(prep) = scaled_cvt_program(face, ppem)
+    {
+        tables.push((*b"prep", prep));
+    }
+    replaced(face.input, tables, gvar)
+}
+
+/// FreeType scales each control value in whole design units with the full
+/// 16.16 factor. Skrifa 0.50 scales 26.6 values with `factor >> 6` instead.
+/// One lost unit can change the grid line chosen for a whole stem. WCVTF
+/// uses the full factor, so restore only differing entries before `prep`.
+fn scaled_cvt_program(face: &Face<'_>, ppem: f32) -> Option<Vec<u8>> {
+    // Limit work done in addition to the interpreter. An oversized table
+    // stays with the original program, including its normal execution limits.
+    const MAX_TABLE_BYTES: usize = 64 * 1024;
+    const MAX_DELTAS: usize = 65_536;
+    let font = &face.font;
+    let scale = factor(font, ppem);
+    let cvt = font.cvt().ok()?;
+    let prep = font.prep().unwrap_or_default();
+    // PUSHW addresses up to 32768 entries. Each correction adds six bytes.
+    if cvt.is_empty() || cvt.len() > i16::MAX as usize + 1 || prep.len() > MAX_TABLE_BYTES {
+        return None;
+    }
+    let mut deltas = Vec::<i32>::new();
+    if !face.coords.is_empty()
+        && let Ok(cvar) = font.cvar()
+    {
+        if length(font, *b"cvar") > MAX_TABLE_BYTES {
+            return None;
+        }
+        // Count the expanded runs, including positions skipped by the
+        // decoder for sparse tuples. Invalid indices keep the original prep.
+        let data = cvar.variation_data(font.fvar().ok()?.axis_count())?;
+        let mut remaining = MAX_DELTAS;
+        deltas.resize(cvt.len(), 0);
+        for (tuple, scalar) in data.active_tuples_at(&face.coords) {
+            let mut next = 0;
+            for delta in tuple.deltas() {
+                let index = usize::from(delta.position);
+                remaining = remaining.checked_sub(index.checked_sub(next)? + 1)?;
+                next = index + 1;
+                let slot = deltas.get_mut(index)?;
+                *slot = slot.checked_add(delta.apply_scalar(scalar).to_bits())?;
+            }
+        }
+    } else if scale.trailing_zeros() >= 6 {
+        return None;
+    }
+    let mut program = Vec::new();
+    for (index, value) in cvt.iter().enumerate() {
+        let delta = deltas.get(index).copied().unwrap_or_default();
+        let delta = Fixed::from_bits(delta).to_f26dot6().to_bits();
+        let raw = i64::from(value.get()) * 64 + i64::from(delta);
+        let units = raw / 64;
+        if scale_units(units, scale) != scale_units(raw, scale >> 6) {
+            program.push(Opcode::PUSHW001 as u8);
+            program.extend(i16::try_from(index).ok()?.to_be_bytes());
+            program.extend(i16::try_from(units).ok()?.to_be_bytes());
+            program.push(Opcode::WCVTF as u8);
+        }
+    }
+    // Some fonts require hinting and are identified by their table checksums.
+    if program.is_empty() || length(font, *b"fpgm") > MAX_TABLE_BYTES || is_hint_reliant(font) {
+        return None;
+    }
+    program.extend_from_slice(prep);
+    Some(program)
 }
 
 pub(super) fn vertical_units(
@@ -550,7 +786,6 @@ fn hints_origins(face: &Face<'_>, size: f32) -> Option<bool> {
     (glyf[1], glyf[11]) = (1, 2);
     glyf[14..17].fill(0x31);
     let tables = vec![
-        (*b"gasp", smoothing(&face.font, size)),
         (*b"glyf", glyf),
         (*b"head", head),
         (*b"hhea", hhea),
@@ -558,7 +793,7 @@ fn hints_origins(face: &Face<'_>, size: f32) -> Option<bool> {
         (*b"loca", vec![0, 0, 0, 9]),
         (*b"maxp", maxp),
     ];
-    let font = replaced(face.input, tables)?;
+    let font = interpreter_font(face, size, tables, None)?;
     let probe = ScalerFont::hinted(font, size, HintOptions::interpreter());
     let drawn = (probe.outline(GlyphId::new(0))?)
         .draw(DrawMemory::Scratch, &mut Bounds::default())
@@ -644,6 +879,33 @@ impl FontSet {
         caches.line_widths.scaler(index, &face, size)
     }
 
+    /// Preserve all interpreter inputs except the unit peak's multiplier.
+    /// Cache the compact table once per face, shared by all character sizes.
+    pub(crate) fn precise_native_scaler(
+        &self,
+        index: usize,
+        base: &ScalerFont,
+        axis: usize,
+        exact: Fixed,
+    ) -> Option<ScalerFont> {
+        let face = self.pixel_font(index)?;
+        let table = self
+            .caches
+            .lock()
+            .ok()?
+            .line_widths
+            .native_gvar
+            .entry(index)
+            .or_insert_with(|| native_gvar(&face, axis, exact).map(Arc::new))
+            .clone()?;
+        let ppem = base.ppem()?;
+        let font = interpreter_font(&face, ppem, Vec::new(), Some(table))?
+            .instance_builder()
+            .normalized_coords(face.coords)
+            .build();
+        Some(ScalerFont::hinted(font, ppem, base.hint_options()?))
+    }
+
     /// The size of outlines painted together with a strike, or else the
     /// character size in 26.6 format.
     pub(crate) fn painted_size(&self, index: usize, size: f32) -> f32 {
@@ -716,8 +978,13 @@ impl FontSet {
         self.strikes(index).is_some()
     }
 
+    /// The face directory already records all square, nonzero EBLC strikes.
+    pub(crate) fn has_bitmap_strikes(&self, index: usize) -> bool {
+        self.strikes(index).is_some_and(|sizes| !sizes.is_empty())
+    }
+
     pub(crate) fn embedded_bitmap(&self, index: usize, glyph: u32, size: f32) -> Option<Embedded> {
-        if !self.fits_pixels(index) {
+        if !self.has_bitmap_strikes(index) {
             return None;
         }
         let font = self.pixel_font(index)?.font;
@@ -1142,5 +1409,101 @@ impl<'a> Painted<'a> {
         let location = LocationRef::new(&self.face.coords);
         let metrics = font.glyph_metrics(Size::unscaled(), location);
         metrics.advance_width(owner).map(f32::round)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Face, Fixed, FontInput, FontRef, GlyphId, NormalizedCoord, TableProvider, exact_region,
+        native_gvar, scaled_cvt_program,
+    };
+
+    #[test]
+    fn native_regions_preserve_shared_and_private_point_deltas() {
+        use skrifa::raw::{FontRead, tables::gvar::Gvar};
+        let bytes = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../tests/fixtures/fonts/variable.ttf"),
+        )
+        .unwrap();
+        let input = FontInput::from_vec(bytes, 0);
+        for (axis, sign) in [(0, 1), (0, -1), (1, 1), (1, -1)] {
+            let exact = Fixed::from_bits(sign * 29491);
+            let mut coords = vec![NormalizedCoord::ZERO; 2];
+            coords[axis] = exact.to_f2dot14();
+            let face = Face {
+                input: &input,
+                font: FontRef::new(&input.data).unwrap(),
+                coords,
+            };
+            let original = face.font.gvar().unwrap();
+            let bytes = native_gvar(&face, axis, exact).unwrap();
+            let encoded = Gvar::read(bytes.as_slice().into()).unwrap();
+            let mut checked = 0;
+            for gid in 0..original.glyph_count() {
+                let id = GlyphId::from(gid);
+                let Some(data) = original.glyph_variation_data(id).unwrap() else {
+                    continue;
+                };
+                let Some((old, _)) = data.active_tuples_at(&face.coords).next() else {
+                    continue;
+                };
+                let new = encoded.glyph_variation_data(id).unwrap().unwrap();
+                let (tuple, scalar) = new.active_tuples_at(&face.coords).next().unwrap();
+                assert_eq!(scalar, exact.abs());
+                assert!(old.deltas().eq(tuple.deltas()));
+                checked += 1;
+            }
+            assert!(checked > 0);
+        }
+        // No interval of width up to one em represents this ratio.
+        assert!(exact_region(NormalizedCoord::from_bits(8192), Fixed::from_bits(32767)).is_none());
+    }
+
+    /// A single axis adds +1 and -1 to control values +100 and -100.
+    fn size_program(coord: f32, prep: &[u8]) -> Option<Vec<u8>> {
+        let mut head = [0; 54];
+        head[18..20].copy_from_slice(&1024_u16.to_be_bytes());
+        let tables: [(&[u8; 4], &[u8]); 5] = [
+            (
+                b"cvar",
+                &[0, 1, 0, 0, 0, 1, 0, 14, 0, 3, 0x80, 0, 0x40, 0, 1, 1, 255],
+            ),
+            (b"cvt ", &[0, 100, 255, 156]),
+            (b"fvar", &[0, 1, 0, 0, 0, 16, 0, 2, 0, 1, 0, 20, 0, 0, 0, 8]),
+            (b"head", &head),
+            (b"prep", prep),
+        ];
+        let mut data = vec![0; 12 + 16 * tables.len()];
+        data[..6].copy_from_slice(&[0, 1, 0, 0, 0, 5]);
+        for (index, (tag, table)) in tables.into_iter().enumerate() {
+            let offset = data.len() as u32;
+            let start = 12 + 16 * index;
+            data[start..start + 4].copy_from_slice(tag);
+            data[start + 8..start + 12].copy_from_slice(&offset.to_be_bytes());
+            data[start + 12..start + 16].copy_from_slice(&(table.len() as u32).to_be_bytes());
+            data.extend_from_slice(table);
+        }
+        let input = FontInput::from_vec(data, 0);
+        let face = Face {
+            input: &input,
+            font: FontRef::new(&input.data).unwrap(),
+            coords: vec![NormalizedCoord::from_f32(coord)],
+        };
+        scaled_cvt_program(&face, 16.)
+    }
+
+    #[test]
+    fn control_variations_truncate_before_scaling() {
+        // At this scale one design unit is exactly 1/64 px. Only the
+        // intermediate instance needs adjustment. Preserve the original prep.
+        assert_eq!(size_program(0., &[1]), None);
+        assert_eq!(size_program(1., &[1]), None);
+        assert_eq!(
+            size_program(0.5, &[1]).unwrap(),
+            [0xb9, 0, 0, 0, 100, 0x70, 0xb9, 0, 1, 255, 156, 0x70, 1]
+        );
+        assert_eq!(size_program(0.5, &vec![0; 65_537]), None);
     }
 }

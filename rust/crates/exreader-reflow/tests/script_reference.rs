@@ -128,7 +128,97 @@ fn south_and_southeast_asian_glyphs_match_the_reference() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Character ranges are part of the SDK contract. HarfBuzz's visible
+/// glyph comparison above does not check the end of each range.
+#[test]
+fn every_glyph_owns_the_syllable_even_without_a_ligature() {
+    let examples: &[(&str, &[u8; 4], &str, &[u32])] = &[
+        ("taml-real.ttf", b"taml", "க்த", &[77, 25]),
+        ("knda-synthetic.ttf", b"knd2", "ಕ್ಖ್ಗ", &[70, 56, 72, 56, 74]),
+        // Leading halant. The dotted circle uses the same source range.
+        ("beng-real.ttf", b"beng", "্গ", &[6, 70, 27]),
+        // Split vowel, pre-base ra, and a following subscript consonant.
+        ("khmr-real.ttf", b"khmr", "កើ", &[131, 49, 109]),
+        ("khmr-real.ttf", b"khmr", "ក្រេ", &[131, 220, 49]),
+        ("khmr-real.ttf", b"khmr", "ក្កេ", &[131, 49, 183]),
+        // Kinzi, medial ra, and a pre-base vowel.
+        ("mymr-real.ttf", b"mymr", "င်္ကြေ", &[372, 200, 4, 189]),
+        ("mymr-real.ttf", b"mymr", "က္ကေ", &[372, 4, 211]),
+    ];
+    for &(name, script, text, ids) in examples {
+        let font = FontSet::open(fixtures().join("fonts").join(name)).unwrap();
+        let opts = options(u32::from_be_bytes(*script));
+        // A newline guarantees a grapheme boundary. A space before a
+        // leading halant would itself belong to the next grapheme.
+        let word = format!("{text}\n{text}");
+        for size in [12., 17.5, 200.] {
+            let options = ShapeOptions {
+                font_size: size,
+                ..opts
+            };
+            let glyphs = font.shape_sdk(0, &word, &options, false).unwrap();
+            assert_eq!(glyphs.len(), 2 * ids.len() + 1, "{word:?}");
+            for (start, index) in [(0, 0), (text.len() + 1, ids.len() + 1)] {
+                for (i, &id) in ids.iter().enumerate() {
+                    let g = &glyphs[index + i];
+                    assert_eq!(
+                        (g.start, g.end, g.glyph),
+                        (start, start + text.len(), id),
+                        "{word:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn indic_joiners_can_block_or_participate_in_a_substitution() {
+    let font = FontSet::open(fixtures().join("fonts/knda-real.ttf")).unwrap();
+    let opts = options(u32::from_be_bytes(*b"knda"));
+    let terminal = font.shape_sdk(0, "ಕ್\u{200d}", &opts, false).unwrap();
+    assert_eq!(terminal.len(), 2);
+    let control = &terminal[1];
+    assert_ne!(control.flags & GLYPH_HIDDEN, 0);
+    assert_eq!((control.start, control.end, control.glyph), (0, 9, 654));
+    assert_eq!(control.advance_x, 0.);
+    let joined = font.shape_sdk(0, "ಕ್\u{200d}ಖ", &opts, false).unwrap();
+    let split = font.shape_sdk(0, "ಕ್\u{200c}ಖ", &opts, false).unwrap();
+    let records = |run: &[ShapedGlyph]| {
+        run.iter()
+            .map(|g| (g.start, g.end, g.glyph))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(records(&joined), [(0, 12, 214), (0, 12, 24)]);
+    assert_eq!(records(&split), [(0, 9, 214), (0, 9, 653), (9, 12, 24)]);
+}
+
 /// This font selects Ra-phala through contextual format 3 lookups.
+#[test]
+fn cross_script_marks_keep_their_unicode_side_and_cluster() {
+    // Each font lacks the foreign mark. The SDK still moves its .notdef
+    // glyph with the other pre-base vowels of the syllable. Thai vowels
+    // in visual order move in Indic shaping, but not Khmer or Myanmar.
+    for (script, text, expected) in [
+        (b"khmr", "ក\u{93f}", [0, 49]),
+        (b"khmr", "ក\u{e40}", [49, 0]),
+        (b"mymr", "က\u{17c1}", [0, 4]),
+        (b"mymr", "က\u{e40}", [4, 0]),
+        (b"beng", "ক\u{1031}", [0, 25]),
+        (b"beng", "ক\u{e40}", [0, 25]),
+    ] {
+        let name = std::str::from_utf8(script).unwrap();
+        let font = FontSet::open(fixtures().join(format!("fonts/{name}-real.ttf"))).unwrap();
+        let glyphs = font
+            .shape_sdk(0, text, &options(u32::from_be_bytes(*script)), false)
+            .unwrap();
+        assert_eq!(glyphs.len(), expected.len(), "{text:?}");
+        for (g, gid) in glyphs.iter().zip(expected) {
+            assert_eq!((g.start, g.end, g.glyph), (0, text.len(), gid), "{text:?}");
+        }
+    }
+}
+
 #[test]
 fn bengali_final_ra_forms_a_ra_phala() {
     let path = fixtures().join("fonts/beng-real.ttf");

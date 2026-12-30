@@ -162,6 +162,8 @@ mod tests {
             size: [4.; 2],
             matrix: [4., 0., 0., 4., 0., 0.],
             tile: false,
+            native_reader: false,
+            display_preview: true,
             reduce_masks: true,
         }
     }

@@ -8,8 +8,10 @@
 //! input, so unchanged dictionary entries can be emitted verbatim in an appended
 //! incremental revision.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
+use std::sync::Arc;
 
 use exreader_core::error::{Control, Error, Limits, Result, Stage, check_cancelled, poll_control};
 use flate2::read::ZlibDecoder;
@@ -18,6 +20,7 @@ use crate::encoding::decode_pdf_text_string;
 
 /// Maximum supported object number in the editing store.
 pub(crate) const MAX_OBJECTS: u32 = 1_000_000;
+const MAX_CACHED_OBJECTS: usize = 262_144;
 /// Maximum object tree nesting.
 const MAX_VALUE_DEPTH: usize = 128;
 /// Maximum parsed values per object.
@@ -53,18 +56,36 @@ pub(crate) enum PdfKind {
 #[derive(Debug, Clone)]
 pub(crate) struct PdfStream {
     pub(crate) dict: PdfDict,
-    /// Raw stream bytes as stored in the file (before filters are decoded).
-    pub(crate) data: Vec<u8>,
+    /// Raw stream bytes as stored in the file. A page can reference
+    /// the same content stream many times during validation and editing.
+    pub(crate) data: Arc<Vec<u8>>,
 }
 
+type DictEntries = Vec<(Vec<u8>, PdfValue)>;
+
+/// Page traversal and indirect-object resolution share the parsed dictionary.
+/// An edit detaches only the affected dictionary, retaining entry order, duplicate
+/// keys and source spans in the cached copy used by subsequent readers.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PdfDict {
-    pub(crate) entries: Vec<(Vec<u8>, PdfValue)>,
+    entries: Arc<DictEntries>,
 }
 
 impl PdfDict {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn entries(&self) -> &[(Vec<u8>, PdfValue)] {
+        &self.entries
+    }
+
+    pub(crate) fn entries_mut(&mut self) -> &mut DictEntries {
+        Arc::make_mut(&mut self.entries)
+    }
+
+    pub(crate) fn into_entries(self) -> DictEntries {
+        Arc::unwrap_or_clone(self.entries)
     }
 
     pub(crate) fn get(&self, key: &[u8]) -> Option<&PdfValue> {
@@ -81,15 +102,19 @@ impl PdfDict {
 
     pub(crate) fn insert(&mut self, key: impl Into<Vec<u8>>, value: PdfValue) {
         let key = key.into();
-        if let Some((_, existing)) = self.entries.iter_mut().rev().find(|(name, _)| name == &key) {
+        let entries = self.entries_mut();
+        if let Some((_, existing)) = entries.iter_mut().rev().find(|(name, _)| name == &key) {
             *existing = value;
         } else {
-            self.entries.push((key, value));
+            entries.push((key, value));
         }
     }
 
     pub(crate) fn remove(&mut self, key: &[u8]) {
-        self.entries.retain(|(name, _)| name.as_slice() != key);
+        if self.contains(key) {
+            self.entries_mut()
+                .retain(|(name, _)| name.as_slice() != key);
+        }
     }
 }
 
@@ -242,6 +267,9 @@ pub(crate) struct EditDocument<'a> {
     next_object: u32,
     header_version: (u8, u8),
     parsing_stack: Vec<u32>,
+    object_stream: Option<(u32, ObjectStream)>,
+    indexed_duplicates: bool,
+    invalid_member: bool,
 }
 
 impl<'a> EditDocument<'a> {
@@ -290,9 +318,9 @@ impl<'a> EditDocument<'a> {
             {
                 next_object = next_object.max(size as u32);
             }
-            for (key, value) in section_trailer.entries.into_iter().rev() {
+            for (key, value) in section_trailer.into_entries().into_iter().rev() {
                 if !trailer.contains(&key) {
-                    trailer.entries.push((key, value));
+                    trailer.entries_mut().push((key, value));
                 }
             }
             current = prev;
@@ -311,8 +339,20 @@ impl<'a> EditDocument<'a> {
             next_object,
             header_version: version,
             parsing_stack: Vec::new(),
+            object_stream: None,
+            indexed_duplicates: false,
+            invalid_member: false,
         };
         Ok(doc)
+    }
+
+    /// Only reader preflight has an authoritative xref for choosing
+    /// between duplicate object numbers. Editing stays strict.
+    pub(crate) fn open_reader(input: &'a [u8]) -> Result<Self> {
+        Ok(Self {
+            indexed_duplicates: true,
+            ..Self::open(input)?
+        })
     }
 
     /// Open the document for a raw (unauthenticated) API, rejecting encryption.
@@ -338,6 +378,25 @@ impl<'a> EditDocument<'a> {
 
     pub(crate) fn trailer(&self) -> &PdfDict {
         &self.trailer
+    }
+
+    /// Reuse the validated cross-reference index between reader preflight
+    /// and page-tree validation. Release streams from the contents check.
+    /// A large index gets a fresh object budget for the second traversal.
+    pub(crate) fn finish_preflight(&mut self) {
+        self.object_stream = None;
+        if self.entries.len() > MAX_CACHED_OBJECTS {
+            self.cache.clear();
+        } else {
+            self.cache
+                .retain(|_, value| matches!(value.kind, PdfKind::Dict(_)));
+        }
+    }
+
+    /// A broken member selected by an intact xref is a content error.
+    /// Scanning the stream instead could pick a stale copy of the object.
+    pub(crate) fn invalid_compressed_member(&self) -> bool {
+        self.invalid_member
     }
 
     pub(crate) fn startxref(&self) -> usize {
@@ -425,6 +484,9 @@ impl<'a> EditDocument<'a> {
         if self.parsing_stack.contains(&id) {
             return Err(Error::limit("Cyclic PDF object reference"));
         }
+        if self.parsing_stack.len() >= 64 {
+            return Err(Error::limit("PDF object nesting exceeds 64"));
+        }
         let entry = self
             .entries
             .get(&id)
@@ -433,29 +495,52 @@ impl<'a> EditDocument<'a> {
         self.parsing_stack.push(id);
         let result = match entry {
             XrefEntry::InUse { offset, .. } => self.parse_indirect_at(offset, Some(id)),
+            // A missing, compressed or self-referencing container means the
+            // xref itself is broken. The reader can still rebuild the index.
+            XrefEntry::Compressed { container, .. }
+                if !matches!(self.entries.get(&container), Some(XrefEntry::InUse { .. })) =>
+            {
+                Err(Error::format("Invalid PDF object stream reference"))
+            }
             XrefEntry::Compressed { container, index } => {
-                self.parse_compressed_object(container, index, id)
+                let value = self.parse_compressed_object(container, index, id);
+                self.invalid_member |= value.is_err();
+                value
             }
         };
         self.parsing_stack.pop();
         let value = result?;
-        if self.cache.len() > 262_144 {
+        if self.cache.len() > MAX_CACHED_OBJECTS {
             return Err(Error::limit("PDF object cache limit"));
         }
         self.cache.insert(id, value.clone());
         Ok(value)
     }
 
-    pub(crate) fn dict_get(&mut self, dict: &PdfDict, key: &[u8]) -> Result<Option<PdfValue>> {
-        let Some(raw) = dict.get(key).cloned() else {
+    // Direct arrays belong to the dictionary. Validation can inspect them
+    // without duplicating every coordinate or every child reference.
+    pub(crate) fn resolved<'v>(&mut self, value: &'v PdfValue) -> Result<Cow<'v, PdfValue>> {
+        if value.is_ref() {
+            self.resolve(value).map(Cow::Owned)
+        } else {
+            Ok(Cow::Borrowed(value))
+        }
+    }
+
+    pub(crate) fn dict_value<'v>(
+        &mut self,
+        dict: &'v PdfDict,
+        key: &[u8],
+    ) -> Result<Option<Cow<'v, PdfValue>>> {
+        let Some(raw) = dict.get(key) else {
             return Ok(None);
         };
-        let resolved = self.resolve(&raw)?;
-        if resolved.is_null() {
-            Ok(None)
-        } else {
-            Ok(Some(resolved))
-        }
+        let value = self.resolved(raw)?;
+        Ok((!value.is_null()).then_some(value))
+    }
+
+    pub(crate) fn dict_get(&mut self, dict: &PdfDict, key: &[u8]) -> Result<Option<PdfValue>> {
+        Ok(self.dict_value(dict, key)?.map(Cow::into_owned))
     }
 
     #[allow(clippy::unused_self)]
@@ -472,17 +557,14 @@ impl<'a> EditDocument<'a> {
     /// Page dictionaries in page-tree order, including their indirect identities.
     pub(crate) fn pages(&mut self) -> Result<Vec<PageRef>> {
         let catalog = self.catalog()?;
-        let catalog_dict = catalog
+        let pages_raw = catalog
             .as_dict()
             .ok_or_else(|| Error::format("PDF catalog is not a dictionary"))?
-            .clone();
-        let pages_raw = catalog_dict
             .get(b"Pages")
-            .cloned()
             .ok_or_else(|| Error::format("PDF catalog lacks Pages"))?;
         let mut out = Vec::new();
         let mut seen = HashSet::new();
-        self.walk_pages(&pages_raw, 0, &mut seen, &mut out)?;
+        self.walk_pages(pages_raw, 0, &mut seen, &mut out)?;
         if out.is_empty() {
             return Err(Error::format("PDF has no pages"));
         }
@@ -510,14 +592,12 @@ impl<'a> EditDocument<'a> {
         }
         let resolved = self.resolve(raw)?;
         let dict = resolved
-            .as_dict()
-            .ok_or_else(|| Error::format("PDF page tree node is not a dictionary"))?
-            .clone();
-        let ty = self
-            .dict_get(&dict, b"Type")?
-            .and_then(|v| v.as_name().map(<[u8]>::to_vec));
-        let kids_raw = dict.get(b"Kids").cloned();
-        if ty.as_deref() == Some(b"Page") || (ty.is_none() && kids_raw.is_none()) {
+            .into_dict()
+            .ok_or_else(|| Error::format("PDF page tree node is not a dictionary"))?;
+        let ty = self.dict_value(&dict, b"Type")?;
+        let ty = ty.as_deref().and_then(PdfValue::as_name);
+        let kids_raw = dict.get(b"Kids");
+        if ty == Some(b"Page") || (ty.is_none() && kids_raw.is_none()) {
             let (id, generation) =
                 identity.ok_or_else(|| Error::format("Direct PDF page object is unsupported"))?;
             out.push(PageRef {
@@ -528,7 +608,7 @@ impl<'a> EditDocument<'a> {
             return Ok(());
         }
         if let Some(kids_raw) = kids_raw {
-            let kids = self.resolve(&kids_raw)?;
+            let kids = self.resolved(kids_raw)?;
             let kids = kids
                 .as_array()
                 .ok_or_else(|| Error::format("PDF Pages Kids is not an array"))?;
@@ -647,7 +727,10 @@ impl<'a> EditDocument<'a> {
                     {
                         return Err(Error::format("PDF stream lacks endstream"));
                     }
-                    let mut value = PdfValue::new(PdfKind::Stream(PdfStream { dict, data }));
+                    let mut value = PdfValue::new(PdfKind::Stream(PdfStream {
+                        dict,
+                        data: Arc::new(data),
+                    }));
                     value.span = None;
                     return Ok(value);
                 }
@@ -674,84 +757,127 @@ impl<'a> EditDocument<'a> {
         index: u32,
         expected_id: u32,
     ) -> Result<PdfValue> {
+        if let Some((owner, stream)) = &self.object_stream
+            && *owner == container
+        {
+            return stream.object(index, expected_id);
+        }
+        self.object_stream = None;
         let container_value = self.object(container)?;
-        compressed_object(&container_value, index, expected_id)
+        if let Some(target) = container_value
+            .as_stream()
+            .and_then(|s| s.dict.get(b"Extends"))
+            && self.resolve(target)?.as_stream().is_none()
+        {
+            return Err(Error::format("PDF object stream Extends is not a stream"));
+        }
+        let active = self
+            .indexed_duplicates
+            .then_some((&self.entries, container));
+        let stream = ObjectStream::decode(&container_value, active)?;
+        let value = stream.object(index, expected_id)?;
+        // Keep at most the current small container during page-tree walks.
+        // Parsing a member must not parse unreferenced sibling objects.
+        if stream.cacheable() {
+            self.object_stream = Some((container, stream));
+        }
+        Ok(value)
     }
 }
 
-pub(crate) fn compressed_object(
-    container_value: &PdfValue,
-    index: u32,
-    expected_id: u32,
-) -> Result<PdfValue> {
-    let stream = container_value
-        .as_stream()
-        .ok_or_else(|| Error::format("PDF object stream container is not a stream"))?
-        .clone();
-    let dict = stream.dict.clone();
-    let decoded = decode_stream_data(&dict, &stream.data)?;
-    let count = dict
-        .get(b"N")
-        .and_then(PdfValue::as_int)
-        .ok_or_else(|| Error::format("PDF object stream lacks N"))?;
-    let first = dict
-        .get(b"First")
-        .and_then(PdfValue::as_int)
-        .ok_or_else(|| Error::format("PDF object stream lacks First"))?;
-    if !(0..=1_000_000).contains(&count) || first < 0 || first as usize > decoded.len() {
-        return Err(Error::format("Invalid PDF object stream header"));
+pub(crate) struct ObjectStream {
+    decoded: Vec<u8>,
+    entries: Vec<(u32, usize)>,
+}
+
+impl ObjectStream {
+    fn cacheable(&self) -> bool {
+        self.decoded.capacity() + self.entries.capacity() * size_of::<(u32, usize)>() <= 1024 * 1024
     }
-    let count = count as usize;
-    let first = first as usize;
-    if count > first / 3 {
-        return Err(Error::format("Impossible PDF object stream count"));
-    }
-    let mut parser = Parser::new(&decoded[..first], 0, None);
-    let mut seen = HashSet::new();
-    let mut entries = Vec::with_capacity(count);
-    for _ in 0..count {
-        let id = parser.parse_unsigned()?;
-        let offset = parser.parse_unsigned()?;
-        if id == 0
-            || id > u64::from(MAX_OBJECTS)
-            || !seen.insert(id)
-            || offset >= (decoded.len() - first) as u64
-            || entries
-                .last()
-                .is_some_and(|&(_, prev)| offset as usize <= prev)
-        {
-            return Err(Error::format("Invalid PDF object stream index"));
+
+    pub(crate) fn decode(
+        container_value: &PdfValue,
+        active: Option<(&HashMap<u32, XrefEntry>, u32)>,
+    ) -> Result<Self> {
+        let stream = container_value
+            .as_stream()
+            .filter(|s| s.dict.get(b"Type").and_then(PdfValue::as_name) == Some(b"ObjStm"))
+            .ok_or_else(|| Error::format("Invalid PDF object stream container"))?;
+        let dict = &stream.dict;
+        let decoded = decode_stream_data(dict, &stream.data)?;
+        let count = dict
+            .get(b"N")
+            .and_then(PdfValue::as_int)
+            .ok_or_else(|| Error::format("PDF object stream lacks N"))?;
+        let first = dict
+            .get(b"First")
+            .and_then(PdfValue::as_int)
+            .ok_or_else(|| Error::format("PDF object stream lacks First"))?;
+        if !(1..=1_000_000).contains(&count) || first < 0 || first as usize > decoded.len() {
+            return Err(Error::format("Invalid PDF object stream header"));
         }
-        entries.push((id as u32, offset as usize));
+        let count = count as usize;
+        let first = first as usize;
+        if count > first / 3 {
+            return Err(Error::format("Impossible PDF object stream count"));
+        }
+        let mut parser = Parser::new(&decoded[..first], 0, None);
+        let mut seen = HashSet::new();
+        let mut entries: Vec<(u32, usize)> = Vec::with_capacity(count);
+        for slot in 0..count {
+            let id = parser.parse_unsigned()?;
+            let offset = parser.parse_unsigned()?;
+            if id == 0 || id >= u64::from(MAX_OBJECTS) || offset >= (decoded.len() - first) as u64 {
+                return Err(Error::format("Invalid PDF object stream index"));
+            }
+            let start = first + offset as usize;
+            if entries.last().is_some_and(|&(_, prev)| start <= prev) {
+                return Err(Error::format("Invalid PDF object stream offset"));
+            }
+            let id = id as u32;
+            if !seen.insert(id) {
+                // A stale copy is harmless only if the type-2 xref names
+                // this container and either this slot or a matching earlier one.
+                let selected = active.is_some_and(|(map, owner)| {
+                    matches!(map.get(&id), Some(&XrefEntry::Compressed { container, index })
+                        if container == owner && (index as usize == slot
+                            || entries.get(index as usize).is_some_and(|entry| entry.0 == id)))
+                });
+                if !selected {
+                    return Err(Error::format("Duplicate PDF object stream entry"));
+                }
+            }
+            entries.push((id, start));
+        }
+        parser.skip_ws();
+        if parser.pos != first {
+            return Err(Error::format("Unexpected data in PDF object stream header"));
+        }
+        Ok(Self { decoded, entries })
     }
-    parser.skip_ws();
-    if parser.pos != first {
-        return Err(Error::format("Unexpected data in PDF object stream header"));
+
+    pub(crate) fn object(&self, index: u32, expected_id: u32) -> Result<PdfValue> {
+        let position = index as usize;
+        let (id, start) = self
+            .entries
+            .get(position)
+            .copied()
+            .ok_or_else(|| Error::format("PDF compressed object index out of range"))?;
+        if id != expected_id {
+            return Err(Error::format("PDF object stream identity mismatch"));
+        }
+        let end = self
+            .entries
+            .get(position + 1)
+            .map_or(self.decoded.len(), |&(_, pos)| pos);
+        let mut parser = Parser::new(&self.decoded[..end], start, None);
+        let value = parser.parse_value(0)?;
+        parser.skip_ws();
+        if parser.pos != end || value.is_ref() {
+            return Err(Error::format("Invalid PDF compressed object"));
+        }
+        Ok(value)
     }
-    let position = index as usize;
-    let (id, rel_offset) = entries
-        .get(position)
-        .copied()
-        .ok_or_else(|| Error::format("PDF compressed object index out of range"))?;
-    if id != expected_id {
-        return Err(Error::format("PDF object stream identity mismatch"));
-    }
-    let start = first
-        .checked_add(rel_offset)
-        .ok_or_else(|| Error::limit("PDF object stream offset overflow"))?;
-    if start > decoded.len() {
-        return Err(Error::format("PDF compressed object offset out of range"));
-    }
-    let end = entries
-        .get(position + 1)
-        .map_or(decoded.len(), |&(_, offset)| first + offset);
-    let mut obj_parser = Parser::new(&decoded[..end], start, None);
-    let value = obj_parser.parse_value(0)?;
-    obj_parser.skip_ws();
-    if obj_parser.pos != end {
-        return Err(Error::format("Trailing data in PDF compressed object"));
-    }
-    Ok(value)
 }
 
 /// A page dictionary and its indirect object identity.
@@ -1457,7 +1583,7 @@ pub(crate) fn write_value(out: &mut Vec<u8>, value: &PdfValue, input: &[u8]) {
 /// Write a dictionary, skipping named keys and overriding `/Length` for streams.
 pub(crate) fn write_dict(out: &mut Vec<u8>, dict: &PdfDict, input: &[u8], skip: &[&[u8]]) {
     out.extend_from_slice(b"<<");
-    for (key, value) in &dict.entries {
+    for (key, value) in dict.entries() {
         if skip.contains(&key.as_slice()) {
             continue;
         }
@@ -1471,7 +1597,7 @@ pub(crate) fn write_dict(out: &mut Vec<u8>, dict: &PdfDict, input: &[u8], skip: 
 
 fn write_dict_with_length(out: &mut Vec<u8>, dict: &PdfDict, input: &[u8], length: usize) {
     out.extend_from_slice(b"<<");
-    for (key, value) in &dict.entries {
+    for (key, value) in dict.entries() {
         if key.as_slice() == b"Length" {
             continue;
         }
@@ -1927,7 +2053,7 @@ impl<'a> Parser<'a> {
     fn parse_dict(&mut self, depth: usize) -> Result<PdfValue> {
         let start = self.pos;
         self.pos += 2;
-        let mut dict = PdfDict::new();
+        let mut entries = Vec::new();
         loop {
             self.skip_ws();
             match self.data.get(self.pos) {
@@ -1936,7 +2062,9 @@ impl<'a> Parser<'a> {
                         return Err(Error::format("Invalid PDF dictionary terminator"));
                     }
                     self.pos += 2;
-                    let mut value = PdfValue::dict(dict);
+                    let mut value = PdfValue::dict(PdfDict {
+                        entries: Arc::new(entries),
+                    });
                     value.span = self.global_span(start, self.pos);
                     return Ok(value);
                 }
@@ -1945,7 +2073,7 @@ impl<'a> Parser<'a> {
                         unreachable!()
                     };
                     let value = self.parse_value(depth + 1)?;
-                    dict.entries.push((key, value));
+                    entries.push((key, value));
                 }
                 None => return Err(Error::format("Unterminated PDF dictionary")),
                 _ => return Err(Error::format("PDF dictionary key must be a name")),
@@ -2030,4 +2158,112 @@ fn is_delimiter(byte: u8) -> bool {
         byte,
         b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn container(header: &[u8], data: &[u8], count: i64) -> PdfValue {
+        let mut dict = PdfDict::new();
+        dict.insert(b"Type", PdfValue::name(b"ObjStm"));
+        dict.insert(b"N", PdfValue::int(count));
+        dict.insert(
+            b"First",
+            PdfValue::int(i64::try_from(header.len()).unwrap()),
+        );
+        PdfValue::new(PdfKind::Stream(PdfStream {
+            dict,
+            data: Arc::new([header, data].concat()),
+        }))
+    }
+
+    #[test]
+    fn only_the_active_xref_slot_can_disambiguate_an_object_stream() {
+        let stream = container(b"2 0 2 3 ", b"11 22", 2);
+        assert!(ObjectStream::decode(&stream, None).is_err());
+        for index in [0, 1, 2] {
+            let map = HashMap::from([(
+                2,
+                XrefEntry::Compressed {
+                    container: 3,
+                    index,
+                },
+            )]);
+            assert!(ObjectStream::decode(&stream, Some((&map, 4))).is_err());
+            let objects = ObjectStream::decode(&stream, Some((&map, 3)));
+            if index == 2 {
+                assert!(objects.is_err());
+            } else {
+                let objects = objects.unwrap();
+                assert_eq!(
+                    objects.object(index, 2).unwrap().as_int(),
+                    Some(if index == 0 { 11 } else { 22 })
+                );
+                assert!(objects.object(index, 3).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn compressed_members_have_independent_parse_boundaries_and_bounded_reuse() {
+        let value = container(b"2 0 4 3 8 5 ", b"42 [ 1 0 R", 3);
+        let stream = ObjectStream::decode(&value, None).unwrap();
+        assert!(stream.cacheable());
+        assert_eq!(stream.object(0, 2).unwrap().as_int(), Some(42));
+        assert!(stream.object(1, 4).is_err());
+        assert!(stream.object(2, 8).is_err());
+        assert!(stream.object(3, 8).is_err());
+        let big = container(b"2 0 ", &vec![b' '; 1024 * 1024], 1);
+        assert!(!ObjectStream::decode(&big, None).unwrap().cacheable());
+    }
+
+    #[test]
+    fn shared_streams_keep_their_bytes_when_editing_a_reference() {
+        let mut dict = PdfDict::new();
+        dict.insert(b"Name", PdfValue::name(b"Old"));
+        let original = PdfStream {
+            dict,
+            data: Arc::new(b"q 0 g Q".to_vec()),
+        };
+        let mut copy = original.clone();
+        copy.dict.insert(b"Name", PdfValue::name(b"New"));
+        assert!(Arc::ptr_eq(&original.data, &copy.data));
+        let mut bytes = Vec::new();
+        write_value(&mut bytes, &PdfValue::new(PdfKind::Stream(copy)), &[]);
+        assert_eq!(
+            bytes,
+            b"<< /Name /New /Length 7 >>\nstream\nq 0 g Q\nendstream"
+        );
+        assert_eq!(
+            original.dict.get(b"Name").unwrap().as_name().unwrap(),
+            b"Old"
+        );
+    }
+
+    #[test]
+    fn editing_a_shared_dictionary_preserves_the_original_entries() {
+        let input = b"<< /A 1 /A 2 /Nested << /B 3 >> >>";
+        let original = Parser::new(input, 0, Some(0))
+            .parse_value(0)
+            .unwrap()
+            .into_dict()
+            .unwrap();
+        let mut copy = original.clone();
+        assert!(Arc::ptr_eq(&copy.entries, &original.entries));
+        copy.insert(b"A", PdfValue::int(4));
+        assert_eq!(copy.get(b"A").and_then(PdfValue::as_int), Some(4));
+        assert_eq!(original.get(b"A").and_then(PdfValue::as_int), Some(2));
+        let mut nested = copy.get(b"Nested").unwrap().clone().into_dict().unwrap();
+        nested.remove(b"B");
+        nested.insert(b"C", PdfValue::int(5));
+        copy.insert(b"Nested", PdfValue::dict(nested));
+        copy.remove(b"A");
+        let mut bytes = Vec::new();
+        write_dict(&mut bytes, &copy, input, &[]);
+        assert_eq!(bytes, b"<< /Nested << /C 5 >> >>");
+        bytes.clear();
+        write_dict(&mut bytes, &original, input, &[]);
+        assert_eq!(bytes, input);
+    }
 }

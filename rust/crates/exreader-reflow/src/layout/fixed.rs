@@ -107,12 +107,16 @@ impl<'a> FlowBuilder<'a> {
         if self.stream_page_count != 0 {
             return Ok(None);
         }
-        let page = self.build_native_page(control)?;
+        let page = self.build_native_page(control, None)?;
         self.stream_page_count += 1;
         Ok(Some(page))
     }
 
-    pub(super) fn build_native_page(&self, control: Option<&Control<'_>>) -> Result<Layout> {
+    pub(super) fn build_native_page(
+        &self,
+        control: Option<&Control<'_>>,
+        item_limit: Option<usize>,
+    ) -> Result<Layout> {
         let viewport = self
             .fixed_page
             .ok_or_else(|| Error::argument("Missing fixed viewport"))?;
@@ -138,7 +142,7 @@ impl<'a> FlowBuilder<'a> {
         native_cfg.user_css = None;
         let mut builder = self.sub_builder(native_cfg, WritingMode::HorizontalTb);
         builder.honor_absolute = true;
-        let mut lay = builder.run(control)?;
+        let mut lay = builder.run(control, item_limit)?;
         // Scale and center single page uniformly.
         lay.width = config.page.width;
         lay.height = config.page.height;

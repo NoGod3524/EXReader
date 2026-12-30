@@ -8,6 +8,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compare_extreme as extreme  # noqa: E402
 import compare_layouts as layout  # noqa: E402
 
 
@@ -22,6 +23,32 @@ def report(*failed):
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_only_an_overlong_matching_word_may_exceed_the_reference_shaper(self):
+        word = "A\u2060B"
+        expected = extreme.unbroken_text(f"<p>{word}</p>")
+        self.assertEqual(expected, word)
+        self.assertEqual(extreme.unbroken_text("<p>reading</p>"), "reading")
+        self.assertIsNone(extreme.unbroken_text("<p>two words</p>"))
+        text = word.encode()
+        arrays = {key: [] for key in layout.ARRAYS}
+        good = (text, [dict(arrays, glyphs=[(0, 1)])])
+        reason = "Shaping segment exceeds 2 scalars without a break"
+        limit = (text, (extreme.EXR_LIMIT, reason))
+
+        def passes(left, right):
+            return extreme.passes(left, right, expected, layout.difference(left, right, .02))
+
+        self.assertTrue(passes(limit, good))
+        self.assertTrue(passes(good, good))
+        self.assertFalse(passes(good, (text, [dict(arrays, glyphs=[(1, 2)])])))
+        self.assertFalse(passes(limit, limit))
+        self.assertFalse(passes(limit, (text, [arrays])))
+        self.assertFalse(passes((b"other", limit[1]), good))
+        self.assertFalse(passes((text, (5, reason)), good))
+        self.assertFalse(passes((text, (extreme.EXR_LIMIT, "Memory budget")), good))
+        # The run has five bytes but only three scalars.
+        self.assertFalse(passes((text, (extreme.EXR_LIMIT, reason.replace("2", "3"))), good))
+
     def test_unchanged_count_can_hide_a_regression(self):
         self.assertEqual(layout.changes(report(100, 101), report(101, 102)),
                          dict(fixed=[100], regressions=[102], remaining=[101]))
@@ -36,6 +63,21 @@ class ComparisonTests(unittest.TestCase):
         current["differences"]["101"]["outcome"] = "reference_only"
         self.assertEqual(layout.changes(previous, current),
                          dict(fixed=[], regressions=[100, 101], remaining=[]))
+
+    def test_a_changed_candidate_only_page_is_visible_in_the_baseline(self):
+        previous = report(101)
+        previous["outcomes"].update(candidate_only=1, different_layouts=0)
+        old = previous["differences"]["101"]
+        old.update(outcome="candidate_only", layout_sha256="a" * 64)
+        current = copy.deepcopy(previous)
+        self.assertEqual(layout.changes(previous, current)["remaining"], [101])
+        new = current["differences"]["101"]
+        new["layout_sha256"] = "b" * 64
+        self.assertEqual(layout.changes(previous, current)["regressions"], [101])
+        del new["layout_sha256"]
+        self.assertEqual(layout.changes(previous, current)["regressions"], [101])
+        del old["layout_sha256"]
+        self.assertEqual(layout.changes(previous, current)["remaining"], [101])
 
     def test_mismatch_count_must_agree_with_individual_outcomes(self):
         bad = report(100)

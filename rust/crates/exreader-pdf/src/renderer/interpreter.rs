@@ -89,11 +89,48 @@ pub(crate) struct InterpretOptions<'a> {
     pub control: Option<&'a Control<'a>>,
 }
 
+/// Only a page rasterized by this interpreter has a document-local image
+/// cache. Vector clients, offscreen masks and pattern cells continue to
+/// receive the original layer through the public drawing interface.
+pub(crate) enum PageTarget<'r, 'c> {
+    Device(&'r mut dyn PdfDevice),
+    Cached(&'r mut PdfCanvas<'c>, &'r crate::render::PageCache),
+}
+
+impl<'c> PageTarget<'_, 'c> {
+    fn reborrow(&mut self) -> PageTarget<'_, 'c> {
+        match self {
+            Self::Device(device) => PageTarget::Device(*device),
+            Self::Cached(canvas, cache) => PageTarget::Cached(canvas, cache),
+        }
+    }
+}
+
+impl<'r> std::ops::Deref for PageTarget<'r, '_> {
+    type Target = dyn PdfDevice + 'r;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Device(device) => *device,
+            Self::Cached(canvas, _) => *canvas,
+        }
+    }
+}
+
+impl std::ops::DerefMut for PageTarget<'_, '_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Device(device) => *device,
+            Self::Cached(canvas, _) => *canvas,
+        }
+    }
+}
+
 /// Interpret `page` under `matrix` (PDF page coordinates -> device pixels) into `device`.
 pub(crate) fn interpret_page(
     page: &Page<'_>,
     matrix: [f64; 6],
-    device: &mut dyn PdfDevice,
+    mut device: PageTarget<'_, '_>,
     options: &InterpretOptions<'_>,
 ) -> Result<()> {
     check_cancelled(options.control)?;
@@ -162,7 +199,7 @@ pub(crate) fn interpret_page(
     let mut final_res = device.state(PdfDrawState::Save);
     if final_res.is_ok() {
         let mut runner = StreamRunner::new(
-            device,
+            device.reborrow(),
             &mut env,
             matrix,
             matrix,
@@ -188,7 +225,7 @@ pub(crate) fn interpret_page(
                     &resources,
                     matrix,
                     GroupSpace::Rgb,
-                    device,
+                    &mut *device,
                     &mut env,
                 )?;
             }
@@ -265,7 +302,15 @@ fn render_annotation<'doc>(
     let sy = rh / th;
     let fit = [sx, 0.0, 0.0, sy, rect[0] - sx * tx0, rect[1] - sy * ty0];
     let annot_ctm = mul_matrix(page_matrix, fit);
-    let mut runner = StreamRunner::new(device, env, annot_ctm, page_matrix, group_cs, false, None);
+    let mut runner = StreamRunner::new(
+        PageTarget::Device(device),
+        env,
+        annot_ctm,
+        page_matrix,
+        group_cs,
+        false,
+        None,
+    );
     runner.state.image_grid = runner.env.tile.map(|grid| grid.concat(fit));
     runner.annotation_pen = annot.get::<bool>(b"EXReaderGenerated").unwrap_or(false);
     let res = runner.render_form_xobject(&ap_stream, page_resources, false);
@@ -542,6 +587,33 @@ struct BoundFonts<'doc> {
     cache: InterpreterCache<'doc>,
 }
 
+impl BoundFonts<'_> {
+    fn matches(&self, face: &(hayro_interpret::font::FontData, u32)) -> bool {
+        // The built-in resolver wraps the same static byte slice in a new
+        // Arc for every query. Compare the live slice address and length,
+        // keeping collection indices distinct even within the same program.
+        self.index == face.1
+            && std::ptr::eq(self.program.as_ref().as_ref(), face.0.as_ref().as_ref())
+    }
+}
+
+#[test]
+fn bound_fonts_match_the_backing_slice_and_face_index() {
+    use hayro_interpret::font::FontData;
+    static DATA: &[u8] = b"collection";
+    let bound = BoundFonts {
+        program: Arc::new(DATA),
+        index: 1,
+        cache: InterpreterCache::new(),
+    };
+    let fresh: FontData = Arc::new(DATA);
+    assert!(!Arc::ptr_eq(&bound.program, &fresh));
+    assert!(bound.matches(&(fresh.clone(), 1)));
+    assert!(!bound.matches(&(fresh, 0)));
+    assert!(!bound.matches(&(Arc::new(&DATA[..3]), 1)));
+    assert!(!bound.matches(&(Arc::new(DATA.to_vec()), 1)));
+}
+
 impl<'doc> SharedEnv<'_, 'doc> {
     fn bound_font_cache(
         &mut self,
@@ -554,8 +626,7 @@ impl<'doc> SharedEnv<'_, 'doc> {
             return InterpreterCache::new();
         }
         if let Some(bound) = &self.bound_fonts
-            && bound.index == face.1
-            && Arc::ptr_eq(&bound.program, &face.0)
+            && bound.matches(face)
         {
             return bound.cache.clone();
         }
@@ -709,8 +780,8 @@ enum MetadataRun {
     End,
 }
 
-struct StreamRunner<'r, 'a, 'doc> {
-    device: &'r mut dyn PdfDevice,
+struct StreamRunner<'r, 'a, 'doc, 'c> {
+    device: PageTarget<'r, 'c>,
     env: &'r mut SharedEnv<'a, 'doc>,
     state: GState,
     stack: Vec<GState>,
@@ -738,11 +809,15 @@ struct StreamRunner<'r, 'a, 'doc> {
     pending_clip: Option<PdfFillRule>,
     oc_stack: Vec<bool>,
     oc_hidden: usize,
+    // A direct resource dictionary is parsed by the syntax layer on each
+    // lookup. Hold its offsets only for the current stream; forms and
+    // Type 3 characters can override a name from the enclosing page.
+    graphics_states: std::cell::OnceCell<Option<Dict<'doc>>>,
 }
 
-impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
+impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
     fn new(
-        device: &'r mut dyn PdfDevice,
+        device: PageTarget<'r, 'c>,
         env: &'r mut SharedEnv<'a, 'doc>,
         ctm: [f64; 6],
         initial_ctm: [f64; 6],
@@ -775,6 +850,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             pending_clip: None,
             oc_stack: Vec::new(),
             oc_hidden: 0,
+            graphics_states: std::cell::OnceCell::new(),
         }
     }
 
@@ -811,6 +887,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         resources: &Dict<'doc>,
         strict_balance: bool,
     ) -> Result<()> {
+        self.graphics_states.take();
         let mut reader = Reader::new(content);
         let mut operands: Vec<Object<'_>> = Vec::new();
         // Preserve the original spelling of up to six coordinates for
@@ -1800,7 +1877,9 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         resources: &Dict<'doc>,
         immediate_restore: bool,
     ) -> Result<()> {
-        let states = resources.get::<Dict<'doc>>(b"ExtGState");
+        let states = self
+            .graphics_states
+            .get_or_init(|| resources.get::<Dict<'doc>>(b"ExtGState"));
         // Only a missing entry that is immediately discarded by this
         // stream's own restore can be ignored. Resolve present entries
         // normally, even if their value or reference is invalid.
@@ -1816,6 +1895,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             return Ok(());
         }
         let gs_dict = states
+            .as_ref()
             .and_then(|d| d.get::<Dict<'doc>>(name))
             .ok_or_else(|| Error::format("Unknown ExtGState resource"))?;
 
@@ -2045,7 +2125,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                 self.env.mask_depth += 1;
                 let render_res = {
                     let mut child = StreamRunner::new(
-                        &mut canvas,
+                        PageTarget::Device(&mut canvas),
                         self.env,
                         self.state.ctm,
                         self.state.ctm,
@@ -2095,6 +2175,29 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                     let row = &pixels[range.clone()];
                     self.device
                         .charge_work(row.len().saturating_mul(sample_cost))?;
+                    if transfer.is_none() {
+                        if y != top {
+                            let previous = range.start - w as usize..range.end - w as usize;
+                            if row == &pixels[previous.clone()] {
+                                mask.copy_within(previous, range.start);
+                                continue;
+                            }
+                        }
+                        if !is_luminosity {
+                            for (value, px) in mask[range].iter_mut().zip(row) {
+                                *value = px[3];
+                            }
+                            continue;
+                        }
+                        if let Some(&first) = row.first()
+                            && row.iter().all(|&p| p == first)
+                        {
+                            // The canvas has already composited the backdrop.
+                            // Uniform gradients need just one luminance per row.
+                            mask[range].fill(byte(mask_luminance(first, bc_rgb)));
+                            continue;
+                        }
+                    }
                     for (value, px) in mask[range].iter_mut().zip(row) {
                         if !is_luminosity {
                             let alpha = px[3];
@@ -2115,11 +2218,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                             }
                             continue;
                         }
-                        // ISO 32000-1 luminance over opaque /BC background.
-                        let lum = 0.30 * f64::from(px[0])
-                            + 0.59 * f64::from(px[1])
-                            + 0.11 * f64::from(px[2]);
-                        let mut val = (lum / 255.0).clamp(0.0, 1.0);
+                        let mut val = mask_luminance(*px, bc_rgb);
                         if let Some(tr) = &transfer {
                             let mut out = [0.0];
                             tr.eval(&[val], &mut out, self.env.budget)?;
@@ -2133,7 +2232,12 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                 *self.env.active_mask_bytes = projected;
                 self.state.soft_mask_bytes = mask_bytes;
                 self.state.has_soft_mask = true;
-                self.device.soft_mask(Some(&mask), w, h)
+                match &mut self.device {
+                    PageTarget::Cached(canvas, _) => {
+                        canvas.install_soft_mask(Some(mask.into()), w, h)
+                    }
+                    PageTarget::Device(device) => device.soft_mask(Some(&mask), w, h),
+                }
             }
             _ => Err(Error::format("Invalid ExtGState /SMask value")),
         }
@@ -2317,7 +2421,8 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         }
 
         if let Some(crule) = clip_rule {
-            self.device.clip(&path, self.path_matrix(), crule, false)?;
+            let matrix = self.path_matrix();
+            self.device.clip(&path, matrix, crule, false)?;
         }
         self.path_in_device_space = false;
         Ok(())
@@ -2589,7 +2694,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                     self.env.active_tile_bytes += cell_bytes;
                     let cell_res = {
                         let mut sub = StreamRunner::new(
-                            &mut cell_canvas,
+                            PageTarget::Device(&mut cell_canvas),
                             self.env,
                             local,
                             local,
@@ -2785,20 +2890,35 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             .image_grid
             .map_or(self.state.ctm, |grid| grid.matrix);
         let img_matrix = mul_matrix(transform, [1.0, 0.0, 0.0, -1.0, 0.0, 1.0]);
+        let size = [a.hypot(b), c.hypot(d)];
+        let inks = self.device.image_space() == GROUP_CMYK;
+        let raster = self.device.accepts_reduced_masks();
         let target = ImageTarget {
             matrix: img_matrix,
-            inks: self.device.image_space() == GROUP_CMYK,
+            inks,
             gray: self.group_cs == GroupSpace::Gray,
             stencil,
             intent: self.state.rendering_intent,
             uncolored: self.uncolored_glyph,
-            size: [a.hypot(b), c.hypot(d)],
+            size,
             tile: self.env.tile.is_some(),
-            reduce_masks: !inline && self.device.accepts_reduced_masks(),
+            native_reader: self.env.native_reader,
+            display_preview: raster && !inks && size.iter().all(|&edge| edge <= 1024.),
+            reduce_masks: !inline && raster,
         };
         let (budget, control) = (&mut *self.env.budget, self.env.control);
+        if !inline
+            && let PageTarget::Cached(canvas, cache) = &mut self.device
+            && let Some(rgb) = image::reusable_rgb(stream, resources, &target, w, h)
+            && !(rgb.mask.is_some() && self.state.has_soft_mask)
+            && canvas.cached_image(cache, rgb, img_matrix, self.state.fill_alpha, || {
+                image::decode_repeated(stream, resources, target, budget, control)
+            })?
+        {
+            return Ok(());
+        }
         let decoded = if inline {
-            image::decode(stream, true, resources, target, budget, control)?
+            image::decode(stream, true, resources, target, budget, control)?.map(Arc::new)
         } else {
             image::decode_repeated(stream, resources, target, budget, control)?
         };
@@ -2917,7 +3037,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                 child_state.soft_mask_bytes = 0;
                 child_state.text = TextState::default();
                 let mut sub = StreamRunner::new(
-                    self.device,
+                    self.device.reborrow(),
                     self.env,
                     new_ctm,
                     new_ctm,
@@ -2948,7 +3068,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                 child_state.soft_mask_bytes = 0;
                 child_state.text = TextState::default();
                 let mut sub = StreamRunner::new(
-                    self.device,
+                    self.device.reborrow(),
                     self.env,
                     new_ctm,
                     new_ctm,
@@ -3105,7 +3225,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                             child_state.soft_mask_bytes = 0;
                             child_state.text = TextState::default();
                             let mut sub = StreamRunner::new(
-                                self.device,
+                                self.device.reborrow(),
                                 self.env,
                                 glyph_ctm,
                                 self.initial_ctm,
@@ -3930,7 +4050,7 @@ impl EmbeddedTrueType {
     }
 }
 
-impl<'doc> StreamRunner<'_, '_, 'doc> {
+impl<'doc> StreamRunner<'_, '_, 'doc, '_> {
     fn embedded_true_type(
         &mut self,
         dict: &Dict<'doc>,
@@ -4683,6 +4803,30 @@ fn parse_backdrop(mask: &Dict<'_>, space: GroupSpace) -> Result<([f64; 3], Optio
         }
         _ => Err(Error::format("SMask /BC component count mismatch")),
     }
+}
+
+/// ISO 32000-1 luminance over the opaque /BC background.
+fn mask_luminance(px: [u8; 4], backdrop: [f64; 3]) -> f64 {
+    let [red, green, blue, alpha] = px.map(u32::from);
+    if alpha == 255 {
+        // The integer numerator preserves neutral white even when /TR
+        // has a discontinuity at 1. It also keeps exact half-byte ties.
+        return f64::from(30 * red + 59 * green + 11 * blue) / 25_500.;
+    }
+    let a = f64::from(alpha) / 255.;
+    let channel = |i: usize| f64::from(px[i]) / 255. * a + backdrop[i] * (1. - a);
+    0.30 * channel(0) + 0.59 * channel(1) + 0.11 * channel(2)
+}
+
+#[test]
+fn luminosity_preserves_opaque_neutrals_and_half_byte_ties() {
+    for value in 0..=255 {
+        let pixel = [value, value, value, 255];
+        let expected = f64::from(value) / 255.;
+        assert_eq!(mask_luminance(pixel, [0.; 3]).to_bits(), expected.to_bits());
+    }
+    assert_eq!(byte(mask_luminance([0, 21, 1, 255], [0.; 3])), 13);
+    assert_eq!(byte(mask_luminance([0, 0, 0, 0], [1., 0., 0.])), 77);
 }
 
 /// Start a DeviceCMYK group filled with the backdrop inks of a luminosity

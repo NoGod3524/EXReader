@@ -51,6 +51,10 @@ class FontInput(c.Structure):
     _fields_ = [("data", c.c_char_p), ("size", N), ("face", c.c_uint)]
 
 
+class FontCoordinate(c.Structure):
+    _fields_ = [("font_index", N), ("tag", c.c_uint), ("value", c.c_double)]
+
+
 class Config(c.Structure):
     _fields_ = [(name, F) for name in ("width", "height", "margin", "font_size",
                                        "line_height", "paragraph_spacing")] + [
@@ -60,7 +64,7 @@ class Config(c.Structure):
 
 
 class Engine:
-    def __init__(self, path, fonts):
+    def __init__(self, path, fonts, coordinates=()):
         sdk = self.sdk = c.CDLL(str(path))
         self.error = Error()
         for name in ARRAYS:
@@ -73,7 +77,14 @@ class Engine:
         inputs = (FontInput * len(fonts))(*[FontInput(data, len(data), face)
                                             for data, face in fonts])
         self.font = P()
-        if self.call("font_create", inputs, N(len(fonts)), self.font):
+        if coordinates:
+            values = (FontCoordinate * len(coordinates))(
+                *(FontCoordinate(i, tag, value) for i, tag, value in coordinates))
+            code = self.call("font_create_variable", inputs, N(len(fonts)),
+                             values, N(len(values)), self.font)
+        else:
+            code = self.call("font_create", inputs, N(len(fonts)), self.font)
+        if code:
             raise ValueError(f"Font: {self.message()}")
 
     def call(self, name, *args):
@@ -101,10 +112,10 @@ class Engine:
         result["boxes"] = [next(ordered) if box[-1] & BORDER else box for box in result["boxes"]]
         return result
 
-    def layout(self, data, page, paged):
+    def layout(self, data, page, paged, *, format_id=EPUB):
         """Projected text and one record per layout, or a status with its message."""
         document = P()
-        status = self.call("document_open_memory", EPUB, data, N(len(data)), document)
+        status = self.call("document_open_memory", format_id, data, N(len(data)), document)
         if status:
             return b"", (status, self.message())
         size = N()
@@ -462,11 +473,19 @@ def changes(previous, current):
             raise ValueError("Incomplete layout baseline")
         states.append(state)
     before, after = states
-    # With an unchanged reference, a candidate-only success that disappears
-    # now fails in both engines. A layout mismatch can also become a rejection.
-    lost = {seed for seed, state in before.items()
-            if (state == "candidate_only" and after.get(seed) != "candidate_only")
-            or (state == "different_layouts" and after.get(seed) == "reference_only")}
+    # When the reference rejects a book it cannot tell us whether the
+    # candidate has silently blanked or changed pages. Compare the exact
+    # candidate records too, if the older report included their digest.
+    lost = set()
+    for seed, state in before.items():
+        if state == "candidate_only":
+            key = str(seed)
+            expected = previous["differences"][key].get("layout_sha256")
+            actual = current["differences"].get(key, {}).get("layout_sha256")
+            if after.get(seed) != state or (expected is not None and actual != expected):
+                lost.add(seed)
+        elif state == "different_layouts" and after.get(seed) == "reference_only":
+            lost.add(seed)
     old, new = set(before), set(after)
     return dict(fixed=sorted(old - new - lost), regressions=sorted((new - old) | lost),
                 remaining=sorted((old & new) - lost))
@@ -523,6 +542,10 @@ def main():
             outcomes[state] += 1
             if found:
                 differences[str(seed)] = dict(outcome=state, field=found[0], detail=found[1])
+                if state == "candidate_only":
+                    layout_hash = hashlib.sha256()
+                    record_inputs(layout_hash, chapter, page, right)
+                    differences[str(seed)]["layout_sha256"] = layout_hash.hexdigest()
         return found
 
     try:

@@ -240,17 +240,30 @@ fn columns_of_syllables_have_the_offsets_of_the_font_alone() {
 }
 
 /// The shaping test font with a dagesh and a bet which contains one.
-fn pointed() -> FontSet {
+fn pointed(hebrew_rules: bool) -> FontSet {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/shaping/shaping.ttf");
     let mut data = std::fs::read(path).unwrap();
     let word = |data: &[u8], at: usize| usize::from(u16::from_be_bytes([data[at], data[at + 1]]));
-    let record = (0..word(&data, 4))
-        .map(|i| 12 + 16 * i)
-        .find(|&at| &data[at..at + 4] == b"cmap")
-        .unwrap();
-    // Both encodings share one table of segments.
-    let map = word(&data, record + 8) * 0x1_0000 + word(&data, record + 10) + 20;
+    let table = |tag: &[u8; 4]| {
+        let record = (0..word(&data, 4))
+            .map(|i| 12 + 16 * i)
+            .find(|&at| &data[at..at + 4] == tag)
+            .unwrap();
+        word(&data, record + 8) * 0x1_0000 + word(&data, record + 10)
+    };
+    let map = table(b"cmap") + 20;
+    if hebrew_rules {
+        // Give the script its own substitutions, without a rule to ligate
+        // a dagesh across a vowel. Keep the script records in tag order.
+        let gsub = table(b"GSUB");
+        let scripts = gsub + word(&data, gsub + 4);
+        let arab = (0..word(&data, scripts))
+            .map(|i| scripts + 2 + i * 6)
+            .find(|&at| &data[at..at + 4] == b"arab")
+            .unwrap();
+        data[arab..arab + 4].copy_from_slice(b"hebr");
+    }
     let size = word(&data, map + 6);
     let mut replace = |from: usize, to: u16, glyph: Option<u16>| {
         let end = (0..size / 2).map(|i| map + 14 + 2 * i);
@@ -269,10 +282,19 @@ fn pointed() -> FontSet {
 }
 
 #[test]
+fn hebrew_substitutions_see_the_original_marks_in_order() {
+    let face = pointed(true);
+    let auto = options(20., Direction::Auto);
+    let run = face.shape_sdk(0, "ב\u{5b0}\u{5bc}", &auto, false).unwrap();
+    let found: Vec<_> = run.iter().map(|g| (g.start, g.end, g.glyph)).collect();
+    assert_eq!(found, [(0, 6, 37), (0, 6, 0), (0, 6, 17)]);
+}
+
+#[test]
 fn a_dot_without_an_anchor_joins_its_letter_across_a_vowel() {
     // The C library leaves the dot beside the letter if the vowel is in front
     // of it, which is the canonical order.
-    let face = pointed();
+    let face = pointed(false);
     let auto = options(20., Direction::Auto);
     for text in ["ב\u{5b0}\u{5bc}", "ב\u{5bc}\u{5b0}"] {
         let run = face.shape_sdk(0, text, &auto, false).unwrap();

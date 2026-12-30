@@ -4,7 +4,7 @@
 //! dropped or overwritten across soft wraps, hyphenation, or mixed inline/block
 //! flow traversal.
 
-use exreader_core::error::Format;
+use exreader_core::error::{Format, Status};
 use exreader_reflow::{
     FontSet, GLYPH_GENERATED, HyphenCasePolicy, HyphenPatternInput, Hyphenator, Layout,
     LayoutConfig, LayoutOptions, Pager,
@@ -143,6 +143,119 @@ fn assert_pager_matches(
         assert_eq!(part_glyphs, full_glyphs, "page {page_idx} glyphs mismatch");
     }
     assert!(pager.next(None).expect("pager end").is_none());
+}
+
+#[test]
+fn ruby_direct_child_limit_counts_fallback_punctuation() {
+    let font = primary_font();
+    let cfg = narrow_config(140., None);
+    let book = |count| {
+        epub_with_body(
+            &format!("<p><ruby>A<rt>B</rt>{}</ruby></p>", "<rp/>".repeat(count)),
+            "",
+        )
+    };
+    let doc = book(8190);
+    let full = Layout::create_ex(&doc, Some(font.clone()), &cfg, None).unwrap();
+    assert_all_visible_bytes_covered(&doc, &full);
+    assert_pager_matches(doc, font.clone(), &cfg, &full);
+
+    let doc = book(8191);
+    let error = Layout::create_ex(&doc, Some(font.clone()), &cfg, None).unwrap_err();
+    assert_eq!(error.status, Status::Limit);
+    assert_eq!(error.message, "Ruby direct-child work limit exceeded");
+    let mut pager = Pager::create(doc, Some(font), &cfg).unwrap();
+    for _ in 0..2 {
+        let retry = pager.next(None).unwrap_err();
+        assert_eq!(retry.status, error.status);
+        assert_eq!(retry.message, error.message);
+    }
+}
+
+#[test]
+fn overwide_ruby_is_checked_before_probing_the_next_cell() {
+    let font = primary_font();
+    let doc = epub_with_body(
+        "<table><tr><td>A<br/>A<br/>A<br/><ruby>AAAAAAAAAAAAAAAA<rt>B</rt></ruby></td>\
+         <td style='padding:0 80px'>C</td></tr></table>",
+        "table{width:120px;table-layout:fixed;border-spacing:0}td{padding:0}",
+    );
+    // A short page stops at an ordinary line, so the second cell's padding
+    // fails first. The next two heights reach the ruby, respectively at a
+    // page break and with enough room to place the entire first cell.
+    let wide = "Ruby group exceeds the inline page extent";
+    for (height, status, message) in [
+        (65., Status::Argument, "CSS leaves no content width"),
+        (90., Status::Limit, wide),
+        (140., Status::Limit, wide),
+    ] {
+        let mut cfg = narrow_config(140., None);
+        cfg.page.height = height;
+        let error = Layout::create_ex(&doc, Some(font.clone()), &cfg, None).unwrap_err();
+        assert_eq!(error.status, status, "height={height}");
+        assert_eq!(error.message, message);
+        let mut pager = Pager::create(doc.clone(), Some(font.clone()), &cfg).unwrap();
+        for _ in 0..2 {
+            let retry = pager.next(None).unwrap_err();
+            assert_eq!(retry.status, error.status);
+            assert_eq!(retry.message, error.message);
+        }
+    }
+}
+
+#[test]
+fn a_float_can_defer_the_ruby_width_check_past_the_next_cell() {
+    let font = primary_font();
+    let doc = epub_with_body(
+        "<table><tr><td><span style='float:left;width:50px'>A<br/>A</span>\
+         <ruby>AAAAAAAAAAAAAAAA<rt>B</rt></ruby></td>\
+         <td style='padding:0 80px'>C</td></tr></table>",
+        "table{width:120px;table-layout:fixed;border-spacing:0}td{padding:0}",
+    );
+    // A very short page cannot hold the first cell. The next two pages
+    // defer ruby while probing beside the float. A tall page tries it now.
+    let ruby = "Ruby group exceeds the inline page extent";
+    for (height, status, message) in [
+        (
+            60.,
+            Status::Limit,
+            "Table cell contains an item larger than a page",
+        ),
+        (65., Status::Argument, "CSS leaves no content width"),
+        (100., Status::Argument, "CSS leaves no content width"),
+        (140., Status::Limit, ruby),
+    ] {
+        let mut cfg = narrow_config(140., None);
+        cfg.page.height = height;
+        let err = Layout::create_ex(&doc, Some(font.clone()), &cfg, None).unwrap_err();
+        assert_eq!(err.status, status, "height={height}");
+        assert_eq!(err.message, message);
+        let mut pager = Pager::create(doc.clone(), Some(font.clone()), &cfg).unwrap();
+        let paged = pager.next(None).unwrap_err();
+        assert_eq!(paged.status, status);
+        assert_eq!(paged.message, message);
+    }
+}
+
+#[test]
+fn ruby_fits_on_a_new_page_beyond_a_float() {
+    let font = primary_font();
+    let doc = epub_with_body(
+        "<div style='float:left;width:90px;height:40px'>A</div>\
+         <p>A<br/><ruby>AAAAAAAA<rt>B</rt></ruby></p>",
+        "",
+    );
+    let mut cfg = narrow_config(140., None);
+    cfg.page.height = 65.;
+    let full = Layout::create_ex(&doc, Some(font.clone()), &cfg, None).unwrap();
+    assert!(full.pages().len() > 1);
+    assert!(
+        full.glyphs()
+            .iter()
+            .any(|g| g.page > 0 && g.codepoint == u32::from('B'))
+    );
+    assert_all_visible_bytes_covered(&doc, &full);
+    assert_pager_matches(doc, font, &cfg, &full);
 }
 
 #[test]

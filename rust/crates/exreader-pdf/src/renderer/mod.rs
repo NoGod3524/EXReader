@@ -3,6 +3,7 @@
 //! Pure-Rust PDF graphics interpreter, color/function engine, shading evaluator,
 //! strict CCITT decoder, and ISO 32000 transparency compositing surface.
 
+mod bands;
 pub(crate) mod ccitt;
 pub(crate) mod color;
 pub(crate) mod function;

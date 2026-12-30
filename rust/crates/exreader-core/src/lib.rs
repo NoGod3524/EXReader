@@ -11,6 +11,8 @@ pub mod error;
 pub mod fixed;
 #[cfg(feature = "icc")]
 pub mod icc;
+#[doc(hidden)]
+pub mod scanlines;
 pub mod source;
 pub mod stroke;
 pub mod text;

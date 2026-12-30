@@ -4,6 +4,7 @@
 //! images, floats, tables, pre-paginated fixed viewports, semantic blocks, and
 //! hit testing mirroring `include/exr/layout.h` and `src/layout.c`/`src/flow.c`.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -13,7 +14,7 @@ use exreader_core::bitmap::Bitmap;
 use exreader_core::document::{
     Document, NodeKind, Resource, is_projection_space, local_name, parse_viewport,
 };
-use exreader_core::error::{Control, Error, Format, Result, check_cancelled};
+use exreader_core::error::{Control, Error, Format, Limits, Result, check_cancelled};
 use exreader_core::text::{Direction, resolve_path};
 mod cjk;
 mod fixed;
@@ -60,6 +61,8 @@ pub type ImageDecodeFn = Arc<dyn Fn(&[u8], &str) -> Result<Bitmap> + Send + Sync
 
 #[cfg(test)]
 mod image_decoder_tests;
+#[cfg(test)]
+mod source_tests;
 
 // Preserve ImageDecodeFn's existing byte slice and MIME arguments. Only
 // the synchronous adapter takes these owned fields. No document reference
@@ -265,7 +268,8 @@ pub fn reader_style_config(
 
 /// Validate [`LayoutConfig`] bounds (`exr_layout_validate`).
 ///
-/// The content area must fit one line and one and a half ems of text.
+/// Both page dimensions must be between 32 and 16,384 pixels. The
+/// content area must fit one line and one and a half ems of text.
 pub fn validate_config(config: &LayoutConfig) -> Result<()> {
     if config
         .user_css
@@ -275,12 +279,10 @@ pub fn validate_config(config: &LayoutConfig) -> Result<()> {
         return Err(Error::limit("User stylesheet exceeds 1 MiB"));
     }
     let o = &config.page;
-    if !o.width.is_finite()
-        || !o.height.is_finite()
+    if !(32.0..=16_384.0).contains(&o.width)
+        || !(32.0..=16_384.0).contains(&o.height)
         || !o.margin.is_finite()
         || o.margin < 0.0
-        || o.width > 16_384.0
-        || o.height > 16_384.0
         || !(4.0..=256.0).contains(&o.font_size)
         || !(1.0..=5.0).contains(&o.line_height)
         || !(0.0..=1_024.0).contains(&o.paragraph_spacing)
@@ -668,7 +670,26 @@ impl std::fmt::Debug for Layout {
     }
 }
 
+/// Each public array has its own ceiling. Check before growing any of them.
+fn check_document_items(used: [usize; 4], extra: [usize; 4], limit: usize) -> Result<()> {
+    for (count, added) in used.into_iter().zip(extra) {
+        if count.checked_add(added).is_none_or(|total| total > limit) {
+            return Err(Error::limit("Whole-document layout exceeds item limits"));
+        }
+    }
+    Ok(())
+}
+
 impl Layout {
+    fn item_counts(&self) -> [usize; 4] {
+        [
+            self.glyphs.len(),
+            self.lines.len(),
+            self.boxes.len(),
+            self.pages.len(),
+        ]
+    }
+
     fn append_page(&mut self, page: Layout) {
         let index = self.pages.len();
         let (glyphs, lines, boxes) = (self.glyphs.len(), self.lines.len(), self.boxes.len());
@@ -729,7 +750,7 @@ impl Layout {
                 config,
                 control,
             )?;
-            return fixed.build_native_page(control);
+            return fixed.build_native_page(control, Some(Limits::MAX_ITEMS));
         }
         let styles = StyleSheet::compute_layout(
             doc,
@@ -753,7 +774,7 @@ impl Layout {
             images,
             writing_mode,
         );
-        builder.run(control)
+        builder.run(control, Some(Limits::MAX_ITEMS))
     }
 
     /// Create a layout from pre-positioned host arrays (`exr_layout_create_positioned`).
@@ -1492,7 +1513,7 @@ pub(crate) trait FlowSource {
     fn name(&self, node: usize) -> Option<String>;
     fn attr(&self, node: usize, name: &str) -> Option<String>;
     /// Source text with its line breaks, where they matter.
-    fn raw_text(&self, node: usize) -> Option<String>;
+    fn raw_text(&self, node: usize) -> Option<Cow<'_, str>>;
     /// Whether the source text folds a run of this character.
     fn folds_space(&self, ch: char) -> bool {
         is_projection_space(ch)
@@ -1522,6 +1543,16 @@ pub(crate) trait FlowSource {
     }
     fn text_memory(&self) -> (usize, usize, usize) {
         (0, 0, 0)
+    }
+    /// Preferred working set for shaping ordinary prose. The workspace
+    /// check still applies to the actual batch, including any larger retry.
+    fn prose_scratch_target(&self) -> Option<usize> {
+        None
+    }
+    /// Only a complete in-memory document can reuse cell geometry
+    /// without affecting chapter reads and their workspace limits.
+    fn has_resident_text(&self) -> bool {
+        false
     }
     fn check_workspace(&self, _live: usize, _scratch: usize) -> Result<()> {
         Ok(())
@@ -1567,6 +1598,9 @@ impl<'a> DocumentFlowSource<'a> {
 }
 
 impl FlowSource for DocumentFlowSource<'_> {
+    fn has_resident_text(&self) -> bool {
+        true
+    }
     fn node_count(&self) -> usize {
         self.doc.get().nodes().len()
     }
@@ -1613,15 +1647,17 @@ impl FlowSource for DocumentFlowSource<'_> {
             .map(str::to_owned)
     }
 
-    fn raw_text(&self, node: usize) -> Option<String> {
+    fn raw_text(&self, node: usize) -> Option<Cow<'_, str>> {
         let doc = self.doc.get();
         let text = doc.nodes()[node].text.as_deref()?;
         // Standalone HTML has blocks instead of raw lines.
-        Some(if doc.format == Format::Html {
-            text.replace(['\r', '\n'], " ")
-        } else {
-            text.to_owned()
-        })
+        Some(
+            if doc.format == Format::Html && text.contains(['\r', '\n']) {
+                Cow::Owned(text.replace(['\r', '\n'], " "))
+            } else {
+                Cow::Borrowed(text)
+            },
+        )
     }
 
     fn folds_space(&self, ch: char) -> bool {
@@ -1693,6 +1729,9 @@ impl FlowSource for DocumentFlowSource<'_> {
 struct BorrowedFlowSource<'a>(&'a dyn FlowSource);
 
 impl FlowSource for BorrowedFlowSource<'_> {
+    fn has_resident_text(&self) -> bool {
+        self.0.has_resident_text()
+    }
     fn text_len(&self) -> usize {
         self.0.text_len()
     }
@@ -1729,7 +1768,7 @@ impl FlowSource for BorrowedFlowSource<'_> {
     fn end(&self, node: usize) -> Option<usize> {
         self.0.end(node)
     }
-    fn raw_text(&self, node: usize) -> Option<String> {
+    fn raw_text(&self, node: usize) -> Option<Cow<'_, str>> {
         self.0.raw_text(node)
     }
     fn folds_space(&self, ch: char) -> bool {
@@ -1811,6 +1850,8 @@ struct FlowFrame {
     batch_han: [bool; 2],
     /// Lines in front of a float were requested, and the last one is held.
     batch_held: bool,
+    /// A split table in this block moved a pending line and its float together.
+    deferred_table_float: bool,
 }
 
 /// Inline position and size of a border box and its content.
@@ -1833,6 +1874,10 @@ enum FramePhase {
         end: usize,
         /// Whether the paragraph which continues here runs right to left.
         rtl: Option<bool>,
+        /// A smaller batch did not fill a line at this source offset.
+        full_window: bool,
+        /// The unsplit directional context of a batch of raw lines.
+        raw_window: Option<RawWindow>,
     },
     Exit,
 }
@@ -1856,16 +1901,96 @@ struct RawLines {
     node: usize,
     breaks: Vec<SourceBreak>,
     han: bool,
+    ascii_prose: bool,
+    pending: Option<Box<PendingLines>>,
+}
+
+// A window normally covers at most 2048 projected bytes. Keep a previous
+// break for its opening context, plus one at the end of the window.
+const RAW_BREAK_BATCH: usize = 2048 + 2;
+
+/// Splitting the glyph buffer at a raw line must not change which strong
+/// character determines the direction of the original text window.
+#[derive(Clone, Copy)]
+struct RawWindow {
+    start: usize,
+    end: usize,
+    scalars: usize,
+}
+
+/// Raw and projected UTF-8 offsets after the last complete source line.
+#[derive(Default)]
+struct LineScan {
+    raw: usize,
+    projected: usize,
+    previous_special: bool,
+}
+
+/// Only nodes with more than a batch of special lines need their original
+/// text again. Use the projection directly for lookbacks as well as layout.
+struct PendingLines {
+    raw: String,
+    run: InlineRun,
+    scan: LineScan,
+    more: bool,
+}
+
+impl RawLines {
+    fn bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.breaks.capacity() * size_of::<SourceBreak>()
+            + self.pending.as_ref().map_or(0, |input| {
+                size_of::<PendingLines>()
+                    + input.raw.capacity()
+                    + input.run.text.capacity()
+                    + style_heap(&input.run.style)
+            })
+    }
+
+    fn advance(&mut self, source: &dyn FlowSource, at: usize) {
+        let Some(input) = &mut self.pending else {
+            return;
+        };
+        // A restored page can start many batches into the node. Keep the
+        // break before it, then scan from each saved offset only once.
+        while input.more {
+            let past = self.breaks.partition_point(|part| part.start < at);
+            if past <= 1 {
+                break;
+            }
+            self.breaks.drain(..past - 1);
+            input.more = scan_breaks(
+                source,
+                &input.raw,
+                &input.run,
+                &mut self.breaks,
+                &mut input.scan,
+                RAW_BREAK_BATCH,
+            );
+        }
+    }
+}
+
+/// Shorten a batch only between two words, retaining the intervening space.
+/// A sparse or unbroken run keeps its normal look-ahead.
+fn prose_cut(text: &str, limit: usize) -> Option<usize> {
+    let prefix = text.as_bytes().get(..=limit)?;
+    let cut = prefix
+        .windows(3)
+        .rposition(|s| s[1] == b' ' && s[0].is_ascii_alphabetic() && s[2].is_ascii_alphabetic())?
+        + 2;
+    (cut >= limit / 2).then_some(cut)
 }
 
 fn source_line_kind(line: &str) -> BlockKind {
     let chars = line.chars().filter(|c| !matches!(c, ' ' | '\t'));
-    let count = chars.clone().count();
-    if count >= 3 && chars.clone().all(|c| matches!(c, '_' | '-' | '—' | '―')) {
+    if chars.clone().take(3).count() == 3
+        && chars.clone().all(|c| matches!(c, '_' | '-' | '—' | '―'))
+    {
         return BlockKind::Ornament;
     }
-    if count <= 120
-        && let Some(rest) = line.strip_prefix('第')
+    if let Some(rest) = line.strip_prefix('第')
+        && chars.take(121).count() <= 120
     {
         let suffix = rest.trim_start_matches(|c: char| {
             c.is_ascii_digit() || "〇零一二三四五六七八九十百千".contains(c)
@@ -1885,22 +2010,55 @@ fn source_breaks(
     run: &InlineRun,
     breaks: &mut Vec<SourceBreak>,
 ) {
-    let mut projected = run
-        .text
+    scan_breaks(
+        source,
+        raw,
+        run,
+        breaks,
+        &mut LineScan::default(),
+        usize::MAX,
+    );
+}
+
+/// Return true when another batch is needed, with both UTF-8 cursors on
+/// scalar boundaries. A split never loses the body following an ornament.
+fn scan_breaks(
+    source: &dyn FlowSource,
+    raw: &str,
+    run: &InlineRun,
+    breaks: &mut Vec<SourceBreak>,
+    scan: &mut LineScan,
+    limit: usize,
+) -> bool {
+    // A long unbroken body line has no special offsets to translate.
+    // Avoid walking the projected and raw scalars in lockstep for it.
+    if scan.raw == 0 && raw.len() > 128 && !raw.as_bytes().contains(&b'\n') {
+        let line = raw.trim_start_matches([' ', '\t', '\r']);
+        if !line.starts_with("　　") && source_line_kind(line) == BlockKind::Body {
+            return false;
+        }
+    }
+    let base = scan.projected;
+    let mut projected = run.text[base..]
         .char_indices()
         .filter(|(_, c)| !source.folds_space(*c));
-    let mut previous_special = false;
-    for line in raw.lines() {
+    for line in raw[scan.raw..].split_inclusive('\n') {
+        scan.raw += line.len();
+        let line = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line);
         let line = line.trim_start_matches([' ', '\t', '\r']);
         let mut begin = None;
         let mut end = run.source_start;
         for ch in line.chars().filter(|c| !source.folds_space(*c)) {
             let Some((offset, actual)) = projected.next() else {
-                return;
+                return false;
             };
             if actual != ch {
-                return;
+                return false;
             }
+            let offset = base + offset;
             // Plain text keeps its ideographic spaces. They open the line.
             begin.get_or_insert_with(|| {
                 let front = run.text[..offset].trim_end_matches('\u{3000}');
@@ -1919,7 +2077,10 @@ fn source_breaks(
             kind = BlockKind::Body;
         }
         let indented = line.starts_with("　　") && source.folds_space('\u{3000}');
-        if kind != BlockKind::Body || indented || previous_special {
+        let record = kind != BlockKind::Body || indented || scan.previous_special;
+        scan.projected = end - run.source_start;
+        scan.previous_special = kind != BlockKind::Body;
+        if record {
             breaks.push(SourceBreak {
                 leads: start == run.source_start,
                 resumes: false,
@@ -1929,10 +2090,12 @@ fn source_breaks(
                 kind,
                 indented,
             });
+            if breaks.len() == limit {
+                return true;
+            }
         }
-        previous_special = kind != BlockKind::Body;
     }
-    if previous_special {
+    if scan.previous_special {
         breaks.push(SourceBreak {
             node: run.node,
             start: run.source_end,
@@ -1943,6 +2106,7 @@ fn source_breaks(
             resumes: true,
         });
     }
+    false
 }
 
 /// Characters which end a bidi paragraph.
@@ -2046,6 +2210,10 @@ struct InlineMode {
     hold: bool,
     /// More text follows, so the last line is broken like any other.
     soft: bool,
+    /// A word boundary shortened this batch of a long paragraph.
+    compact: bool,
+    /// Source offsets only. The scanner already owns the projected text.
+    raw_window: Option<RawWindow>,
     /// Han text in front of the batch or behind it selects East Asian spacing
     /// up to a picture or markup break.
     han: [bool; 2],
@@ -2057,6 +2225,8 @@ impl Default for InlineMode {
             before: [None; 2],
             hold: false,
             soft: false,
+            compact: false,
+            raw_window: None,
             han: [false; 2],
         }
     }
@@ -2161,6 +2331,12 @@ struct FloatRect {
     width: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunPurpose {
+    Measure,
+    Final,
+}
+
 #[derive(Clone)]
 struct InlineRun {
     text: String,
@@ -2251,6 +2427,11 @@ struct PlacedGlyphItem {
     image_box: Option<(usize, Option<usize>, f32, f32, bool, u32)>,
 }
 
+/// The workspace estimate combines a real item reservation with the existing
+/// per-scalar allowance for breaks, bidi and shaping temporaries.
+const ANALYSIS_BYTES: usize = 64;
+const INLINE_BYTES: usize = size_of::<PlacedGlyphItem>() + ANALYSIS_BYTES;
+
 impl PlacedGlyphItem {
     /// A break of the markup, and neither a source newline nor a hyphen.
     fn markup_break(&self) -> bool {
@@ -2261,6 +2442,7 @@ impl PlacedGlyphItem {
 pub(crate) struct FlowBuilder<'a> {
     source: Box<dyn FlowSource + 'a>,
     page_images: Option<std::rc::Rc<PageImages>>,
+    definite_checks: fragment::DefiniteChecks,
     font: Option<Arc<FontSet>>,
     images: Arc<Vec<(usize, Bitmap)>>,
     config: LayoutConfig,
@@ -2295,10 +2477,14 @@ pub(crate) struct FlowBuilder<'a> {
     root: Option<fragment::Root>,
     /// Content is taller than an empty page of this local context.
     unfit: bool,
+    /// A float failed while its preceding line was still provisional.
+    unfit_float: bool,
     /// Reject rows taller than a page instead of splitting their cells.
     defer_tall_rows: bool,
     /// This context can wait for the next page if it does not fit here.
     postponable: bool,
+    /// Width probes inside a table inherit its containing block's earlier failure.
+    inherited_table_overflow: bool,
     /// Inline extent used on this page, and the insets after the current block.
     used_inline: f32,
     inline_end: f32,
@@ -2336,7 +2522,7 @@ pub(crate) struct FlowBuilder<'a> {
     stream_finished: bool,
     final_emitted: bool,
     stream_page_count: usize,
-    raw_lines: Option<Arc<RawLines>>,
+    raw_lines: Option<Box<RawLines>>,
 }
 
 /// Attempts to settle one line between floats of different heights.
@@ -2358,6 +2544,7 @@ impl<'a> FlowBuilder<'a> {
         Self {
             source,
             page_images: None,
+            definite_checks: fragment::DefiniteChecks::default(),
             font,
             images,
             config,
@@ -2385,8 +2572,10 @@ impl<'a> FlowBuilder<'a> {
             floats_due: false,
             root: None,
             unfit: false,
+            unfit_float: false,
             defer_tall_rows: false,
             postponable: false,
+            inherited_table_overflow: false,
             used_inline: 0.,
             inline_end: 0.,
             ready_extents: VecDeque::new(),
@@ -2438,6 +2627,8 @@ impl<'a> FlowBuilder<'a> {
             writing_mode,
         );
         sub.page_images.clone_from(&self.page_images);
+        sub.definite_checks.clone_from(&self.definite_checks);
+        sub.inherited_table_overflow = self.table_float_overflow();
         sub.context_depth = self.context_depth;
         sub.allow_breaks = false;
         sub.cur_chapter = self.cur_chapter;
@@ -2532,20 +2723,26 @@ impl<'a> FlowBuilder<'a> {
         builder
     }
 
-    /// Collect every page of the stream into one document layout.
-    fn run(mut self, control: Option<&Control<'_>>) -> Result<Layout> {
+    /// Collect a document, or render a single native viewport for a pager.
+    fn run(mut self, control: Option<&Control<'_>>, item_limit: Option<usize>) -> Result<Layout> {
         if let Some(ctrl) = control {
             let total = self.source.text_len() as u64;
             ctrl.poll(exreader_core::error::Stage::Layout, 0, total)?;
         }
         self.streaming = true;
-        let Some(mut all) = self.advance_page(control)? else {
-            return Err(Error::format("No layout content"));
-        };
-        while let Some(page) = self.advance_page(control)? {
-            all.append_page(page);
+        let mut all: Option<Layout> = None;
+        while let Some(page) = self.advance_root_page(control)? {
+            if let Some(limit) = item_limit {
+                let used = all.as_ref().map_or([0; 4], Layout::item_counts);
+                check_document_items(used, page.item_counts(), limit)?;
+            }
+            if let Some(layout) = &mut all {
+                layout.append_page(page);
+            } else {
+                all = Some(page);
+            }
         }
-        Ok(all)
+        all.ok_or_else(|| Error::format("No layout content"))
     }
 
     pub(crate) fn set_stream_hyphenator(&mut self, hyphenator: Option<Arc<Hyphenator>>) {
@@ -2561,7 +2758,7 @@ impl<'a> FlowBuilder<'a> {
             return self.next_fixed_page(control);
         }
         let before = self.checkpoint();
-        let result = self.advance_page(control).and_then(|mut page| {
+        let result = self.advance_root_page(control).and_then(|mut page| {
             if let (Some(layout), Some(assets), Some(doc)) =
                 (&mut page, &self.page_images, self.source.image_document())
             {
@@ -2584,6 +2781,14 @@ impl<'a> FlowBuilder<'a> {
             let _ = self.source.check_workspace(self.continuation_bytes(), 0);
             self.source.take_error();
         }
+        result
+    }
+
+    /// All nested fragments of one page share successful width checks. Never
+    /// reuse them on a retry, after a configuration change or on another page.
+    fn advance_root_page(&mut self, control: Option<&Control<'_>>) -> Result<Option<Layout>> {
+        let result = self.advance_page(control);
+        self.definite_checks = fragment::DefiniteChecks::default();
         result
     }
 
@@ -2688,6 +2893,8 @@ impl<'a> FlowBuilder<'a> {
 
     fn continuation_bytes(&self) -> usize {
         size_of::<Self>()
+            + self.definite_checks.bytes()
+            + self.raw_lines.as_ref().map_or(0, |lines| lines.bytes())
             + self.spine.capacity() * size_of::<(usize, usize)>()
             + self.frames.capacity() * size_of::<FlowFrame>()
             + self.frames.iter().map(FlowFrame::heap).sum::<usize>()
@@ -2772,6 +2979,8 @@ impl<'a> FlowBuilder<'a> {
     }
 
     pub(crate) fn restore_checkpoint(&mut self, cp: FlowCheckpoint) {
+        // The raw line cursor is a forward-only cache, outside the checkpoint.
+        self.raw_lines = None;
         if let Some(assets) = &self.page_images {
             assets.clear();
         }
@@ -2897,9 +3106,14 @@ impl<'a> FlowBuilder<'a> {
             FramePhase::Enter => self.stream_frame_enter(idx, control),
             FramePhase::Image => self.stream_frame_image(idx, control),
             FramePhase::Children(_) => self.stream_frame_children(idx, control),
-            FramePhase::LongRun { node, at, end, rtl } => {
-                self.stream_long_run(idx, (node, at, end), rtl, control)
-            }
+            FramePhase::LongRun {
+                node,
+                at,
+                end,
+                rtl,
+                full_window,
+                raw_window,
+            } => self.stream_long_run(idx, (node, at, end), rtl, full_window, raw_window, control),
             FramePhase::Exit => {
                 self.stream_frame_exit(idx, control)?;
                 Ok(())
@@ -2964,6 +3178,8 @@ impl<'a> FlowBuilder<'a> {
         idx: usize,
         (node, at, end): (usize, usize, usize),
         rtl: Option<bool>,
+        full_window: bool,
+        raw_window: Option<RawWindow>,
         control: Option<&Control<'_>>,
     ) -> Result<()> {
         self.source.prepare_node(node, control)?;
@@ -2988,14 +3204,47 @@ impl<'a> FlowBuilder<'a> {
         } else {
             (((lines + 2.) * columns * 4.) as usize).clamp(128, 256)
         };
-        let raw = self.raw_lines(node, control)?;
+        self.prepare_raw_lines(node, at, control)?;
+        let raw = self.raw_lines.as_deref().unwrap();
         let mut text = loop {
             check_cancelled(control)?;
-            let limit = at.saturating_add(window).min(end);
-            let text = self.source.text_slice_controlled(node, at, limit, control);
+            let limit = raw_window.map_or(at.saturating_add(window).min(end), |raw| raw.end);
+            if raw.pending.is_some() {
+                // A glued first cluster may grow past the normal look-ahead.
+                // Charge the copy before taking it from the saved projection.
+                self.source
+                    .check_workspace(self.continuation_bytes(), limit - at)?;
+            }
+            let mut text = self.long_slice(node, at, limit, control);
             self.take_source_error()?;
             if text.is_empty() {
                 return Err(Error::format("Missing paragraph continuation"));
+            }
+            if raw_window.is_some() {
+                // Both ends were already selected at complete raw lines.
+                break text;
+            }
+            // In plain ASCII prose the space between two letters guarantees
+            // a break within the batch. Shape only up to that word boundary.
+            // The unfinished last line will be shaped again in context.
+            if raw.ascii_prose
+                && !full_window
+                && raw.breaks.is_empty()
+                && !self.writing_mode.is_vertical()
+                && style.direction != Direction::Rtl
+                && rtl != Some(true)
+                && self.config.hyphenator.is_none()
+                && self.float_depth == 0
+                && self.pending_floats.is_empty()
+                && self.floats.is_empty()
+                && let Some(target) = self.source.prose_scratch_target()
+                && let Some(cut) = prose_cut(&text, target / INLINE_BYTES)
+            {
+                // The input string keeps its original, fully charged capacity.
+                // Fewer scalars reduce the actual item array allocated below.
+                text.truncate(cut);
+                self.inline_mode.compact = true;
+                break text;
             }
             // A segmented paragraph must never cut through a sequence of
             // graphemes linked by word joiners, NBSP or other Unicode glue.
@@ -3022,13 +3271,49 @@ impl<'a> FlowBuilder<'a> {
         };
         // A raw line ends its paragraph. Leave the last one of a window to the
         // next, where all of its beginning is known.
-        if at + text.len() < end
-            && let Some(cut) = (raw.breaks.iter().rev())
-                .map(|part| part.start)
-                .find(|start| *start <= at + text.len())
-                .filter(|start| *start > at)
+        let limit = at + text.len();
+        if raw_window.is_none()
+            && (limit < end || raw.pending.as_ref().is_some_and(|input| input.more))
         {
-            text.truncate(cut - at);
+            let past = raw.breaks.partition_point(|part| part.start <= limit);
+            if let Some(cut) = raw.breaks[..past].last()
+                && cut.start > at
+            {
+                text.truncate(cut.start - at);
+            }
+        }
+        // Keeping both texts for the scanner can leave too little space to
+        // shape a wide page's normal look-ahead. Retry only at a complete
+        // raw line. The full allocation checks in layout_inline_atoms still
+        // apply to the final batch, even if a single line cannot fit.
+        if raw.pending.is_some() {
+            let live = self.continuation_bytes();
+            let atom =
+                size_of::<InlineAtom>() + style_heap(self.source.style(node)) + text.capacity();
+            let context = raw_window.unwrap_or_else(|| RawWindow {
+                start: at,
+                end: at + text.len(),
+                scalars: text.chars().count(),
+            });
+            let first = raw.breaks.partition_point(|part| part.start <= at);
+            let cuts = &raw.breaks[first..];
+            loop {
+                let scratch = atom
+                    + text.len()
+                    + text.chars().count() * size_of::<PlacedGlyphItem>()
+                    + context.scalars * ANALYSIS_BYTES;
+                let Err(error) = self.source.check_workspace(live, scratch) else {
+                    break;
+                };
+                let count = cuts.partition_point(|part| part.start < at + text.len());
+                if count == 0 || error.status != exreader_core::error::Status::Limit {
+                    return Err(error);
+                }
+                text.truncate(cuts[count / 2].start - at);
+            }
+            if raw_window.is_some() || at + text.len() < context.end {
+                self.inline_mode.raw_window = Some(context);
+            }
         }
         let finish = at + text.len();
         self.inline_mode.han = [raw.han; 2];
@@ -3044,17 +3329,18 @@ impl<'a> FlowBuilder<'a> {
         // all of its windows, not only of the one which holds it.
         if let Some(rtl) = rtl
             && style.direction == Direction::Auto
+            && raw_window.is_none()
         {
             let start = self.source.start(node).unwrap_or(at);
             let head = (0..4)
                 .map(|shift| at.saturating_sub(64 + shift).max(start))
-                .map(|from| self.source.text_slice_controlled(node, from, at, control))
+                .map(|from| self.long_slice(node, from, at, control))
                 .find(|head| !head.is_empty())
                 .unwrap_or_default();
             let mark = if rtl { '\u{200f}' } else { '\u{200e}' };
             self.bidi_around[0] = format!("{mark}{head}");
         }
-        self.layout_inline_atoms(
+        let result = self.layout_inline_atoms(
             owner,
             &[atom],
             x,
@@ -3062,7 +3348,12 @@ impl<'a> FlowBuilder<'a> {
             &style,
             Some((node, finish, end)),
             control,
-        )
+        );
+        if finish == end {
+            // A page continuation already owns its own slice of the breaks.
+            self.raw_lines = None;
+        }
+        result
     }
 
     // Resolve on a copy of the cascaded style. Replays and resized
@@ -3367,6 +3658,8 @@ impl<'a> FlowBuilder<'a> {
                 at,
                 end,
                 rtl: None,
+                full_window: false,
+                raw_window: None,
             };
         } else {
             self.frames[idx].phase = FramePhase::Exit;
@@ -3428,10 +3721,12 @@ impl<'a> FlowBuilder<'a> {
                     at,
                     end,
                     rtl: None,
+                    full_window: false,
+                    raw_window: None,
                 };
             } else {
                 let mut batch = std::mem::take(&mut self.frames[idx].inline_batch);
-                self.collect_inline_atoms(c, &mut batch, control);
+                self.collect_inline_atoms(c, &mut batch, control)?;
                 self.frames[idx].inline_batch = batch;
             }
             return Ok(());
@@ -3454,6 +3749,8 @@ impl<'a> FlowBuilder<'a> {
             before: frame.batch_before,
             hold: true,
             soft: true,
+            compact: false,
+            raw_window: None,
             han: frame.batch_han,
         };
         let (x, width) = (frame.inner_x, frame.inner_w);
@@ -3486,6 +3783,8 @@ impl<'a> FlowBuilder<'a> {
             before,
             hold: false,
             soft,
+            compact: false,
+            raw_window: None,
             han,
         };
         if !first_line || soft {
@@ -3846,7 +4145,7 @@ impl<'a> FlowBuilder<'a> {
         let content = (width - left - right - before - after)
             .min(used(declared))
             .min(used(limit));
-        let content = Self::content_measure(content)?;
+        let content = self.content_measure(content)?;
         let size = content + before + after;
         let mut outer = x + left;
         if style.margin_auto[start] {
@@ -3861,12 +4160,25 @@ impl<'a> FlowBuilder<'a> {
         })
     }
 
+    /// A native split stops at the oversized float. We can still complete
+    /// the layout, but if a cell in this block proves too narrow the first
+    /// failure takes precedence. A table at the root owns its own scope.
+    fn table_float_overflow(&self) -> bool {
+        self.inherited_table_overflow
+            || self.frames.split_last().is_some_and(|(frame, parents)| {
+                frame.st.display == CssDisplay::Table
+                    && parents.last().unwrap_or(frame).deferred_table_float
+            })
+    }
+
     // Validate after resolving the block's inline margins, padding,
     // borders and preferred width. Clamping a collapsed measure to a
     // pixel would paginate an entire book one glyph per line.
-    fn content_measure(value: f32) -> Result<f32> {
+    fn content_measure(&self, value: f32) -> Result<f32> {
         if value.is_finite() && value >= 1.0 {
             Ok(value)
+        } else if self.table_float_overflow() {
+            Err(floats::oversized_content())
         } else {
             Err(Error::argument("CSS leaves no content width"))
         }
@@ -3944,11 +4256,15 @@ impl<'a> FlowBuilder<'a> {
         // much later in the document. Only progress uses the furthest offset.
         // Carry the previous end as a provisional start, but accumulate each
         // page's end from its own lines, images and structural fragments.
-        let prev_end = self.pages.last_mut().map_or(0, |cur| {
+        let (prev_start, prev_end) = self.pages.last_mut().map_or((0, 0), |cur| {
             cur.end = cur.end.max(cur.start);
-            cur.end
+            (cur.start, cur.end)
         });
-        self.last_offset = self.last_offset.max(prev_end);
+        // A float can fill a page with its declared extent alone. Its next
+        // fragment opens at the source cursor, which has read no more text.
+        if prev_end > prev_start || self.root.is_none_or(|root| !root.floating) {
+            self.last_offset = self.last_offset.max(prev_end);
+        }
         let forced = std::mem::take(&mut self.pending_break_after);
         let sealed = self.streaming.then(|| self.seal_current_page(forced));
         self.page_opened = false;
@@ -4269,7 +4585,7 @@ impl<'a> FlowBuilder<'a> {
         let mut atoms = Vec::new();
         // List labels supplied by the format provider are already part of
         // the projection. Synthesizing another prefix creates zero-byte glyphs.
-        self.collect_inline_atoms(node_idx, &mut atoms, control);
+        self.collect_inline_atoms(node_idx, &mut atoms, control)?;
         if atoms.is_empty() {
             return Ok(());
         }
@@ -4278,15 +4594,46 @@ impl<'a> FlowBuilder<'a> {
 
     fn collect_inline_atoms(
         &self,
+        root: usize,
+        out: &mut Vec<InlineAtom>,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        self.walk_inline(root, control, |node| {
+            self.collect_inline_node(node, out, control)
+        })
+    }
+
+    fn walk_inline(
+        &self,
+        root: usize,
+        control: Option<&Control<'_>>,
+        mut visit: impl FnMut(usize) -> Result<Option<usize>>,
+    ) -> Result<()> {
+        // Walk the subtree in document order. Keep the large temporaries for
+        // a text run or image off the stack of every enclosing inline element.
+        let mut next = Some(root);
+        while let Some(node) = next {
+            self.source.prepare_node(node, control)?;
+            next = match visit(node)? {
+                Some(child) => Some(child),
+                None if node == root => None,
+                None => self.next_in_flow(root, node),
+            };
+        }
+        Ok(())
+    }
+
+    /// Append a leaf or return the first child of an inline container.
+    fn collect_inline_node(
+        &self,
         node_idx: usize,
         out: &mut Vec<InlineAtom>,
         control: Option<&Control<'_>>,
-    ) {
-        let _ = self.source.prepare_node(node_idx, control);
+    ) -> Result<Option<usize>> {
         let kind = self.source.kind(node_idx);
         let st = self.source.style(node_idx);
         if st.display == CssDisplay::None {
-            return;
+            return Ok(None);
         }
         if kind == NodeKind::Break {
             let off = self.source.start(node_idx).unwrap_or(self.last_offset);
@@ -4294,7 +4641,7 @@ impl<'a> FlowBuilder<'a> {
                 node: node_idx,
                 offset: off,
             });
-            return;
+            return Ok(None);
         }
         if kind == NodeKind::Image {
             let cap = self.block_capacity();
@@ -4316,13 +4663,13 @@ impl<'a> FlowBuilder<'a> {
                 placeholder: size.placeholder,
                 style: st.clone(),
             });
-            return;
+            return Ok(None);
         }
         if kind == NodeKind::Text {
             let src_start = self.source.start(node_idx).unwrap_or(self.last_offset);
             let src_end = self.source.end(node_idx).unwrap_or(src_start);
             if src_end <= src_start {
-                return;
+                return Ok(None);
             }
             let text = self
                 .source
@@ -4341,17 +4688,13 @@ impl<'a> FlowBuilder<'a> {
                     out.push(InlineAtom::Text(run));
                 }
             }
-            return;
+            return Ok(None);
         }
         if self.is_ruby(node_idx) {
-            self.ruby_atoms(node_idx, out);
-            return;
+            self.ruby_atoms(node_idx, out, control)?;
+            return Ok(None);
         }
-        let mut child = self.source.first_child(node_idx);
-        while let Some(c) = child {
-            self.collect_inline_atoms(c, out, control);
-            child = self.source.next_sibling(c);
-        }
+        Ok(self.source.first_child(node_idx))
     }
 
     /// Lines of the source which are titles, ornaments or indented.
@@ -4386,31 +4729,117 @@ impl<'a> FlowBuilder<'a> {
         breaks
     }
 
-    fn raw_lines(&mut self, node: usize, control: Option<&Control<'_>>) -> Result<Arc<RawLines>> {
+    fn long_slice(
+        &self,
+        node: usize,
+        start: usize,
+        end: usize,
+        control: Option<&Control<'_>>,
+    ) -> String {
         if let Some(lines) = &self.raw_lines
             && lines.node == node
+            && let Some(input) = &lines.pending
         {
-            return Ok(lines.clone());
+            let run = &input.run;
+            let text = &run.text;
+            return text
+                .get(start - run.source_start..text.floor_char_boundary(end - run.source_start))
+                .unwrap_or_default()
+                .to_owned();
         }
+        self.source.text_slice_controlled(node, start, end, control)
+    }
+
+    fn prepare_raw_lines(
+        &mut self,
+        node: usize,
+        at: usize,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        if let Some(lines) = &mut self.raw_lines
+            && lines.node == node
+        {
+            lines.advance(self.source.as_ref(), at);
+            return Ok(());
+        }
+        self.raw_lines = None;
+        let live = self.continuation_bytes();
+        self.source.check_workspace(live, 0)?;
         let start = self.source.start(node).unwrap_or(0);
         let end = self.source.end(node).unwrap_or(start);
         let text = self.source.text_slice_controlled(node, start, end, control);
         self.take_source_error()?;
-        let han = cjk::has_han(&text);
-        let breaks = if self.title_root(node).is_some() {
-            Vec::new()
-        } else {
-            self.raw_breaks(&[InlineAtom::Text(InlineRun {
+        let ascii = text.is_ascii();
+        let han = !ascii && cjk::has_han(&text);
+        let title = self.title_root(node).is_some();
+        let ascii_prose = !title
+            && ascii
+            && self.source.prose_scratch_target().is_some()
+            && text.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
+        let mut breaks = Vec::new();
+        let mut pending = None;
+        if !title && let Some(raw) = self.source.raw_text(node) {
+            let run = InlineRun {
                 text,
                 node,
                 source_start: start,
                 source_end: end,
                 style: self.source.style(node).clone(),
-            })])
-        };
-        let lines = Arc::new(RawLines { node, breaks, han });
-        self.raw_lines = Some(lines.clone());
-        Ok(lines)
+            };
+            if matches!(raw, Cow::Owned(_)) && raw.contains('\n') {
+                let raw = raw.into_owned();
+                // At most one record per raw line plus a terminal restart.
+                // Reserve once before scanning, never while a batch is live.
+                let count = raw
+                    .bytes()
+                    .filter(|&b| b == b'\n')
+                    .take(RAW_BREAK_BATCH - 2)
+                    .count()
+                    + 2;
+                let scratch = size_of::<RawLines>()
+                    + size_of::<PendingLines>()
+                    + raw.capacity()
+                    + run.text.capacity()
+                    + style_heap(&run.style)
+                    + count * size_of::<SourceBreak>();
+                self.source.check_workspace(live, scratch)?;
+                breaks.reserve_exact(count);
+                let mut scan = LineScan::default();
+                if scan_breaks(
+                    self.source.as_ref(),
+                    &raw,
+                    &run,
+                    &mut breaks,
+                    &mut scan,
+                    RAW_BREAK_BATCH,
+                ) {
+                    pending = Some(Box::new(PendingLines {
+                        raw,
+                        run,
+                        scan,
+                        more: true,
+                    }));
+                } else if breaks.is_empty() {
+                    breaks = Vec::new();
+                }
+            } else {
+                source_breaks(self.source.as_ref(), &raw, &run, &mut breaks);
+            }
+        }
+        self.take_source_error()?;
+        // source_breaks advances a single projected character iterator for
+        // this node. Both window boundaries can use the same ordered list.
+        debug_assert!(breaks.is_sorted_by_key(|part| part.start));
+        let mut lines = Box::new(RawLines {
+            node,
+            breaks,
+            han,
+            ascii_prose,
+            pending,
+        });
+        lines.advance(self.source.as_ref(), at);
+        self.raw_lines = Some(lines);
+        self.source.check_workspace(self.continuation_bytes(), 0)
     }
 
     /// Offset from which text selects the spacing and indent of a raw line. It
@@ -4507,6 +4936,9 @@ impl<'a> FlowBuilder<'a> {
             return Ok(());
         }
         let scalars = para_text.chars().count();
+        // The BiDi vectors keep their original capacity after selecting a
+        // subrange. Only the shaped glyph allocation is reduced by splitting.
+        let analysis = mode.raw_window.map_or(scalars, |window| window.scalars) * ANALYSIS_BYTES;
         if self.streaming {
             // Preflight the item array, per-scalar break/BiDi scratch and
             // the caller's paragraph buffer before allocating shape results.
@@ -4514,7 +4946,7 @@ impl<'a> FlowBuilder<'a> {
                 + std::mem::size_of_val(atoms)
                 + atoms.iter().map(InlineAtom::heap).sum::<usize>()
                 + atom_ranges.capacity() * size_of::<(usize, usize, &InlineAtom)>();
-            let scratch = paragraph + scalars * (size_of::<PlacedGlyphItem>() + 64);
+            let scratch = paragraph + scalars * size_of::<PlacedGlyphItem>() + analysis;
             self.source
                 .check_workspace(self.continuation_bytes(), scratch)?;
         }
@@ -4529,7 +4961,7 @@ impl<'a> FlowBuilder<'a> {
             if start < at {
                 head = (0..4)
                     .map(|shift| at.saturating_sub(64 + shift).max(start))
-                    .map(|from| self.source.text_slice_controlled(node, from, at, control))
+                    .map(|from| self.long_slice(node, from, at, control))
                     .find(|head| !head.is_empty())
                     .unwrap_or_default();
             }
@@ -4542,11 +4974,32 @@ impl<'a> FlowBuilder<'a> {
             let known = (spaces + 1).min(para_text.len());
             boundaries[..known].copy_from_slice(&whole[head.len()..head.len() + known]);
         }
+        let (bidi_text, offset) =
+            if let (Some(window), Some((_, finish, _))) = (mode.raw_window, segment) {
+                let context = self
+                    .raw_lines
+                    .as_ref()
+                    .and_then(|lines| lines.pending.as_ref())
+                    .and_then(|input| {
+                        let base = input.run.source_start;
+                        input.run.text.get(window.start - base..window.end - base)
+                    })
+                    .ok_or_else(|| Error::format("Missing raw line context"))?;
+                (context, finish - para_text.len() - window.start)
+            } else {
+                (para_text.as_str(), 0)
+            };
         let mut bidi = if before.is_empty() && after.is_empty() {
-            BidiAnalysis::analyze(&para_text, block_st.direction)?
+            let resolved = BidiAnalysis::analyze(bidi_text, block_st.direction)?;
+            if mode.raw_window.is_some() {
+                resolved.within(offset..offset + para_text.len())
+            } else {
+                resolved
+            }
         } else {
-            let whole = [before.as_str(), &para_text, &after].concat();
-            let own = before.len()..before.len() + para_text.len();
+            let whole = [before.as_str(), bidi_text, &after].concat();
+            let start = before.len() + offset;
+            let own = start..start + para_text.len();
             BidiAnalysis::analyze(&whole, block_st.direction)?.within(own)
         };
         let title_root = self.title_root(owner_node);
@@ -4557,10 +5010,15 @@ impl<'a> FlowBuilder<'a> {
             Vec::new()
         } else if let Some((node, finish, _)) = segment {
             // A window can start inside of a raw line.
-            let raw = self.raw_lines(node, control)?;
-            ends_raw = raw.breaks.iter().any(|part| part.start == finish);
+            let raw = self.raw_lines.as_deref().unwrap();
+            debug_assert_eq!(raw.node, node);
             let at = finish.saturating_sub(para_text.len());
-            let lines = &raw.breaks[..raw.breaks.partition_point(|part| part.start < finish)];
+            let past = raw.breaks.partition_point(|part| part.start < finish);
+            ends_raw = raw
+                .breaks
+                .get(past)
+                .is_some_and(|part| part.start == finish);
+            let lines = &raw.breaks[..past];
             let first = lines.partition_point(|part| part.start < at);
             next_break = first.min(1);
             lines[first - next_break..].to_vec()
@@ -4570,7 +5028,10 @@ impl<'a> FlowBuilder<'a> {
         // Raw lines are paragraphs of their own, resolved from the start of
         // their node or behind it.
         let mut restarts = Vec::new();
-        if bidi.directional() {
+        if !breaks.is_empty() && bidi.directional() {
+            // A restart replaces the whole suffix. Further raw lines resolved
+            // from the same node already have their levels in that suffix.
+            let mut resolved = (before.is_empty() && after.is_empty()).then_some((0, 0));
             for part in &breaks {
                 let mut texts = atom_ranges
                     .iter()
@@ -4588,8 +5049,22 @@ impl<'a> FlowBuilder<'a> {
                     (first, first + part.start.saturating_sub(run.source_start))
                 };
                 if at < para_text.len() && para_text.is_char_boundary(at) {
-                    let own = BidiAnalysis::analyze(&para_text[from..], block_st.direction)?;
-                    restarts.push((part.start, bidi.restart(at, &own, from)));
+                    let base = if resolved.is_some_and(|(head, first)| head == from && first <= at)
+                    {
+                        let scalar = bidi.scalars().partition_point(|s| s.start < at);
+                        bidi.base_level(scalar)
+                    } else {
+                        let mut own =
+                            BidiAnalysis::analyze(&bidi_text[from..], block_st.direction)?;
+                        if mode.raw_window.is_some() {
+                            // The first raw-line restart removes an inherited
+                            // direction mark, keeping the original look-ahead.
+                            own = own.within(offset..offset + para_text.len() - from);
+                        }
+                        resolved = Some((from, at));
+                        bidi.restart(at, &own, from)
+                    };
+                    restarts.push((part.start, base));
                 }
             }
         }
@@ -4719,23 +5194,11 @@ impl<'a> FlowBuilder<'a> {
                         &bidi,
                         scalar_idx,
                         vertical,
+                        RunPurpose::Measure,
                         &ownership,
                         &mut items,
                         control,
                     )?;
-                    if !ownership.is_empty() {
-                        for item in &mut items[item_start..] {
-                            let idx =
-                                ownership.partition_point(|(start, _)| *start <= item.glyph.start);
-                            if idx > 0 {
-                                item.glyph.node = ownership[idx - 1].1;
-                                let own = self.source.style(item.glyph.node);
-                                item.style_lang.clone_from(&own.lang);
-                                item.style_hyphens = own.hyphens;
-                                item.glyph.line_height = own.leading();
-                            }
-                        }
-                    }
                     skip_gaps(&mut items[item_start..], &gaps);
                     scalar_idx += run_scalars;
                 }
@@ -4774,7 +5237,7 @@ impl<'a> FlowBuilder<'a> {
             let scratch = items.capacity() * size_of::<PlacedGlyphItem>()
                 + items.iter().map(|i| i.style_lang.capacity()).sum::<usize>()
                 + para_text.capacity()
-                + scalars * 64;
+                + analysis;
             self.source
                 .check_workspace(self.continuation_bytes(), scratch)?;
         }
@@ -4899,6 +5362,7 @@ impl<'a> FlowBuilder<'a> {
             avail_w
         };
         let mut continuation = tail.map(|(_, finish)| finish);
+        let mut full_window = false;
         let mut context = 0..0;
         let mut east_asian = false;
         let prose = self.prose_gap(owner_node);
@@ -5127,18 +5591,14 @@ impl<'a> FlowBuilder<'a> {
                 forced_break = false;
             }
 
-            if tail.is_some() && end == items.len() && cursor > 0 && !forced_break {
+            if tail.is_some() && end == items.len() && (cursor > 0 || mode.compact) && !forced_break
+            {
+                // An unusually wide first line can consume the entire shorter
+                // batch. Retry once at the same offset with the original
+                // look-ahead instead of emitting a spurious line break.
+                full_window = cursor == 0;
                 continuation = Some(items[cursor].glyph.cluster_start);
                 break;
-            }
-            // Compute line metrics. Only the line's own items set its height.
-            // The block contributes no strut, and a markup break which ends
-            // the line has no extent.
-            let [mut max_lh, mut max_ascent, mut max_descent] =
-                self.line_extent(&items, cursor..end, wrapped(end, forced_break), control)?;
-            if self.allow_breaks && max_lh > self.flow_room() + 0.01 {
-                self.unfit = true;
-                return Err(fragment::too_small());
             }
             // A float can still precede this whole line. Save the pending
             // text before searching for a corridor, which can move the
@@ -5157,18 +5617,22 @@ impl<'a> FlowBuilder<'a> {
                 });
                 break;
             }
+            // Compute line metrics. Only the line's own items set its height.
+            // The block contributes no strut, and a markup break which ends
+            // the line has no extent.
+            let [mut max_lh, mut max_ascent, mut max_descent] =
+                self.line_extent(&items, cursor..end, wrapped(end, forced_break), control)?;
+            if self.allow_breaks && max_lh > self.flow_room() + 0.01 {
+                self.unfit = true;
+                return Err(fragment::too_small());
+            }
             if beside && attempts < RETRY_LINES {
-                // The slot must hold the finished line at its own height and
-                // at least its first cluster. Fitting starts over if either
-                // moves the line. Marks are not compressed to fit a corridor.
-                let first = items[cursor].glyph.cluster_start;
+                // The slot must hold the first cluster after normal edge
+                // spacing. Only the full line can request further compression.
                 let edges =
                     self.finish_line(&items, cursor, end, wrapped(end, forced_break), control)?;
                 let line = edges.as_deref().unwrap_or(&items[cursor..end]);
-                let minimum: f32 = (line.iter())
-                    .take_while(|it| it.glyph.cluster_start == first)
-                    .map(|it| it.glyph.advance)
-                    .sum();
+                let minimum = cjk::first_cluster_width(line, self.font.as_deref());
                 let y = self.cursor_block;
                 let (x, room) =
                     self.corridor(avail_x, line_capacity, max_lh, (minimum + indent).max(1.));
@@ -5202,17 +5666,31 @@ impl<'a> FlowBuilder<'a> {
                         self.line_extent(&items, cursor..end, true, control)?;
                 }
             }
+            // The float corridor checks page height at each candidate,
+            // even if it moves below the last float before retrying.
+            let float_slot = beside || attempts != 0;
             slot_height = None;
             attempts = 0;
             // A title or an ornament ends with its text.
             forced_break |= end == items.len() && raw_end;
-            // Pagination check.
             // Compare line edges directly. The tolerance above applies
             // only to rejecting a line taller than the available page.
-            if self.cursor_block + max_lh > self.flow_bottom()
+            let next_page = self.cursor_block + max_lh > self.flow_bottom()
                 && self.cursor_block > self.margin
-                && self.allow_breaks
+                && self.allow_breaks;
+            // Without floats the inline pass rejects an overwide group
+            // before a table starts its next cell. A floating line which
+            // crosses the page boundary must instead wait for a new slot.
+            let mut groups = items[cursor..end]
+                .iter()
+                .filter(|it| it.glyph.flags & ruby::GLYPH_RUBY != 0)
+                .peekable();
+            let has_ruby = groups.peek().is_some();
+            if !(next_page && float_slot) && groups.any(|it| it.glyph.advance > max_extent + 0.001)
             {
+                return Err(Error::limit("Ruby group exceeds the inline page extent"));
+            }
+            if next_page {
                 self.advance_floats(control)?;
                 // The block behind the lines can already wait for its turn.
                 let mut started = (self.frames.iter().rev())
@@ -5255,14 +5733,6 @@ impl<'a> FlowBuilder<'a> {
                 continue;
             }
 
-            let mut groups = items[cursor..end]
-                .iter()
-                .filter(|it| it.glyph.flags & ruby::GLYPH_RUBY != 0)
-                .peekable();
-            let has_ruby = groups.peek().is_some();
-            if groups.any(|it| it.glyph.advance > max_extent + 0.001) {
-                return Err(Error::limit("Ruby group exceeds the inline page extent"));
-            }
             if self.respells(&items, cursor..end, wrapped(end, forced_break), control) {
                 let until = breaks.get(next_break).map(|part| part.start);
                 let items = Arc::make_mut(&mut items).as_mut_slice();
@@ -5566,6 +6036,8 @@ impl<'a> FlowBuilder<'a> {
                 at,
                 end: block_src_end,
                 rtl,
+                full_window,
+                raw_window: mode.raw_window.filter(|window| at < window.end),
             };
         }
         Ok(())
@@ -5650,6 +6122,7 @@ impl<'a> FlowBuilder<'a> {
         bidi: &BidiAnalysis,
         scalar_base: usize,
         vertical: bool,
+        purpose: RunPurpose,
         owners: &[(usize, usize)],
         out: &mut Vec<PlacedGlyphItem>,
         control: Option<&Control<'_>>,
@@ -5689,15 +6162,21 @@ impl<'a> FlowBuilder<'a> {
         while right < paragraph.len() && boundaries[right] & BOUNDARY_GRAPHEME == 0 {
             right += 1;
         }
-        if let Some(font) = &self.font {
+        if let Some(font) = &self.font
+            && font.count() > 1
+        {
             faces.reserve_exact(chars.len());
             let chapter = self.source.chapter_of(run.node);
             // Fonts of a book are searched one by one, so remember letters.
+            let mut ascii = [None; 128];
             let mut known = std::collections::HashMap::new();
             let mut pick = |s: &str| {
                 let search = || {
                     font.pick_scoped_face(s, &pref_fams, run.style.bold, run.style.italic, chapter)
                 };
+                if let [byte] = s.as_bytes() {
+                    return *ascii[usize::from(*byte)].get_or_insert_with(search);
+                }
                 let mut chars = s.chars();
                 match (chars.next(), chars.next()) {
                     (Some(c), None) => *known.entry(c).or_insert_with(search),
@@ -5706,16 +6185,28 @@ impl<'a> FlowBuilder<'a> {
             };
             for (offset, cluster) in paragraph[left..right].grapheme_indices(true) {
                 let base = left + offset;
-                // Right-to-left text shows mirrored brackets.
-                let own = base.max(para_start) - para_start;
-                let scalar = scalar_base + chars.partition_point(|c| c.0 < own);
-                let level = bidi.line_level(scalar);
+                // The face list already counts all preceding scalars in
+                // this run, including hidden controls. Only RTL text needs
+                // a lookup of the mirrored form.
+                let level = bidi.line_level(scalar_base + faces.len());
+                let odd = level != u32::MAX && level & 1 == 1;
                 let shown = |ch: char| {
-                    let mirrored = crate::text::bidi_mirror(u32::from(ch));
-                    let odd = level != u32::MAX && level & 1 == 1;
-                    char::from_u32(mirrored).filter(|_| odd).unwrap_or(ch)
+                    if odd {
+                        char::from_u32(crate::text::bidi_mirror(u32::from(ch))).unwrap_or(ch)
+                    } else {
+                        ch
+                    }
                 };
-                let shared = pick(&cluster.chars().map(shown).collect::<String>());
+                let shared = if odd {
+                    let first = cluster.chars().next().unwrap();
+                    if first.len_utf8() == cluster.len() {
+                        pick(shown(first).encode_utf8(&mut [0; 4]))
+                    } else {
+                        pick(&cluster.chars().map(shown).collect::<String>())
+                    }
+                } else {
+                    pick(cluster)
+                };
                 for (at, ch) in cluster.char_indices() {
                     if !(para_start..para_start + run.text.len()).contains(&(base + at)) {
                         continue;
@@ -5761,18 +6252,21 @@ impl<'a> FlowBuilder<'a> {
             let tab = chars[i].1 == '\t';
             let orientation = orientations.get(i).copied();
             let face_idx = faces.get(i).copied().unwrap_or(0);
-            // OpenType shaping of horizontal text ends at each line-breaking
-            // opportunity. Columns of upright glyphs are shaped as a whole.
-            let segmented = (self.font.as_ref()).is_some_and(|f| f.uses_layout_tables(face_idx))
-                && orientation.is_none_or(|o| o == ColumnOrientation::Rotated);
+            // Both line fitting and intrinsic sizing measure each segment
+            // between breaks. A final upright run can kern or form ligatures
+            // across the breaks that were not taken.
+            let layout_tables = self
+                .font
+                .as_ref()
+                .is_some_and(|f| f.uses_layout_tables(face_idx));
+            let segmented = layout_tables
+                && (purpose == RunPurpose::Measure
+                    || orientation.is_none_or(|o| o == ColumnOrientation::Rotated));
             let level = bidi.line_level(scalar_base + i);
             let mut j = i + 1;
             // The scalar is in the first cluster of the run.
             let mut first_cluster = true;
-            let layout_tables =
-                (self.font.as_ref()).is_some_and(|f| f.uses_layout_tables(face_idx));
             let mut current = script(i).filter(|_| layout_tables);
-            let syllabic = !crate::text::plain_script(&run.text[local_b..]);
             while j < chars.len() && !tab && chars[j].1 != '\t' {
                 if layout_tables && let Some(next) = script(j) {
                     if current.is_some_and(|script| script != next) {
@@ -5789,15 +6283,15 @@ impl<'a> FlowBuilder<'a> {
                 // Shapers of syllables attach joiners and marks to a control
                 // in front.
                 if (i == 0 && split_controls && !hidden(chars[j].1))
-                    || (syllabic
-                        && own_cluster
+                    || (own_cluster
                         && hidden(chars[j - 1].1)
-                        && crate::text::extends(chars[j].1))
+                        && crate::text::extends(chars[j].1)
+                        && !crate::text::plain_script(&run.text[local_b..]))
                     || (!context
                         && (faces.get(j).copied().unwrap_or(0) != face_idx
                             || next_level != level
                             || orientations.get(j).copied() != orientation))
-                    || (segmented
+                    || ((segmented || (layout_tables && chars[j - 1].1 == '\u{ad}'))
                         && boundaries[para_start + chars[j].0] & BOUNDARY_LINE != 0
                         && !self.keeps_space(paragraph, para_start + chars[j].0, face_idx)
                         && !(run.style.hyphens == HyphensMode::None && chars[j - 1].1 == '\u{ad}'))
@@ -5889,8 +6383,11 @@ impl<'a> FlowBuilder<'a> {
                     if vertical && !upright {
                         flags |= GLYPH_SIDEWAYS;
                     }
-                    let adv = if upright { -sg.advance_y } else { sg.advance_x }.max(0.)
-                        * if tab { 4. } else { 1. };
+                    let adv = if upright {
+                        (-sg.advance_y).max(0.)
+                    } else {
+                        sg.advance_x
+                    } * if tab { 4. } else { 1. };
                     let font_index = faces.get(scalar).copied().unwrap_or(face_idx);
                     let (mut offset_x, mut offset_y) = (sg.offset_x, sg.offset_y);
                     if upright
@@ -6030,6 +6527,21 @@ impl<'a> FlowBuilder<'a> {
                 }
             }
             self.join_inline_cluster(out, first_item, &paragraph[left..end], control)?;
+        }
+        // Intrinsic column measurement and line fitting both need the
+        // style that owns a discretionary break. In particular, a dash
+        // inside an upright span uses the span's vertical advance.
+        if !owners.is_empty() {
+            for item in &mut out[first_item..] {
+                let idx = owners.partition_point(|(start, _)| *start <= item.glyph.start);
+                if idx > 0 {
+                    item.glyph.node = owners[idx - 1].1;
+                    let own = self.source.style(item.glyph.node);
+                    item.style_lang.clone_from(&own.lang);
+                    item.style_hyphens = own.hyphens;
+                    item.glyph.line_height = own.leading();
+                }
+            }
         }
         Ok(())
     }

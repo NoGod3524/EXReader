@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
 
 //! Float margin boxes and available inline space in a formatting context.
-use super::fragment::Unit;
+use super::fragment::{Probe, Unit};
 use super::table::sizing::measure_root;
 use super::*;
 
 const RETRIES: usize = 256;
 pub(super) const MAX_FLOATS: usize = 128;
+
+pub(super) fn oversized_content() -> Error {
+    Error::limit("Floating content contains an item larger than a page")
+}
 
 fn count_floats(
     root: Option<super::fragment::Root>,
@@ -323,10 +327,10 @@ impl FlowBuilder<'_> {
             fixed,
             borders: None,
         };
-        let Some(mut slice) = self.flow_fragment(unit, None, room, 0., false, control)? else {
-            return Err(Error::limit(
-                "Floating content contains an item larger than a page",
-            ));
+        let Some(mut slice) = self.flow_fragment(unit, None, room, 0., Probe::Normal, control)?
+        else {
+            self.unfit_float = pending > 0.;
+            return Err(oversized_content());
         };
         let Some(first) = &slice.fragment else {
             return Err(Error::format("Floating unit has no fragment"));
@@ -349,7 +353,7 @@ impl FlowBuilder<'_> {
             // Reuse the initial probe when it already has this exact extent.
             if (budget - room).abs() > 0.001 || slice.finished {
                 let slice_at =
-                    self.flow_fragment_at(y + mt, unit, None, budget, mb, false, control)?;
+                    self.flow_fragment_at(y + mt, unit, None, budget, mb, Probe::Normal, control)?;
                 let Some(next) = slice_at else {
                     if y > self.margin + 0.001 {
                         self.advance_floats(control)?;
@@ -547,8 +551,15 @@ impl FlowBuilder<'_> {
             };
             let [ml, mb] = flow.margins;
             let cursor = Some(&flow.cursor);
-            let slice =
-                self.flow_fragment_at(y, flow.unit, cursor, bottom - y, mb, false, control)?;
+            let slice = self.flow_fragment_at(
+                y,
+                flow.unit,
+                cursor,
+                bottom - y,
+                mb,
+                Probe::Normal,
+                control,
+            )?;
             let Some(slice) = slice else {
                 if y > self.margin + 0.001 {
                     break;
@@ -691,8 +702,12 @@ impl FlowBuilder<'_> {
             } else {
                 let cursor = table.cursor.as_ref();
                 let top = y + mt;
-                let slice =
-                    self.flow_fragment_at(top, unit, cursor, budget, mb, shrunk, control)?;
+                let probe = if shrunk {
+                    Probe::DeferTallRows
+                } else {
+                    Probe::Normal
+                };
+                let slice = self.flow_fragment_at(top, unit, cursor, budget, mb, probe, control)?;
                 if slice.is_none() && y <= self.margin + 0.001 && !shrunk {
                     self.unfit = true;
                     return Err(Error::limit(

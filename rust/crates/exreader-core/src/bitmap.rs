@@ -51,6 +51,11 @@ pub struct Bitmap {
 impl Bitmap {
     /// Allocate a zero-initialized bitmap respecting `MAX_BITMAP_DIM` and `MAX_BITMAP_BYTES`.
     pub fn new(width: u32, height: u32, format: PixelFormat) -> Result<Self> {
+        Self::filled(width, height, format, 0)
+    }
+
+    /// Allocate a bitmap filled with a packed `0xRRGGBBAA` color.
+    pub fn filled(width: u32, height: u32, format: PixelFormat, rgba: u32) -> Result<Self> {
         let channels = format.channels();
         validate_dimensions(width, height, channels)?;
         let stride = width
@@ -62,31 +67,21 @@ impl Bitmap {
         if total > Limits::MAX_BITMAP_BYTES {
             return Err(Error::limit("Bitmap exceeds 64 MiB pixel budget"));
         }
+        // Initialize the final storage once. Transparent groups can use
+        // zeroed memory and white paper needs just a single byte fill.
+        let [r, g, b, a] = rgba.to_be_bytes();
+        let pixels = match format {
+            PixelFormat::Gray8 => vec![rgba_to_gray(r, g, b); total],
+            PixelFormat::Rgba8 if r == g && g == b && b == a => vec![r; total],
+            PixelFormat::Rgba8 => vec![[r, g, b, a]; total / 4].into_flattened(),
+        };
         Ok(Self {
             width,
             height,
             stride,
             channels,
-            pixels: vec![0u8; total],
+            pixels,
         })
-    }
-
-    /// Allocate a bitmap filled with a packed `0xRRGGBBAA` color.
-    pub fn filled(width: u32, height: u32, format: PixelFormat, rgba: u32) -> Result<Self> {
-        let mut bitmap = Self::new(width, height, format)?;
-        let [r, g, b, a] = rgba.to_be_bytes();
-        match format {
-            PixelFormat::Gray8 => {
-                let luma = rgba_to_gray(r, g, b);
-                bitmap.pixels.fill(luma);
-            }
-            PixelFormat::Rgba8 => {
-                for px in bitmap.pixels.as_chunks_mut::<4>().0 {
-                    px.copy_from_slice(&[r, g, b, a]);
-                }
-            }
-        }
-        Ok(bitmap)
     }
 
     /// Construct from pre-rendered bytes after validating dimensions, stride, and bounds.

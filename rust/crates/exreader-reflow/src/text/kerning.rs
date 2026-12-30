@@ -103,7 +103,7 @@ impl FontSet {
         let mut requested = options.features.iter().rev().filter(|f| f.tag == tag);
         let run = script::requested(options.script, text);
         if shaped.len() < 2
-            || (fitted && super::opentype::supports(run, text))
+            || (fitted && super::opentype::supports(run))
             || self.pairs(index).is_none()
             || requested.next().is_some_and(|f| f.value == 0)
         {

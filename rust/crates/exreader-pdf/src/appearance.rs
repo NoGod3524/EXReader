@@ -275,7 +275,7 @@ fn normal_appearance(
     match n.kind {
         Kind::Stream(stream) => Ok(NormalAp::Stream(raw.clone(), stream)),
         Kind::Dict(states) => {
-            if states.entries.is_empty() {
+            if states.entries().is_empty() {
                 return Ok(NormalAp::Absent);
             }
             let as_key = doc
@@ -394,7 +394,7 @@ impl Content {
             writer,
             &Value::new(Kind::Stream(PdfStream {
                 dict,
-                data: self.data.into_bytes(),
+                data: self.data.into_bytes().into(),
             })),
         )
     }

@@ -46,6 +46,10 @@ fn glyph(id: u32) -> Glyph {
     }
 }
 fn page(font: &Arc<FontSet>, g: Glyph) -> Layout {
+    page_with_glyphs(font, vec![g])
+}
+fn page_with_glyphs(font: &Arc<FontSet>, glyphs: Vec<Glyph>) -> Layout {
+    let count = glyphs.len();
     let input = PositionedInput {
         pages: vec![PositionedPage {
             width: 440.,
@@ -59,26 +63,28 @@ fn page(font: &Arc<FontSet>, g: Glyph) -> Layout {
                 box_count: 0,
             },
             paint_start: 0,
-            paint_count: 1,
+            paint_count: count,
         }],
         lines: vec![Line {
             start: 0,
             end: 1,
             glyph_start: 0,
-            glyph_count: 1,
+            glyph_count: count,
             x: 0.,
             y: 0.,
             page: 0,
             width: 100.,
             height: 100.,
         }],
-        glyphs: vec![g],
+        glyphs,
         boxes: vec![],
-        paints: vec![PaintCmd {
-            kind: PaintKind::Glyph,
-            flags: 0,
-            index: 0,
-        }],
+        paints: (0..count)
+            .map(|index| PaintCmd {
+                kind: PaintKind::Glyph,
+                flags: 0,
+                index,
+            })
+            .collect(),
     };
     Layout::create_positioned(
         Some(Arc::clone(font)),
@@ -163,6 +169,225 @@ fn svg_glyphs_and_rejections() {
     );
 }
 
+// Replace just the SVG table of the SDK fixture, retaining its glyph IDs.
+fn svg_table(document: &[u8]) -> Vec<u8> {
+    let mut table = vec![0; 24];
+    table[5] = 10;
+    table[11] = 1;
+    table[13] = 2;
+    table[15] = 2;
+    table[19] = 14;
+    table[20..24].copy_from_slice(&(document.len() as u32).to_be_bytes());
+    table.extend_from_slice(document);
+    table
+}
+
+fn with_svg_table(table: &[u8]) -> Arc<FontSet> {
+    let mut data = bytes("svgfont.ttf");
+    let record = (0..be(&data, 4, 2))
+        .map(|i| 12 + 16 * i)
+        .find(|&at| &data[at..at + 4] == b"SVG ")
+        .unwrap();
+    let start = data.len().next_multiple_of(4);
+    data.resize(start, 0);
+    data[record + 8..record + 12].copy_from_slice(&(start as u32).to_be_bytes());
+    data[record + 12..record + 16].copy_from_slice(&(table.len() as u32).to_be_bytes());
+    data.extend_from_slice(table);
+    Arc::new(FontSet::create(&[FontInput::from_vec(data, 0)]).unwrap())
+}
+
+#[test]
+fn svg_directory_errors_are_lazy_and_validate_all_records() {
+    for (at, value, status) in [
+        (6, 1, Status::Font),    // reserved field
+        (11, 0, Status::Font),   // zero records
+        (10, 16, Status::Limit), // 4097 records
+        (14, 255, Status::Font), // end exceeds maxp
+        (16, 255, Status::Font), // document outside the table
+        (11, 2, Status::Font),   // truncated second record
+    ] {
+        let mut table = svg_table(b"<svg/>");
+        table[at] = value;
+        let f = with_svg_table(&table);
+        for _ in 0..2 {
+            assert_eq!(f.color_info(0, 2).unwrap_err().status, status);
+        }
+    }
+    let mut table = svg_table(b"");
+    let empty = with_svg_table(&table);
+    assert_eq!(empty.color_info(0, 2).unwrap().kind, FontColorKind::Svg);
+    assert_eq!(render(&empty, glyph(2)).unwrap_err().status, Status::Font);
+
+    // An invalid later record must fail even for a covered first glyph.
+    table[11] = 2;
+    table.extend_from_within(12..24);
+    table[19] = 26;
+    table[31] = 26;
+    assert_eq!(
+        with_svg_table(&table).color_info(0, 2).unwrap_err().status,
+        Status::Font
+    );
+
+    let mut table = svg_table(b"");
+    let max = 4 * 1024 * 1024;
+    table.resize(24 + max + 1, 0);
+    table[20..24].copy_from_slice(&((max + 1) as u32).to_be_bytes());
+    assert_eq!(
+        with_svg_table(&table).color_info(0, 2).unwrap_err().status,
+        Status::Font
+    );
+    table[20..24].copy_from_slice(&(max as u32).to_be_bytes());
+    table.resize(2 * max, 0);
+    assert_eq!(
+        with_svg_table(&table).color_info(0, 2).unwrap().kind,
+        FontColorKind::Svg
+    );
+    table.push(0);
+    assert_eq!(
+        with_svg_table(&table).color_info(0, 2).unwrap_err().status,
+        Status::Limit
+    );
+}
+
+#[test]
+fn svg_cancelled_directory_can_retry_and_warm_queries_still_cancel() {
+    use exreader_core::error::Control;
+    let f = font("svgfont.ttf");
+    let polls = std::cell::Cell::new(0);
+    let stop = || {
+        polls.set(polls.get() + 1);
+        polls.get() == 2
+    };
+    let control = Control::with_cancel(&stop);
+    assert_eq!(
+        f.color_info_with_control(0, 2, Some(&control))
+            .unwrap_err()
+            .status,
+        Status::Cancelled
+    );
+    assert_eq!(f.color_info(0, 1).unwrap().kind, FontColorKind::None);
+    for id in [2, 39, 40, 46] {
+        polls.set(0);
+        assert_eq!(
+            f.color_info_with_control(0, id, Some(&control))
+                .unwrap()
+                .kind,
+            FontColorKind::Svg
+        );
+        assert_eq!(polls.get(), 1);
+    }
+    assert_eq!(
+        f.color_info_with_control(0, 2, Some(&control))
+            .unwrap_err()
+            .status,
+        Status::Cancelled
+    );
+}
+
+#[test]
+fn svg_gzip_document_limits_and_errors_are_checked_at_paint() {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder
+        .write_all(b"<svg viewBox='0 0 1000 1000'><!--")
+        .unwrap();
+    encoder.write_all(&vec![b'x'; 1024 * 1024]).unwrap();
+    encoder
+        .write_all(b"--><rect width='800' height='800' fill='red'/></svg>")
+        .unwrap();
+    let mut data = encoder.finish().unwrap();
+    let paint = |data: &[u8]| {
+        let f = with_svg_table(&svg_table(data));
+        assert_eq!(f.color_info(0, 2).unwrap().kind, FontColorKind::Svg);
+        render(&f, glyph(2))
+    };
+    assert_eq!(
+        paint(&data).unwrap().pixel_rgba(250, 150),
+        Some([255, 0, 0, 255])
+    );
+    assert_eq!(paint(&data[..10]).unwrap_err().status, Status::Font);
+    let end = data.len();
+    data[end - 4..].copy_from_slice(&4_194_305_u32.to_le_bytes());
+    assert_eq!(paint(&data).unwrap_err().status, Status::Limit);
+}
+
+#[test]
+fn svg_rect_zero_radii_and_explicit_aspect_ratio() {
+    let document = |aspect: &str, radius: &str| {
+        let xml = format!(
+            "<svg viewBox='0 0 1000 1000' {aspect}><rect width='800' height='800' fill='red' {radius}/></svg>"
+        );
+        render(&with_svg_table(&svg_table(xml.as_bytes())), glyph(2))
+    };
+    let plain = document("", "").unwrap();
+    assert_eq!(plain.pixel_rgba(250, 150), Some([255, 0, 0, 255]));
+    let rect = document("preserveAspectRatio='none'", "rx='0' ry='0'").unwrap();
+    assert_eq!(rect.pixels, plain.pixels);
+    for result in [
+        document("", "rx='10'"),
+        document("preserveAspectRatio='xMidYMid meet'", ""),
+        document("width='0'", ""),
+    ] {
+        assert_eq!(result.unwrap_err().status, Status::Unsupported);
+    }
+}
+
+// Native positioned-page probes on antialiased edges. The tiny glyphs
+// expose both path conversion and intermediate resampling errors.
+#[test]
+fn fractional_color_glyph_edges_keep_the_native_sample_grid() {
+    let svg = font("svgfont.ttf");
+    for (id, size, x, y, expected) in [
+        (5, 14., 224, 187, [239, 247, 255, 255]),
+        (6, 14., 224, 189, [255, 232, 209, 255]),
+        (6, 17.5, 224, 187, [255, 211, 166, 255]),
+        (8, 24., 226, 182, [92, 92, 92, 255]),
+        (9, 24., 221, 186, [231, 234, 255, 255]),
+        (17, 14., 224, 187, [244, 246, 251, 255]),
+    ] {
+        let g = Glyph {
+            size,
+            advance: size,
+            line_height: size,
+            ..glyph(id)
+        };
+        assert_eq!(
+            render(&svg, g).unwrap().pixel_rgba(x, y),
+            Some(expected),
+            "SVG {id} at {size}"
+        );
+    }
+
+    let colr = font("colrv1.ttf");
+    for (id, x, expected) in [(24, 219, 127), (25, 231, 229)] {
+        let g = Glyph {
+            size: 14.,
+            advance: 14.,
+            line_height: 14.,
+            ..glyph(id)
+        };
+        assert_eq!(
+            render(&colr, g).unwrap().pixel_rgba(x, 194),
+            Some([255, expected, expected, 255])
+        );
+    }
+    let g = Glyph {
+        x: 220.45,
+        baseline: 200.55,
+        size: 23.25,
+        advance: 23.25,
+        line_height: 23.25,
+        flags: GLYPH_VERTICAL | GLYPH_SIDEWAYS,
+        color: 0x00aa_ff9f,
+        ..glyph(26)
+    };
+    let rotated = render(&colr, g).unwrap();
+    assert_eq!(rotated.pixel_rgba(220, 210), Some([255, 144, 144, 255]));
+    assert_eq!(rotated.pixel_rgba(238, 219), Some([255, 207, 207, 255]));
+}
+
 #[test]
 fn sbix_cbdt_strikes_bearings_and_rotation() {
     for file in ["bitmap.ttf", "cbdt.ttf"] {
@@ -208,6 +433,10 @@ fn sbix_cbdt_strikes_bearings_and_rotation() {
     assert_eq!(f.glyph_image(0, 9, 100.).unwrap_err().status, Status::Font);
     assert_eq!(f.glyph_image(0, 3, 100.).unwrap().unwrap().bitmap.width, 8);
     let f = font("cbdt.ttf");
+    // At 9 px the 10-ppem strike's six-pixel bearing rounds to -5.4
+    // only when the scale is retained until after multiplication.
+    let image = f.glyph_image(0, 2, 9.).unwrap().unwrap();
+    assert_eq!(image.top.to_bits(), (-5.4f32).to_bits());
     for id in 0..=10 {
         assert_eq!(
             f.glyph_image(0, id, 100.).unwrap().is_none(),
@@ -216,8 +445,43 @@ fn sbix_cbdt_strikes_bearings_and_rotation() {
     }
 }
 #[test]
+fn grayscale_cache_uses_character_size_and_skips_subunit_glyphs() {
+    let f = Arc::new(
+        FontSet::open(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../bindings/assets/NotoSans-Regular.ttf"),
+        )
+        .unwrap(),
+    );
+    let id = f.map_fallback(u32::from('A')).unwrap().1;
+    let at = |size| Glyph { size, ..glyph(id) };
+    let tiny = render(&f, at(1. / 128.)).unwrap();
+    assert!(tiny.pixels.iter().all(|&v| v == 255));
+    assert_eq!(f.cache_stats().glyph_requests, 0);
+    let glyphs = (0..512u16)
+        .map(|i| at(17. + f32::from(i) * 0.00001))
+        .collect();
+    let layout = page_with_glyphs(&f, glyphs);
+    render_page_color(&layout, None, 0).unwrap();
+    let stats = f.cache_stats();
+    assert_eq!(
+        (stats.glyph_requests, stats.glyph_hits, stats.glyph_misses),
+        (512, 511, 1)
+    );
+    render(&f, at(17. + 1. / 128.)).unwrap();
+    render(&f, at(1. / 64.)).unwrap();
+    assert_eq!(f.cache_stats().glyph_misses, 3);
+
+    let color = font("svgfont.ttf");
+    for size in [17., 17.001] {
+        render(&color, Glyph { size, ..glyph(2) }).unwrap();
+    }
+    assert_eq!(color.cache_stats().glyph_misses, 2);
+}
+#[test]
 fn colr_v0_layers_and_persistent_cache() {
     let f = font("color.ttf");
+    assert_eq!(f.color_info(0, 7).unwrap_err().status, Status::Limit);
     assert_eq!(f.color_palettes(0).unwrap(), (2, 3));
     let layers = f.color_layers(0, 2, 1, 0x00ff_0080).unwrap();
     assert_eq!(
@@ -256,6 +520,30 @@ fn colr_v0_layers_and_persistent_cache() {
         assert!(a.abs_diff(b) <= 1);
     }
 }
+#[test]
+fn invalid_glyphs_report_font_errors_before_falling_back_to_blank_ink() {
+    for (name, ids) in [
+        ("bitmap.ttf", &[8_u32][..]),
+        ("cbdt.ttf", &[1, 8, 9]),
+        ("emoji.ttf", &[1, 8, 9]),
+        ("color.ttf", &[8, 9]),
+        ("colrv1.ttf", &[48]),
+    ] {
+        let f = font(name);
+        for &id in ids {
+            let mut g = glyph(id);
+            g.size = 24.;
+            assert_eq!(
+                render(&f, g).unwrap_err().status,
+                Status::Font,
+                "{name} {id}"
+            );
+        }
+    }
+    let f = font("colrv1.ttf");
+    assert_eq!(f.color_info(0, 48).unwrap_err().status, Status::Font);
+}
+
 #[test]
 fn colr_v1_solid_gradients_transforms_and_composites() {
     let f = font("colrv1.ttf");
@@ -347,6 +635,175 @@ fn root_paint(data: &[u8], glyph: usize) -> usize {
 fn child(data: &[u8], paint: usize) -> usize {
     paint + be(data, paint + 1, 3)
 }
+
+#[test]
+fn a_symbol_only_pdf_font_still_accepts_explicit_glyph_ids() {
+    let face = [FontInput::from_vec(bytes("pdf-symbol.ttf"), 0)];
+    assert!(matches!(FontSet::create(&face), Err(e) if e.status == Status::Font));
+    let font = FontSet::create_glyphs(&face).unwrap();
+    assert!(!font.has_glyph(0, 0xf041));
+    assert_eq!(font.map_fallback(u32::from('A')), None);
+    let outline = font.glyph_outline(0, 2).unwrap();
+    assert_eq!(
+        outline.first().map(|segment| segment.verb),
+        Some(PathVerb::Move)
+    );
+}
+
+#[test]
+fn colr_v1_variable_translations_use_integral_design_units() {
+    let data = bytes("colrv1-var.ttf");
+    let at = root_paint(&data, 5);
+    assert_eq!(data[at], 15); // PaintVarTranslate, 200 units over weights 400..900.
+    for (weight, dx) in [
+        (401., 0_i16),
+        (402., 1),
+        (500., 40),
+        (700., 120),
+        (749., 140),
+    ] {
+        let mut fixed = data.clone();
+        fixed[at] = 14; // PaintTranslate. Keep the child offset and the original brush.
+        fixed[at + 4..at + 6].copy_from_slice(&dx.to_be_bytes());
+        let instance = |font| {
+            Arc::new(
+                FontSet::create_variable(
+                    &[FontInput::from_vec(font, 0)],
+                    &[FontCoordinate {
+                        font_index: 0,
+                        tag: u32::from_be_bytes(*b"wght"),
+                        value: weight,
+                    }],
+                )
+                .unwrap(),
+            )
+        };
+        let variable = instance(data.clone());
+        let expected = instance(fixed);
+        for size in [17.5, 64.] {
+            let g = Glyph {
+                size,
+                advance: size,
+                line_height: size,
+                x: 220.25,
+                baseline: 200.4,
+                ..glyph(5)
+            };
+            let actual = render(&variable, g).unwrap();
+            let reference = render(&expected, g).unwrap();
+            assert!(
+                actual.pixels == reference.pixels,
+                "weight {weight} at {size}px"
+            );
+        }
+    }
+}
+
+#[test]
+fn colr_v1_limits_paint_and_glyph_paths_independently() {
+    let status = |data: Vec<u8>, id: u32| {
+        let font = Arc::new(FontSet::create(&[FontInput::from_vec(data, 0)]).unwrap());
+        render(&font, glyph(id)).map(|_| ()).map_err(|e| e.status)
+    };
+    // Count the PaintGlyph and PaintSolid even when the interpreter folds
+    // the intervening identity transforms into a single glyph fill.
+    for (levels, expected) in [(64, Ok(())), (65, Err(Status::Limit))] {
+        let mut data = bytes("colrv1.ttf");
+        let root = root_paint(&data, 43);
+        data[root..root + 6].copy_from_slice(&[10, 0, 0, 8, 0, 2]);
+        let end = root + (levels - 1) * 8;
+        data[end..end + 5].copy_from_slice(&[2, 0, 0, 64, 0]);
+        assert_eq!(status(data, 43), expected, "{levels} paints");
+    }
+
+    // Leading transforms stay on the painter stack, instead of being
+    // collapsed into the fill. They share the same 64-paint budget.
+    for (count, expected) in [(33, Ok(())), (62, Ok(())), (63, Err(Status::Limit))] {
+        let mut data = bytes("colrv1.ttf");
+        let end = root_paint(&data, 43) + count * 8;
+        data[end..end + 11].copy_from_slice(&[10, 0, 0, 6, 0, 2, 2, 0, 0, 64, 0]);
+        assert_eq!(status(data, 43), expected, "{count} translations");
+    }
+
+    // PaintColrGlyph chain 14 -> 15 -> ... -> 29 -> 7 (solid glyph).
+    let mut data = bytes("colrv1.ttf");
+    for gid in 14_u8..=29 {
+        let at = root_paint(&data, usize::from(gid));
+        let next = if gid == 29 { 7 } else { gid + 1 };
+        data[at..at + 3].copy_from_slice(&[11, 0, next]);
+    }
+    assert_eq!(status(data.clone(), 15), Ok(()), "16 glyphs");
+    assert_eq!(status(data.clone(), 14), Err(Status::Limit), "17 glyphs");
+
+    // Both branches of a source-over composite share the same chain.
+    // Completing the backdrop must release all 15 nested glyphs.
+    let root = root_paint(&data, 43);
+    data[root..root + 11].copy_from_slice(&[32, 0, 0, 8, 3, 0, 0, 8, 11, 0, 16]);
+    assert_eq!(status(data, 43), Ok(()), "sibling branches");
+}
+
+#[test]
+fn colr_v1_linear_gradients_keep_the_encoded_axis_and_stops() {
+    let make = |data| Arc::new(FontSet::create(&[FontInput::from_vec(data, 0)]).unwrap());
+    let original = bytes("colrv1.ttf");
+    let paint = |id| child(&original, root_paint(&original, id));
+
+    // The normal third point is perpendicular to the axis in this glyph.
+    // Setting it to either endpoint must preserve the entire horizontal ramp.
+    let expected = render(&make(original.clone()), glyph(12)).unwrap();
+    let linear = paint(12);
+    for point in [linear + 8, linear + 12] {
+        let mut data = original.clone();
+        data[linear + 8..linear + 16].copy_from_slice(&[3, 32, 0, 0, 0, 0, 3, 32]);
+        data[point..point + 4].fill(0);
+        render(&make(data), glyph(12)).unwrap();
+    }
+    let mut data = original.clone();
+    data[linear + 8..linear + 16].fill(0);
+    assert_eq!(
+        render(&make(data), glyph(12)).unwrap_err().status,
+        Status::Font
+    );
+    for point in [linear + 4, linear + 8] {
+        let mut data = original.clone();
+        data.copy_within(point..point + 4, linear + 12);
+        let actual = render(&make(data), glyph(12)).unwrap();
+        assert!(
+            actual.pixels == expected.pixels,
+            "collinear point at {point}"
+        );
+    }
+
+    // A Pad color line with 256 coincident stops is exactly at the limit.
+    let line = child(&original, paint(46));
+    let mut data = original.clone();
+    assert_eq!(be(&data, line + 1, 2), 257);
+    data[line + 1..line + 3].copy_from_slice(&256_u16.to_be_bytes());
+    let start = line + 3;
+    for i in 0..256 {
+        data[start + i * 6..start + i * 6 + 2].fill(0);
+    }
+    let last = start + 255 * 6;
+    data[last + 2..last + 4].copy_from_slice(&1_u16.to_be_bytes());
+    sample(&make(data), 46, 250, 150, [0, 0, 255], 0);
+
+    // Two coincident colors still form a hard edge for Repeat and Reflect.
+    let line = child(&original, paint(16));
+    let red = [255, 0, 0];
+    let blue = [0, 0, 255];
+    for (extend, next) in [(1, red), (2, blue)] {
+        let mut data = original.clone();
+        data[line] = extend;
+        for offset in [line + 3, line + 9] {
+            data[offset..offset + 2].copy_from_slice(&0x2000_u16.to_be_bytes());
+        }
+        let f = make(data);
+        sample(&f, 16, 230, 150, red, 0);
+        sample(&f, 16, 250, 150, blue, 0);
+        sample(&f, 16, 270, 150, next, 0);
+    }
+}
+
 #[test]
 fn colr_v1_damaged_paint_graphs() {
     let original = bytes("colrv1.ttf");

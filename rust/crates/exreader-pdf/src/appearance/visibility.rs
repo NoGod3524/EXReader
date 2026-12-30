@@ -114,7 +114,7 @@ impl<'a, 'b> Layers<'a, 'b> {
             .and_then(Value::into_dict)
         {
             let mut props_changed = false;
-            for (_, v) in &mut props.entries {
+            for (_, v) in props.entries_mut() {
                 props_changed |= self.membership(doc, writer, v)?;
             }
             if props_changed {
@@ -126,7 +126,7 @@ impl<'a, 'b> Layers<'a, 'b> {
             let Some(items) = doc.dict_get(&resources, key)?.and_then(Value::into_dict) else {
                 continue;
             };
-            for (_, mut raw) in items.entries {
+            for (_, mut raw) in items.into_entries() {
                 check_cancelled(self.control)?;
                 if key == b"ExtGState" {
                     let Some(state) = doc.resolve(&raw)?.into_dict() else {

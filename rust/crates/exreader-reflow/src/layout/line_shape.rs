@@ -117,10 +117,17 @@ fn shape_run_with_metrics(
     Ok((shaped, kern))
 }
 
-/// Some fonts take back the width of a mark, which the SDK has already left
-/// out. Such marks do not pull the text behind them over their letter.
+/// Preserve signed movements within a positive-width cluster. Layered
+/// color glyphs may back up before painting, and a fitted vowel can have
+/// a small negative residual. Only undo advances that collapse the cluster.
 fn keep_pen(glyphs: &mut [crate::text::ShapedGlyph]) {
     for cluster in glyphs.chunk_by_mut(|a, b| a.start == b.start) {
+        if !cluster.iter().any(|g| g.advance_x < 0.)
+            || cluster.iter().map(|g| g.advance_x).sum::<f32>() > 0.
+        {
+            continue;
+        }
+        cluster[0].advance_x = cluster[0].advance_x.max(0.);
         let mut moved = 0.;
         for glyph in cluster.iter_mut().skip(1) {
             if glyph.advance_x > 0. {
@@ -506,7 +513,11 @@ impl FlowBuilder<'_> {
             }
             g.flags =
                 (g.flags & !(crate::text::GLYPH_MISSING | crate::text::GLYPH_HIDDEN)) | sg.flags;
-            g.advance = if upright { -sg.advance_y } else { sg.advance_x }.max(0.);
+            g.advance = if upright {
+                (-sg.advance_y).max(0.)
+            } else {
+                sg.advance_x
+            };
             if at > 0 {
                 item.break_ok = false;
                 if sg.flags & crate::text::GLYPH_SHAPED != 0 {
@@ -555,13 +566,38 @@ impl FlowBuilder<'_> {
         };
         let (left, right) = (cuts(start), cuts(end));
         let dash = self.shown_hyphen(items, start..end, wrapped, control)?;
-        if !left && !right && dash.is_none() {
+        // Measurement split upright text at every possible line break.
+        // Only the breaks inside the final line can take part in vertical
+        // kerning, ligatures and script-specific punctuation forms.
+        let rejoins = |run: &[PlacedGlyphItem]| {
+            run.windows(2).any(|pair| {
+                let (left, right) = (&pair[0], &pair[1]);
+                right.break_ok
+                    && upright(left)
+                    && (left.glyph.codepoint == 0xad
+                        || (upright(right) && font.uses_layout_tables(left.glyph.font_index)))
+            })
+        };
+        let rejoin = self.writing_mode.is_vertical() && rejoins(&items[start..end]);
+        if !left && !right && dash.is_none() && !rejoin {
             return Ok(None);
         }
         let shown = dash.is_some();
         let mut line = items[start..end].to_vec();
         if let (Some(dash), Some(last)) = (dash, line.last_mut()) {
             *last = dash;
+        }
+        if rejoin {
+            // X9 removes the soft hyphen from bidi resolution. Let it join
+            // the preceding run, just as it would without a potential break.
+            for i in 1..line.len() - 1 {
+                if line[i].glyph.codepoint == 0xad
+                    && upright(&line[i])
+                    && line[i].glyph.bidi_level == u32::MAX
+                {
+                    line[i].glyph.bidi_level = line[i - 1].glyph.bidi_level;
+                }
+            }
         }
         let mut result = Vec::with_capacity(line.len());
         let mut high = 0;
@@ -580,6 +616,7 @@ impl FlowBuilder<'_> {
                 joining(scalars(&items[start + high..])),
             ];
             let changed = shown
+                || (rejoin && rejoins(run))
                 || (left && low == 0)
                 || (right && high == line.len())
                 || (first.bidi_level & 1 == 1 && context != original);
@@ -631,6 +668,12 @@ mod tests {
             offset_y: 0.,
             flags: 0,
         };
+        let mut layers = [glyph(-0.25, 0.), glyph(-0.25, 0.), glyph(12., 0.)];
+        keep_pen(&mut layers);
+        assert_eq!(layers.map(|g| g.advance_x), [-0.25, -0.25, 12.]);
+        let mut vowel = [glyph(12., 0.), glyph(-0.5, -6.)];
+        keep_pen(&mut vowel);
+        assert_eq!(vowel.map(|g| g.advance_x), [12., -0.5]);
         let mut run = [
             glyph(12., 0.),
             glyph(-12., -10.),

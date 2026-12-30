@@ -5,7 +5,9 @@
 
 use exreader_core::document::{Document, DocumentInput, NodeKind};
 use exreader_core::error::{Control, Format, Status};
-use exreader_formats::chapter::{ChapterIndex, ChapterSource, SliceChapterSource};
+use exreader_formats::chapter::{
+    ChapterIndex, ChapterSource, ChapterTextReader, SliceChapterSource,
+};
 use exreader_formats::xml::parse_xml_chapter;
 
 fn snapshot(xml: &str) -> Document {
@@ -46,6 +48,136 @@ fn subtree_end_index(index: &ChapterIndex, node: usize) -> usize {
         }
     }
     index.node_count()
+}
+
+#[test]
+fn long_projection_reuses_the_decoded_node_until_the_workspace_shrinks() {
+    let raw = "甲乙  abc ".repeat(16000);
+    let xml = format!("<html><body><p>Prefix</p><p>{raw}</p><p>End</p></body></html>");
+    let index = index_xml(&xml, 1024);
+    let node = index.text_node_at(1024).unwrap();
+    let (start, end) = index.projected_range(node).unwrap();
+    let open = || -> exreader_core::error::Result<Box<dyn ChapterSource>> {
+        Ok(Box::new(SliceChapterSource::new(xml.as_bytes(), 1024)))
+    };
+    let mut reader = ChapterTextReader::new(1024, 1024 * 1024).unwrap();
+    let first = reader
+        .projected_slice(&index, node, start..start + 6, open, None)
+        .unwrap();
+    assert_eq!(first, "甲乙");
+    let stats = reader.stats();
+    // Only the projection remains in the reader. The caller owns the source,
+    // chapter index and returned slice separately.
+    assert_eq!(stats.retained, end - start);
+    // Plain UTF-8 projects directly from the source window without copying
+    // another complete decoded node.
+    assert_eq!(stats.peak, raw.len() + stats.retained);
+
+    // Enough for the cached result and a slice, too little to decode it again.
+    reader.set_workspace(stats.retained + 16).unwrap();
+    for (range, expected) in [
+        (end - 3..end, "abc"),
+        (start..start + 5, "甲"),
+        (start + 1..start + 6, ""),
+        (start + 6..start + 10, " abc"),
+    ] {
+        let part = reader
+            .projected_slice(&index, node, range, open, None)
+            .unwrap();
+        assert_eq!(part, expected);
+    }
+    let stop = Control::with_cancel(&|| true);
+    let err = reader
+        .projected_slice(&index, node, start..start + 6, open, Some(&stop))
+        .unwrap_err();
+    assert_eq!(err.status, Status::Cancelled);
+    let err = reader
+        .projected_slice(&index, node, start - 1..end, open, None)
+        .unwrap_err();
+    assert_eq!(err.status, Status::Argument);
+    reader.set_workspace(8192).unwrap();
+    assert_eq!(reader.stats().retained, 0);
+    let next = index.text_node_at(index.text_size() - 1).unwrap();
+    let no_reopen = || -> exreader_core::error::Result<Box<dyn ChapterSource>> {
+        panic!("The next node should use the same decoder")
+    };
+    let last = reader.text(&index, next, true, no_reopen, None).unwrap();
+    assert_eq!(last, "End");
+    let err = reader
+        .projected_slice(&index, node, start..start + 6, open, None)
+        .unwrap_err();
+    assert_eq!(err.status, Status::Limit);
+    reader.set_workspace(1024 * 1024).unwrap();
+    let replay = reader
+        .projected_slice(&index, node, start..start + 6, open, None)
+        .unwrap();
+    assert_eq!(replay, first);
+}
+
+#[test]
+fn long_projection_preserves_prefetched_xml_and_releases_its_prefix() {
+    let body = "ab  cd ".repeat(32768);
+    let xml = format!("<html><body><p>First</p><p>{body}</p><p>Last</p></body></html>");
+    let index = index_xml(&xml, 4096);
+    let first = index.text_node_at(0).unwrap();
+    let middle = index.text_node_at(100).unwrap();
+    let last = index.text_node_at(index.text_size() - 1).unwrap();
+    let open = || -> exreader_core::error::Result<Box<dyn ChapterSource>> {
+        Ok(Box::new(SliceChapterSource::new(xml.as_bytes(), 4096)))
+    };
+    let mut reader = ChapterTextReader::new(4 * 1024 * 1024, 8 * 1024 * 1024).unwrap();
+    let part = reader
+        .projected_slice(&index, first, 0..2, open, None)
+        .unwrap();
+    assert_eq!(part, "Fi");
+    // A short run keeps its large read-ahead buffer in place.
+    let window = xml.len() - index.source_range(first).unwrap().0;
+    assert_eq!(reader.stats().retained, window + "First".len());
+
+    let (start, end) = index.projected_range(middle).unwrap();
+    let part = reader
+        .projected_slice(&index, middle, start..start + 5, open, None)
+        .unwrap();
+    assert_eq!(part, "ab cd");
+    let tail = xml.len() - index.source_range(middle).unwrap().1;
+    let stats = reader.stats();
+    assert_eq!(stats.retained, end - start + tail);
+    assert_eq!(stats.peak, window + stats.retained);
+    assert_eq!(reader.text(&index, last, true, open, None).unwrap(), "Last");
+    assert_eq!(reader.stats().loaded, 1);
+    assert_eq!(
+        reader.text(&index, middle, false, open, None).unwrap(),
+        body
+    );
+    assert_eq!(reader.stats().loaded, 2);
+}
+
+#[test]
+fn tightened_budget_keeps_a_node_that_straddles_the_prefetched_tail() {
+    const KIB: usize = 1024;
+    let first = "A".repeat(48 * KIB);
+    let next = "B".repeat(2 * KIB);
+    // Place the next node 1 KiB before the end of a 64 KiB window.
+    let gap = "x".repeat(15 * KIB - "</p><!----><p>".len());
+    let rest = "C".repeat(70 * KIB);
+    let xml =
+        format!("<html><body><p>{first}</p><!--{gap}--><p>{next}</p><p>{rest}</p></body></html>");
+    let index = index_xml(&xml, 4096);
+    let a = index.text_node_at(0).unwrap();
+    let b = index.text_node_at(first.len() + 1).unwrap();
+    let open = || -> exreader_core::error::Result<Box<dyn ChapterSource>> {
+        Ok(Box::new(SliceChapterSource::new(xml.as_bytes(), 4096)))
+    };
+    let mut reader = ChapterTextReader::new(64 * KIB, 256 * KIB).unwrap();
+    let part = reader.projected_slice(&index, a, 0..2, open, None).unwrap();
+    assert_eq!(part, "AA");
+    assert_eq!(reader.stats().retained, 64 * KIB);
+    // With 16 KiB still prefetched, at most 56 KiB can be allocated while
+    // copying the overlap. The 2 KiB text node must still be read in full.
+    reader.set_workspace(72 * KIB).unwrap();
+    assert_eq!(reader.text(&index, b, true, open, None).unwrap(), next);
+    assert_eq!(reader.stats().retained, 56 * KIB);
+    assert_eq!(reader.stats().loaded, 2);
 }
 
 #[test]

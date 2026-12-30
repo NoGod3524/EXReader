@@ -1657,8 +1657,9 @@ impl FlowSource for TxtFlowSource {
         None
     }
 
-    fn raw_text(&self, node: usize) -> Option<String> {
-        (node >= 2 && !(node - 2).is_multiple_of(2)).then(|| self.paragraph_text(node, None))
+    fn raw_text(&self, node: usize) -> Option<std::borrow::Cow<'_, str>> {
+        (node >= 2 && !(node - 2).is_multiple_of(2))
+            .then(|| std::borrow::Cow::Owned(self.paragraph_text(node, None)))
     }
 
     fn text_slice_controlled(

@@ -104,6 +104,75 @@ fn valid_indices_must_not_be_replaced_when_the_target_is_invalid() {
     }
 }
 
+/// Two versions of page 6 live in the same container. Only the xref slot
+/// tells the reader which page width to use.
+fn indexed_pages(slot: u16, extends: u32) -> Vec<u8> {
+    use std::io::Write;
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for body in [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 1 /Kids [6 0 R] >>",
+        "<< /Length 0 >>\nstream\n\nendstream",
+    ] {
+        offsets.push(pdf.len());
+        writeln!(pdf, "{} 0 obj\n{body}\nendobj", offsets.len()).unwrap();
+    }
+    let page = |w| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} 64] >>\n");
+    let first = page(60);
+    let header = format!("6 0 6 {} ", first.len());
+    let contents = format!("{header}{first}{}", page(68));
+    offsets.push(pdf.len());
+    writeln!(pdf,
+        "4 0 obj\n<< /Type /ObjStm /N 2 /First {} /Extends {extends} 0 R /Length {} >>\nstream\n{contents}endstream\nendobj",
+        header.len(), contents.len()).unwrap();
+    let xref = pdf.len();
+    offsets.push(xref);
+    writeln!(
+        pdf,
+        "5 0 obj\n<< /Type /XRef /Root 1 0 R /Size 7 /W [1 4 2] /Length 49 >>\nstream"
+    )
+    .unwrap();
+    pdf.extend_from_slice(&[0, 0, 0, 0, 0, 255, 255]);
+    for offset in offsets {
+        pdf.push(1);
+        pdf.extend_from_slice(&u32::try_from(offset).unwrap().to_be_bytes());
+        pdf.extend_from_slice(&[0, 0]);
+    }
+    pdf.extend_from_slice(&[2, 0, 0, 0, 4]);
+    pdf.extend_from_slice(&slot.to_be_bytes());
+    writeln!(pdf, "\nendstream\nendobj\nstartxref\n{xref}\n%%EOF").unwrap();
+    pdf
+}
+
+#[test]
+fn only_readers_with_a_valid_slot_can_open_duplicate_members() {
+    use exreader_core::source::MemorySource;
+    use exreader_pdf::{PdfSourceDocument, PdfSourceOptions};
+    use std::sync::Arc;
+    let opts = PdfOpenOptions::default();
+    for (slot, width) in [(0, 60.), (1, 68.)] {
+        let data = indexed_pages(slot, 3);
+        let doc = PdfDocument::open_reader_memory(&data, &opts, None).unwrap();
+        assert_eq!(doc.page_at(0).unwrap().geometry.bounds[2], width);
+        assert!(PdfDocument::open_memory(&data, &opts, None).is_err());
+        let ranged = PdfSourceDocument::open_reader(
+            Arc::new(MemorySource::from_vec(data)),
+            "",
+            &opts,
+            PdfSourceOptions::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(ranged.page_at(0).unwrap().geometry.bounds[2], width);
+    }
+    for (slot, extends) in [(2, 3), (0, 2)] {
+        let raw = indexed_pages(slot, extends);
+        let err = PdfDocument::open_reader_memory(&raw, &opts, None).unwrap_err();
+        assert_eq!(err.status, Status::Format);
+    }
+}
+
 #[test]
 fn damaged_index_can_recover_without_making_the_source_editable() {
     for name in [

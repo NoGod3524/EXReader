@@ -39,7 +39,13 @@ pub(crate) fn info(doc: &mut EditDocument<'_>) -> Vec<(Vec<u8>, Vec<u8>)> {
 }
 
 pub(crate) fn structure(data: &[u8], control: Option<&Control<'_>>) -> Result<Summary> {
-    let mut doc = EditDocument::open(data)?;
+    structure_from(EditDocument::open(data)?, control)
+}
+
+pub(crate) fn structure_from(
+    mut doc: EditDocument<'_>,
+    control: Option<&Control<'_>>,
+) -> Result<Summary> {
     doc.validate_root()?;
     if doc.is_encrypted() {
         let encryption = doc
@@ -123,7 +129,7 @@ pub(crate) fn structure(data: &[u8], control: Option<&Control<'_>>) -> Result<Su
     let pages = catalog
         .get(b"Pages")
         .ok_or_else(|| Error::format("PDF Root lacks Pages"))?;
-    let mut todo = vec![(pages.clone(), None, 0usize, false)];
+    let mut todo = vec![(EditDocument::reference_id(pages), None, 0usize, false)];
     let mut seen = HashSet::new();
     let mut counts = vec![0usize; 129];
     while let Some((raw, parent, depth, has_media)) = todo.pop() {
@@ -131,13 +137,12 @@ pub(crate) fn structure(data: &[u8], control: Option<&Control<'_>>) -> Result<Su
         if depth >= 128 || seen.len() >= Limits::MAX_NODES {
             return Err(Error::limit("PDF page tree exceeds limit"));
         }
-        let id = EditDocument::reference_id(&raw)
-            .ok_or_else(|| Error::format("Direct PDF page tree node"))?;
+        let id = raw.ok_or_else(|| Error::format("Direct PDF page tree node"))?;
         if !seen.insert(id) {
             return Err(Error::format("Repeated or cyclic PDF page tree node"));
         }
         let node = doc
-            .resolve(&raw)?
+            .resolve(&PdfValue::reference(id.0, id.1))?
             .into_dict()
             .ok_or_else(|| Error::format("Invalid PDF page tree node"))?;
         if node.get(b"Parent").and_then(EditDocument::reference_id) != parent {
@@ -148,7 +153,7 @@ pub(crate) fn structure(data: &[u8], control: Option<&Control<'_>>) -> Result<Su
             Some(b"Page") if depth != 0 && media => 1,
             Some(b"Pages") => {
                 let children = doc
-                    .dict_get(&node, b"Kids")?
+                    .dict_value(&node, b"Kids")?
                     .ok_or_else(|| Error::format("Missing PDF Kids"))?;
                 let kids = children
                     .as_array()
@@ -171,7 +176,7 @@ pub(crate) fn structure(data: &[u8], control: Option<&Control<'_>>) -> Result<Su
                 todo.extend(
                     kids.iter()
                         .rev()
-                        .map(|kid| (kid.clone(), Some(id), depth + 1, media)),
+                        .map(|kid| (EditDocument::reference_id(kid), Some(id), depth + 1, media)),
                 );
                 count
             }
@@ -199,7 +204,7 @@ pub(crate) fn structure(data: &[u8], control: Option<&Control<'_>>) -> Result<Su
 fn validate_attributes(doc: &mut EditDocument<'_>, node: &PdfDict) -> Result<bool> {
     let mut media = false;
     for key in [b"MediaBox".as_slice(), b"CropBox"] {
-        if let Some(value) = doc.dict_get(node, key)? {
+        if let Some(value) = doc.dict_value(node, key)? {
             let coords = value
                 .as_array()
                 .filter(|a| a.len() == 4)
@@ -207,7 +212,7 @@ fn validate_attributes(doc: &mut EditDocument<'_>, node: &PdfDict) -> Result<boo
             let mut values = [0.; 4];
             for (dst, v) in values.iter_mut().zip(coords) {
                 *dst = doc
-                    .resolve(v)?
+                    .resolved(v)?
                     .as_number()
                     .filter(|n| n.abs() <= Limits::MAX_COORD)
                     .ok_or_else(|| Error::format("Invalid PDF box coordinate"))?;

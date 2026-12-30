@@ -4,6 +4,54 @@
 //! Floats, tables beside them and table cells keep their own cursor, so each
 //! continues on the next page without cropping lines at a shared cut.
 use super::*;
+use std::cell::{OnceCell, RefCell};
+use std::rc::Rc;
+
+/// A definite block's trial starts with a fresh frame and no floats. Its
+/// source, styles and font configuration stay fixed within the page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DefiniteCheck {
+    node: usize,
+    inline: u32,
+    block: u32,
+    mode: WritingMode,
+    float_depth: usize,
+    context_depth: usize,
+    overflow: bool,
+}
+
+/// Keep only recent successes. Nested column sizing and row placement can
+/// otherwise validate the same descendants a second time at every level.
+type RecentChecks = RefCell<[Option<DefiniteCheck>; 16]>;
+
+struct TrialCell {
+    key: DefiniteCheck,
+    fragment: Fragment,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct DefiniteChecks {
+    widths: OnceCell<Rc<RecentChecks>>,
+    // Set on a temporary validation builder and its descendants only.
+    cell: Option<Rc<RefCell<Option<TrialCell>>>>,
+}
+
+impl DefiniteChecks {
+    // The array and the two reference counters occupy one allocation.
+    const BYTES: usize = size_of::<RecentChecks>() + 2 * size_of::<usize>();
+
+    pub(super) fn bytes(&self) -> usize {
+        self.widths.get().map_or(0, |_| Self::BYTES)
+            + self.cell.as_ref().map_or(0, |entry| {
+                size_of::<RefCell<Option<TrialCell>>>()
+                    + 2 * size_of::<usize>()
+                    + entry
+                        .borrow()
+                        .as_ref()
+                        .map_or(0, |c| c.fragment.layout.memory_size())
+            })
+    }
+}
 
 /// The root block of a local context. Its margins and assigned inline size
 /// belong to the context which places it.
@@ -51,6 +99,14 @@ impl Fragment {
             baseline: extent.baseline,
         }
     }
+}
+
+/// A split cell can postpone a float together with its pending line.
+/// Report that retry separately from other reasons to advance a page.
+pub(super) enum Probe<'a> {
+    Normal,
+    DeferTallRows,
+    SplitCell(&'a mut bool),
 }
 
 /// A laid out fragment with the cursor behind it.
@@ -248,11 +304,11 @@ impl FlowBuilder<'_> {
         source: Option<&Arc<FlowCheckpoint>>,
         budget: f32,
         bottom: f32,
-        defer_tall_rows: bool,
+        probe: Probe<'_>,
         control: Option<&Control<'_>>,
     ) -> Result<Option<Slice>> {
         let outer = std::mem::replace(&mut self.cursor_block, y);
-        let slice = self.flow_fragment(unit, source, budget, bottom, defer_tall_rows, control);
+        let slice = self.flow_fragment(unit, source, budget, bottom, probe, control);
         self.cursor_block = outer;
         slice
     }
@@ -263,7 +319,7 @@ impl FlowBuilder<'_> {
         source: Option<&Arc<FlowCheckpoint>>,
         budget: f32,
         bottom: f32,
-        defer_tall_rows: bool,
+        probe: Probe<'_>,
         control: Option<&Control<'_>>,
     ) -> Result<Option<Slice>> {
         let vertical = self.writing_mode.is_vertical();
@@ -286,7 +342,7 @@ impl FlowBuilder<'_> {
             sub.streaming = true;
             sub.stream_started = true;
             sub.allow_breaks = self.allow_breaks;
-            sub.defer_tall_rows = defer_tall_rows;
+            sub.defer_tall_rows = matches!(probe, Probe::DeferTallRows);
             sub.page_reference = self.block_reference();
             if let Some(source) = source {
                 let assets = sub.page_images.take();
@@ -302,6 +358,13 @@ impl FlowBuilder<'_> {
             let page = match sub.advance_page(control) {
                 Ok(page) => page,
                 Err(_) if sub.unfit => return Ok(None),
+                Err(error) if sub.unfit_float && sub.postponable => {
+                    if let Probe::SplitCell(postponed) = probe {
+                        *postponed = true;
+                        return Ok(None);
+                    }
+                    return Err(error);
+                }
                 Err(error) => return Err(error),
             };
             let finished = sub.final_emitted;
@@ -332,16 +395,143 @@ impl FlowBuilder<'_> {
         Ok(None)
     }
 
+    fn check_key(&self, node: usize, width: f32) -> DefiniteCheck {
+        DefiniteCheck {
+            node,
+            inline: width.to_bits(),
+            block: self.flow_room().to_bits(),
+            mode: self.writing_mode,
+            float_depth: self.float_depth,
+            context_depth: self.context_depth,
+            overflow: self.table_float_overflow(),
+        }
+    }
+
+    /// A definite inline size ends intrinsic measurement. Its descendants
+    /// are laid out against that size before the next column is visited.
+    /// Discard their positions since the final grid can still shrink the cell.
+    pub(super) fn measure_definite(
+        &self,
+        node: usize,
+        width: f32,
+        style: &ComputedStyle,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        if self.source.first_child(node).is_none() {
+            return Ok(());
+        }
+        check_cancelled(control)?;
+        let block = self.flow_room().max(1.);
+        let key = self.check_key(node, width);
+        let checks = self.definite_checks_for_page()?;
+        if checks.is_some_and(|checks| checks.borrow().contains(&Some(key))) {
+            return Ok(());
+        }
+        let mut config = self.config.clone();
+        config.page.margin = 0.;
+        (config.page.width, config.page.height) = if self.writing_mode.is_vertical() {
+            (block, width)
+        } else {
+            (width, block)
+        };
+        let mut sub = self.sub_builder(config, self.writing_mode);
+        sub.origin_x = 0.;
+        sub.streaming = true;
+        sub.stream_started = true;
+        sub.float_depth = self.float_depth + 1;
+        sub.root = Some(Root::context());
+        // Share at most one unbroken cell during this width trial only.
+        // A parent's trial often places exactly the cell its child just
+        // measured. Paged placement always rebuilds its own continuation.
+        if checks.is_some() && control.is_none() && self.source.has_resident_text() {
+            sub.definite_checks.cell.get_or_insert_with(Rc::default);
+        }
+        let mut st = style.clone();
+        // The box itself participated in the intrinsic flow as a block.
+        st.float_side = FloatSide::None;
+        sub.frames.push(FlowFrame::new(node, 0., width, st));
+        sub.advance_page(control)?;
+        if let Some(checks) = checks {
+            let mut recent = checks.borrow_mut();
+            recent.rotate_right(1);
+            recent[0] = Some(key);
+        }
+        Ok(())
+    }
+
+    fn definite_checks_for_page(&self) -> Result<Option<&RecentChecks>> {
+        // User callbacks can produce a different result on a subsequent call.
+        if self.config.decode_image.is_some()
+            || self
+                .config
+                .hyphenator
+                .as_ref()
+                .is_some_and(|h| !h.native_patterns())
+        {
+            return Ok(None);
+        }
+        if let Some(checks) = self.definite_checks.widths.get() {
+            return Ok(Some(checks));
+        }
+        let live = self.continuation_bytes() + DefiniteChecks::BYTES;
+        if let Err(error) = self.source.check_workspace(live, 0) {
+            // An optional shortcut must not block an otherwise valid probe.
+            if error.status == exreader_core::error::Status::Limit {
+                return Ok(None);
+            }
+            return Err(error);
+        }
+        Ok(Some(self.definite_checks.widths.get_or_init(Rc::default)))
+    }
+
     /// Lay out a whole local context without page breaks.
     pub(super) fn flow_unit(
         &mut self,
         unit: Unit,
         control: Option<&Control<'_>>,
     ) -> Result<Option<Fragment>> {
+        // A complete cell starts without a cursor. Limit reuse to the
+        // ordinary grid, where the inline size is also the padding basis.
+        let trial = self
+            .definite_checks
+            .cell
+            .as_ref()
+            .filter(|_| {
+                !self.allow_breaks
+                    && unit.fixed.is_none()
+                    && unit.borders.is_none()
+                    && unit.inline.to_bits() == unit.basis.to_bits()
+            })
+            .map(|cell| (cell, self.check_key(unit.node, unit.inline)));
+        if let Some((cell, key)) = trial
+            && let Some(hit) = cell.borrow().as_ref()
+            && hit.key == key
+        {
+            return Ok(Some(hit.fragment.clone()));
+        }
         let paged = std::mem::replace(&mut self.allow_breaks, false);
-        let slice = self.flow_fragment(unit, None, self.flow_room(), 0., false, control);
+        let slice = self.flow_fragment(unit, None, self.flow_room(), 0., Probe::Normal, control);
         self.allow_breaks = paged;
-        Ok(slice?.and_then(|slice| slice.fragment))
+        let mut fragment = slice?.and_then(|slice| slice.fragment);
+        if let (Some((cell, key)), Some(measured)) = (trial, &mut fragment)
+            && measured.layout.paints.is_empty()
+        {
+            // A trial reads only line and box geometry. Discard its ink
+            // before pasting the cell into every enclosing trial table.
+            // Keep the lines, baselines, offsets and semantic ranges.
+            measured.layout.glyphs = Vec::new();
+            for line in &mut measured.layout.lines {
+                line.glyph_start = 0;
+                line.glyph_count = 0;
+            }
+            if measured.layout.memory_size() <= 512 * 1024 {
+                *cell.borrow_mut() = Some(TrialCell {
+                    key,
+                    fragment: measured.clone(),
+                });
+            }
+        }
+        Ok(fragment)
     }
 
     /// Close the root block. Its floats and declared extent can need further
@@ -585,6 +775,7 @@ impl FlowFrame {
             batch_before: [None; 2],
             batch_han: [false; 2],
             batch_held: false,
+            deferred_table_float: false,
         }
     }
 }

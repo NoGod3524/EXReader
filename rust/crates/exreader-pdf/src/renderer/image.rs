@@ -12,12 +12,13 @@ mod runs;
 mod scan;
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use exreader_core::bitmap::{Bitmap, PixelFormat};
 use exreader_core::error::{Control, Error, Limits, Result, Status, check_cancelled};
 use hayro_syntax::Filter;
 use hayro_syntax::object::stream::ImageDecodeParams;
-use hayro_syntax::object::{Array, Dict, Object, Stream};
+use hayro_syntax::object::{Array, Dict, Number, Object, ObjectIdentifier, Stream};
 
 use super::ccitt::{self, CcittParams};
 use super::color::{ColorSpace, EvaluatedColor, RenderingIntent, rgb_to_gray_srgb};
@@ -38,14 +39,15 @@ type Painting = (
     hayro_syntax::object::ObjectIdentifier,
     usize,
     [u64; 2],
-    [bool; 5],
+    ([u32; 2], bool),
+    [bool; 7],
     u8,
 );
 
 /// Decoded images of a page, the oldest one first in `order`.
 #[derive(Default)]
 pub(crate) struct Repeated {
-    found: HashMap<Painting, Decoded>,
+    found: HashMap<Painting, Arc<Decoded>>,
     order: VecDeque<Painting>,
     bytes: usize,
 }
@@ -58,32 +60,135 @@ impl Decoded {
     }
 }
 
-/// A picture is often painted many times on one page. Decode it once.
+/// The decoder may downsample by the original CTM size even when a
+/// shared scan grid supplies a different final placement matrix.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RgbImage {
+    pub(crate) source: ObjectIdentifier,
+    pub(crate) mask: Option<ObjectIdentifier>,
+    pub(crate) matte: Option<[u64; 3]>,
+    pub(crate) interpolate: bool,
+    pub(crate) size: [u64; 2],
+    pub(crate) intent: u8,
+    pub(crate) tile: bool,
+    pub(crate) reduce_masks: bool,
+}
+
+fn plain_samples(stream: &Stream<'_>, width: usize, height: usize, color: &[u8]) -> bool {
+    let dict = stream.dict();
+    width.max(height) <= 8192
+        && (1..PREVIEW_PIXELS).contains(&(width * height))
+        && stream.obj_id().obj_number != 0
+        && dict.get::<u32>(b"BitsPerComponent") == Some(8)
+        && matches!(dict.get::<Object<'_>>(b"ColorSpace"), Some(Object::Name(name)) if name.as_ref() == color)
+        && !dict.contains_key(b"ImageMask")
+        && !dict.contains_key(b"Mask")
+        && !dict.contains_key(b"Decode")
+}
+
+/// A direct, full-resolution RGB XObject has no paint-dependent colors,
+/// evaluated color functions, reduced scans or per-page decompression
+/// charges. A resource dictionary can still override /DeviceRGB.
+pub(super) fn reusable_rgb(
+    stream: &Stream<'_>,
+    resources: &Dict<'_>,
+    target: &Target,
+    width: usize,
+    height: usize,
+) -> Option<RgbImage> {
+    let dict = stream.dict();
+    if target.inks
+        || target.gray
+        || target.uncolored
+        || !plain_samples(stream, width, height, b"DeviceRGB")
+        || !matches!(
+            stream.filters().as_slice(),
+            [] | [Filter::FlateDecode | Filter::DctDecode]
+        )
+        || resources
+            .get::<Dict<'_>>(b"ColorSpace")
+            .is_some_and(|d| d.contains_key(b"DefaultRGB"))
+    {
+        return None;
+    }
+    let (mask, matte) = if dict.contains_key(b"SMask") {
+        let Object::Stream(soft) = dict.get::<Object<'_>>(b"SMask")? else {
+            return None;
+        };
+        let m = soft.dict();
+        let w = m.get::<u32>(b"Width")? as usize;
+        let h = m.get::<u32>(b"Height")? as usize;
+        if !plain_samples(&soft, w, h, b"DeviceGray")
+            || !matches!(soft.filters().as_slice(), [] | [Filter::FlateDecode])
+            || m.contains_key(b"SMask")
+            || !matches!(
+                m.get::<Object<'_>>(b"Interpolate"),
+                None | Some(Object::Boolean(false))
+            )
+        {
+            return None;
+        }
+        // A matte is reversed before resampling. Each mask texel must
+        // have a corresponding RGB texel in the original source grid.
+        let matte = if m.contains_key(b"Matte") {
+            let colors = m.get::<[f64; 3]>(b"Matte")?;
+            if (w, h) != (width, height) || colors.iter().any(|v| !(0.0..=1.0).contains(v)) {
+                return None;
+            }
+            Some(colors.map(f64::to_bits))
+        } else {
+            None
+        };
+        (Some(soft.obj_id()), matte)
+    } else {
+        (None, None)
+    };
+    Some(RgbImage {
+        source: stream.obj_id(),
+        mask,
+        matte,
+        interpolate: dict.get::<bool>(b"Interpolate").unwrap_or(false),
+        size: target.size.map(f64::to_bits),
+        intent: target.intent as u8,
+        tile: target.tile,
+        reduce_masks: target.reduce_masks,
+    })
+}
+
+/// A picture is often painted many times on one page. Share the decoded
+/// image with the device so cache inserts and hits never copy its planes.
 pub(crate) fn decode_repeated(
     stream: &Stream<'_>,
     resources: &Dict<'_>,
     target: Target,
     budget: &mut EvalBudget<'_>,
     control: Option<&Control<'_>>,
-) -> Result<Option<Decoded>> {
+) -> Result<Option<Arc<Decoded>>> {
+    // A bilevel image or its soft mask may switch to area reduction
+    // when a new placement aligns to the pixel grid. Equal CTM lengths
+    // alone cannot distinguish a rotation or a rounded endpoint.
+    let (grid, placement) = scan::grid(target.matrix);
     let painting = (
         stream.obj_id(),
         resources.data().as_ptr() as usize,
         target.size.map(f64::to_bits),
+        (grid, placement.is_some()),
         [
             target.inks,
             target.gray,
             target.uncolored,
             target.tile,
+            target.native_reader,
+            target.display_preview,
             target.reduce_masks,
         ],
         target.intent as u8,
     );
     if let Some(found) = budget.repeated.found.get(&painting) {
         check_cancelled(control)?;
-        return Ok(Some(found.clone()));
+        return Ok(Some(Arc::clone(found)));
     }
-    let decoded = decode(stream, false, resources, target, budget, control)?;
+    let decoded = decode(stream, false, resources, target, budget, control)?.map(Arc::new);
     // A placed result depends on the matrix, and a stencil on its fill color.
     if let Some(image) = &decoded
         && image.scan_matrix.is_none()
@@ -100,14 +205,13 @@ pub(crate) fn decode_repeated(
             }
             kept.bytes += size;
             kept.order.push_back(painting);
-            kept.found.insert(painting, image.clone());
+            kept.found.insert(painting, Arc::clone(image));
         }
     }
     Ok(decoded)
 }
 
 /// A decoded image ready for a drawing device.
-#[derive(Clone)]
 pub(crate) struct Decoded {
     pub layer: PdfImageLayer,
     /// Device placement for samples already integrated on a page pixel grid.
@@ -135,6 +239,11 @@ pub(crate) struct Target {
     pub size: [f64; 2],
     pub matrix: [f64; 6],
     pub tile: bool,
+    /// Match the native reader's image validation and recovery rules.
+    pub native_reader: bool,
+    /// Small on-screen images, including inline pictures, use the
+    /// native display preview's color rules independently of mask reduction.
+    pub display_preview: bool,
     pub reduce_masks: bool,
 }
 
@@ -152,6 +261,15 @@ struct Header {
     interpolate: bool,
 }
 
+/// Only opaque DeviceRGB samples with an identity /Decode can go
+/// straight to the canvas format. Other colors keep source components.
+#[derive(Clone, Copy)]
+enum SampleMode {
+    Components,
+    Indexed,
+    OpaqueRgb,
+}
+
 struct Samples<'d> {
     data: Cow<'d, [u8]>,
     width: u32,
@@ -164,7 +282,11 @@ struct Samples<'d> {
 impl Samples<'_> {
     /// Expand identity-decoded DeviceRGB without constructing a color hash
     /// table. Keep the generic conversion's cancellation cadence and stride.
-    fn opaque_rgb(&self, control: Option<&Control<'_>>) -> Result<Vec<u8>> {
+    fn opaque_rgb(
+        &self,
+        matte: Option<(&[f64], &[u8])>,
+        control: Option<&Control<'_>>,
+    ) -> Result<Vec<u8>> {
         let width = self.width as usize;
         let mut rgba = vec![0; width * self.height as usize * 4];
         for (y, out) in rgba.chunks_exact_mut(width * 4).enumerate() {
@@ -172,13 +294,40 @@ impl Samples<'_> {
                 check_cancelled(control)?;
             }
             let start = y * self.stride;
-            let row = &self.data[start..start + width * 3];
-            for (src, dst) in row
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .zip(out.as_chunks_mut::<4>().0)
-            {
+            let row = self.data[start..start + width * 3].as_chunks::<3>().0;
+            let pixels = out.as_chunks_mut::<4>().0;
+            if let Some((colors, mask)) = matte {
+                // Removing a matte leaves its own color unchanged at
+                // every opacity. Verify the exact decoded values before
+                // bypassing the divisions for a constant source row.
+                let first = row[0];
+                if colors
+                    .iter()
+                    .zip(first)
+                    .all(|(&matte, value)| matte.to_bits() == (f64::from(value) / 255.).to_bits())
+                    && row.iter().all(|&rgb| rgb == first)
+                {
+                    pixels.fill([first[0], first[1], first[2], 255]);
+                    continue;
+                }
+                let weights = &mask[y * width..(y + 1) * width];
+                if weights.iter().any(|&a| a != 0 && a != 255) {
+                    for ((src, dst), &weight) in row.iter().zip(pixels).zip(weights) {
+                        *dst = [src[0], src[1], src[2], 255];
+                        if weight != 0 && weight != 255 {
+                            // Preserve the two original divisions, including
+                            // their rounding at half-byte boundaries.
+                            let alpha = f64::from(weight) / 255.;
+                            for i in 0..3 {
+                                let value = f64::from(src[i]) / 255.;
+                                dst[i] = byte(colors[i] + (value - colors[i]) / alpha);
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+            for (src, dst) in row.iter().zip(pixels) {
                 *dst = [src[0], src[1], src[2], 255];
             }
         }
@@ -306,8 +455,8 @@ impl<'s, 'a> Source<'s, 'a> {
     }
 
     /// Keep null entries so a predictor is applied to its own filter and
-    /// the CCITT parameters still belong to the final stage.
-    fn fax_params(&self, count: usize) -> Result<Vec<Option<Dict<'a>>>> {
+    /// the codec parameters still belong to the final stage.
+    fn codec_params(&self, count: usize) -> Result<Vec<Option<Dict<'a>>>> {
         if count > 16 {
             return Err(Error::unsupported("Too many PDF image filters"));
         }
@@ -336,14 +485,17 @@ impl<'s, 'a> Source<'s, 'a> {
         }
     }
 
+    /// Return the sample plane, optional intrinsic alpha and whether
+    /// the plane already holds straight RGBA in the output color space.
     fn samples(
         &self,
         header: &Header,
         bpc: Option<u32>,
         components: Option<usize>,
-        indexed: bool,
+        mode: SampleMode,
     ) -> Result<(Samples<'s>, Option<Vec<u8>>, bool)> {
         check_cancelled(self.control)?;
+        let indexed = matches!(mode, SampleMode::Indexed);
         let filters = self.stream.filters();
         let last = filters.last();
         let coded = matches!(
@@ -351,8 +503,11 @@ impl<'s, 'a> Source<'s, 'a> {
             Some(Filter::DctDecode | Filter::JpxDecode | Filter::Jbig2Decode)
         );
         let is_jpx = last == Some(&Filter::JpxDecode);
+        if filters[..filters.len().saturating_sub(1)].contains(&Filter::DctDecode) {
+            return Err(bad("JPEG filter must be last"));
+        }
         if last == Some(&Filter::CcittFaxDecode) {
-            let mut stages = self.fax_params(filters.len())?;
+            let mut stages = self.codec_params(filters.len())?;
             let params = CcittParams::from_dict(stages.pop().flatten().as_ref())?;
             if params.columns < header.width {
                 return Err(bad("CCITT width"));
@@ -381,17 +536,50 @@ impl<'s, 'a> Source<'s, 'a> {
             };
             return Ok((samples, None, false));
         }
-        if last == Some(&Filter::DctDecode) && filters.len() == 1 {
-            super::inline::frame_jpeg(
-                &self.stream.raw_data(),
-                Some((header.width, header.height, components)),
-            )?;
-            if !indexed
-                && components == Some(3)
-                && bpc == Some(8)
-                && let Some(samples) = jpeg::rgb_420(self, header)?
+        if last == Some(&Filter::DctDecode) {
+            let Some(n @ (1 | 3 | 4)) = components else {
+                return Err(bad("JPEG components"));
+            };
+            if indexed
+                || header.mask
+                || !matches!(
+                    self.get(b"BitsPerComponent", b"BPC"),
+                    Some(Object::Number(v)) if v == Number::from_i32(8)
+                )
+            {
+                return Err(bad("JPEG requires 8-bit non-indexed samples"));
+            }
+            let mut stages = self
+                .codec_params(filters.len())
+                .map_err(|_| bad("JPEG filter parameters"))?;
+            let transform = super::inline::jpeg_transform(stages.pop().flatten().as_ref())?;
+            // The native limit applies to the JPEG after its lossless
+            // wrappers, not to the PDF stream or to its decoded pixels.
+            let mut encoded = self.stream.raw_data();
+            for (i, (&filter, dp)) in filters.iter().zip(stages).enumerate() {
+                if i == 0 && filter == Filter::Crypt {
+                    // raw_data has already applied the stream decryption.
+                    continue;
+                }
+                encoded = Cow::Owned(super::inline::decode_wrapper(
+                    &encoded,
+                    filter,
+                    dp.as_ref(),
+                    self.control,
+                )?);
+            }
+            jpeg::check_frame(&encoded, header, n, transform)?;
+            if n == 4
+                && let Some(samples) = jpeg::ycck(self, header, &encoded)?
             {
                 return Ok((samples, None, false));
+            }
+            let rgba = matches!(mode, SampleMode::OpaqueRgb);
+            if n == 3
+                && let Some(samples) = jpeg::rgb_420(self, header, rgba, &encoded, transform)?
+            {
+                let packed = samples.components == 4;
+                return Ok((samples, None, packed));
             }
         }
         if last == Some(&Filter::Jbig2Decode) && filters.len() == 1 {
@@ -455,7 +643,7 @@ impl<'s, 'a> Source<'s, 'a> {
                 components: n,
                 stride,
             };
-            return Ok((samples, alpha, is_jpx));
+            return Ok((samples, alpha, false));
         }
         let bpc = bpc.ok_or_else(|| bad("bit depth"))?;
         let n = components.ok_or_else(|| bad("color space"))?;
@@ -533,7 +721,7 @@ impl<'s, 'a> Source<'s, 'a> {
             Some(d) if d[0] == (0.0, 1.0) => false,
             Some(_) => return Err(bad("mask Decode")),
         };
-        let (samples, ..) = self.samples(header, Some(1), Some(1), false)?;
+        let (samples, ..) = self.samples(header, Some(1), Some(1), SampleMode::Components)?;
         let top = (1u32 << samples.bpc) - 1;
         let mut out = Vec::with_capacity(samples.width as usize * samples.height as usize);
         let mut row = Vec::new();
@@ -620,24 +808,39 @@ impl<'s, 'a> Source<'s, 'a> {
             };
             match preview {
                 Some(samples) => samples,
-                None => self.samples(&header, header.bpc, Some(1), false)?.0,
+                None => {
+                    self.samples(&header, header.bpc, Some(1), SampleMode::Components)?
+                        .0
+                }
             }
         };
-        let top = f64::from((1u32 << samples.bpc) - 1);
-        let map = |v: u16| byte(decode.0 + f64::from(v) / top * (decode.1 - decode.0));
-        let lut: Vec<u8> = (0..=255).map(map).collect();
-        let mut pixels = Vec::with_capacity(samples.width as usize * samples.height as usize);
-        let mut row = Vec::new();
-        for y in 0..samples.height as usize {
-            samples.row(y, &mut row);
-            pixels.extend(row.iter().map(|&v| {
-                if samples.bpc == 16 {
-                    map(v)
-                } else {
-                    lut[usize::from(v)]
-                }
-            }));
-        }
+        let len = samples.width as usize * samples.height as usize;
+        let pixels = if samples.bpc == 8
+            && samples.components == 1
+            && samples.stride == samples.width as usize
+            && samples.data.len() == len
+            && decode == (0., 1.)
+        {
+            // A tightly packed, identity-decoded soft mask is already Gray8.
+            samples.data.into_owned()
+        } else {
+            let top = f64::from((1u32 << samples.bpc) - 1);
+            let map = |v: u16| byte(decode.0 + f64::from(v) / top * (decode.1 - decode.0));
+            let lut: Vec<u8> = (0..=255).map(map).collect();
+            let mut pixels = Vec::with_capacity(len);
+            let mut row = Vec::new();
+            for y in 0..samples.height as usize {
+                samples.row(y, &mut row);
+                pixels.extend(row.iter().map(|&v| {
+                    if samples.bpc == 16 {
+                        map(v)
+                    } else {
+                        lut[usize::from(v)]
+                    }
+                }));
+            }
+            pixels
+        };
         let bitmap = Bitmap::from_raw(samples.width, samples.height, samples.width, 1, pixels)?;
         let bitmap = if matte.is_some() {
             bitmap
@@ -848,7 +1051,11 @@ pub(crate) fn decode(
                 &header,
                 Some(1),
                 Some(1),
-                filters.last() == Some(&Filter::Jbig2Decode),
+                if filters.last() == Some(&Filter::Jbig2Decode) {
+                    SampleMode::Indexed
+                } else {
+                    SampleMode::Components
+                },
             )?
             .0
         } else {
@@ -861,6 +1068,7 @@ pub(crate) fn decode(
             ranges: &ranges,
             top: 1.,
             gray: target.gray,
+            preview_cmyk: false,
             intent,
         };
         let mut palette = [[0; 3]; 2];
@@ -953,6 +1161,7 @@ pub(crate) fn decode(
             ranges: &[(0., 255.)],
             top: 255.,
             gray: target.gray,
+            preview_cmyk: false,
             intent,
         };
         let mut result = palette_image(&src, &header, &target, &convert, soft, budget)?;
@@ -961,7 +1170,6 @@ pub(crate) fn decode(
         }
         return Ok(result);
     }
-    let indexed = matches!(space, Some(ColorSpace::Indexed { .. }));
     // Matte removal needs the original, corresponding texels of both layers.
     let preview = if !oversized
         && !inline
@@ -973,9 +1181,14 @@ pub(crate) fn decode(
     } else {
         None
     };
-    let (samples, own_alpha, _) = if dc_only {
+    let (samples, own_alpha, packed_rgba) = if dc_only {
         (
-            dc::read(&src, &header, count.ok_or_else(|| bad("components"))?)?,
+            dc::read(
+                &src,
+                &header,
+                count.ok_or_else(|| bad("components"))?,
+                target.native_reader,
+            )?,
             None,
             false,
         )
@@ -1007,7 +1220,20 @@ pub(crate) fn decode(
     } else if let Some(samples) = preview {
         (samples, None, false)
     } else {
-        src.samples(&header, header.bpc, count, indexed)?
+        let mode = if matches!(space, Some(ColorSpace::Indexed { .. })) {
+            SampleMode::Indexed
+        } else if matches!(space, Some(ColorSpace::DeviceRGB))
+            && !target.gray
+            && soft.is_none()
+            && unkeyed
+            && explicit.is_none()
+            && control.is_none()
+        {
+            SampleMode::OpaqueRgb
+        } else {
+            SampleMode::Components
+        };
+        src.samples(&header, header.bpc, count, mode)?
     };
     let n = samples.components;
     let space = space.unwrap_or(match n {
@@ -1062,7 +1288,7 @@ pub(crate) fn decode(
             {
                 return Err(bad("Matte"));
             }
-            matte = Some((m, bitmap.pixels.clone()));
+            matte = Some(m);
         }
         mask = Some(PdfImageLayer {
             bitmap,
@@ -1072,6 +1298,9 @@ pub(crate) fn decode(
             matte: None,
         });
     }
+    let matte = matte
+        .as_deref()
+        .zip(mask.as_ref().map(|m| m.bitmap.pixels.as_slice()));
     let soft_mask = mask.is_some() && src.get(b"SMask", b"").is_some();
     let alpha = own_alpha.filter(|a| {
         !soft_mask
@@ -1079,26 +1308,33 @@ pub(crate) fn decode(
             && a.len() == samples.width as usize * samples.height as usize
     });
 
+    // For four components an explicit transform of 1 has already been
+    // validated against Adobe YCCK. Omitted transforms keep the profile.
+    let preview_cmyk = target.display_preview
+        && matches!(space, ColorSpace::DeviceCMYK)
+        && intent == RenderingIntent::RelativeColorimetric
+        && matte.is_none()
+        && key.is_none()
+        && filters.last() == Some(&Filter::DctDecode)
+        && super::inline::jpeg_transform(src.last_params().as_ref())? == Some(1);
     let convert = Convert {
         space: &space,
         ranges: &ranges,
         top: f64::from((1u32 << samples.bpc) - 1),
         gray: target.gray,
+        preview_cmyk,
         intent,
     };
     let want_inks = target.inks && space.is_native_cmyk();
-    let (rgba, inks) = if mask.is_none()
-        && matte.is_none()
-        && key.is_none()
-        && alpha.is_none()
-        && !want_inks
-        && convert.direct_rgb(&samples)
-    {
-        (samples.opaque_rgb(control)?, None)
+    let (w, h) = (samples.width, samples.height);
+    let (rgba, inks) = if packed_rgba {
+        (samples.data.into_owned(), None)
+    } else if key.is_none() && alpha.is_none() && !want_inks && convert.direct_rgb(&samples) {
+        (samples.opaque_rgb(matte, control)?, None)
     } else {
         let Some(planes) = convert.run(
             &samples,
-            matte.as_ref(),
+            matte,
             key.as_deref(),
             alpha.as_deref(),
             want_inks,
@@ -1110,7 +1346,6 @@ pub(crate) fn decode(
         };
         planes
     };
-    let (w, h) = (samples.width, samples.height);
     let mut bitmap = Bitmap::from_raw(w, h, w * 4, 4, rgba)?;
     let inks = inks
         .map(|data| Bitmap::from_raw(w, h, w * 4, 4, data))
@@ -1277,10 +1512,75 @@ struct Convert<'c> {
     ranges: &'c [(f64, f64)],
     top: f64,
     gray: bool,
+    preview_cmyk: bool,
     intent: RenderingIntent,
 }
 
 type Planes = (Vec<u8>, Option<Vec<u8>>);
+
+/// Native image preview model from src/pdf_image.c. Evaluate after PDF
+/// Decode and round the RGB bytes before any group color-space conversion.
+fn display_cmyk(inks: [f64; 4]) -> [u8; 3] {
+    const MODEL: [[f64; 14]; 3] = [
+        [
+            -285.233_10,
+            -5.497_00,
+            17.511_93,
+            -189.481_81,
+            -4.387_33,
+            1.714_98,
+            -2.521_73,
+            -21.861_22,
+            54.486_15,
+            18.822_91,
+            212.256_62,
+            -5.609_67,
+            -17.873_87,
+            -21.248_92,
+        ],
+        [
+            -79.297_08,
+            -190.945_33,
+            -24.867_42,
+            -187.804_54,
+            8.841_04,
+            -15.310_36,
+            4.444_34,
+            -20.737_33,
+            60.118_03,
+            6.871_43,
+            31.159_10,
+            17.575_25,
+            131.352_51,
+            9.863_29,
+        ],
+        [
+            -14.183_58,
+            -112.238_84,
+            -193.582_09,
+            -180.126_14,
+            0.884_25,
+            10.495_93,
+            0.032_96,
+            -22.338_17,
+            8.078_68,
+            30.899_78,
+            -0.238_83,
+            63.023_78,
+            50.606_96,
+            115.603_84,
+        ],
+    ];
+    let [cyan, magenta, yellow, black] = inks.map(|v| v.clamp(0., 1.));
+    MODEL.map(|a| {
+        let v = 255.
+            + cyan * (a[0] + a[4] * cyan + a[8] * magenta + a[9] * yellow + a[10] * black)
+            + magenta * (a[1] + a[5] * magenta + a[11] * yellow + a[12] * black)
+            + yellow * (a[2] + a[6] * yellow + a[13] * black)
+            + black * (a[3] + a[7] * black);
+        (v.clamp(0., 255.) + 0.5) as u8
+    })
+}
 
 impl Convert<'_> {
     fn direct_rgb(&self, samples: &Samples<'_>) -> bool {
@@ -1292,7 +1592,12 @@ impl Convert<'_> {
     }
 
     fn color(&self, v: &[f64], budget: &mut EvalBudget<'_>) -> Result<EvaluatedColor> {
-        let mut c = self.space.eval(v, self.intent, budget)?;
+        let mut c = if self.preview_cmyk {
+            let rgb = display_cmyk([v[0], v[1], v[2], v[3]]);
+            EvaluatedColor::from_rgb(rgb.map(|x| f64::from(x) / 255.))
+        } else {
+            self.space.eval(v, self.intent, budget)?
+        };
         if self.gray {
             c = EvaluatedColor::from_rgb([rgb_to_gray_srgb(c.rgb); 3]);
         }
@@ -1341,7 +1646,7 @@ impl Convert<'_> {
     fn run(
         &self,
         samples: &Samples<'_>,
-        matte: Option<&(Vec<f64>, Vec<u8>)>,
+        matte: Option<(&[f64], &[u8])>,
         key: Option<&[f64]>,
         alpha: Option<&[u8]>,
         want_inks: bool,
@@ -1528,7 +1833,13 @@ mod rgb_tests {
         let mut data = Vec::new();
         for y in 0..17u8 {
             for v in 0..=255u8 {
-                data.extend([v, v.reverse_bits(), v.wrapping_add(y)]);
+                data.extend(match y {
+                    3 => [0; 3],
+                    4 => [255; 3],
+                    5 => [31, 97, 151],
+                    6 if v < 255 => [0; 3],
+                    _ => [v, v.reverse_bits(), v.wrapping_add(y)],
+                });
             }
             data.extend([1, 2, 3, 4]);
         }
@@ -1545,6 +1856,7 @@ mod rgb_tests {
             ranges: &[(0., 1.); 3],
             top: 255.,
             gray: false,
+            preview_cmyk: false,
             intent: RenderingIntent::Perceptual,
         };
         assert!(convert.direct_rgb(&samples));
@@ -1560,7 +1872,38 @@ mod rgb_tests {
             )
             .unwrap()
             .unwrap();
-        assert_eq!(samples.opaque_rgb(None).unwrap(), rgba);
+        assert_eq!(samples.opaque_rgb(None, None).unwrap(), rgba);
+        let mask: Vec<u8> = (0..17u8)
+            .flat_map(|y| {
+                (0..=255u8).map(move |v| match y {
+                    0 => 0,
+                    1 => 255,
+                    2 => (v & 1) * 255,
+                    _ => v.wrapping_add(y),
+                })
+            })
+            .collect();
+        for colors in [
+            [0.; 3],
+            [1.; 3],
+            [0.125, 0.45, 0.85],
+            [31., 97., 151.].map(|v| v / 255.),
+        ] {
+            let matte = Some((colors.as_slice(), mask.as_slice()));
+            let (expected, _) = convert
+                .run(
+                    &samples,
+                    matte,
+                    None,
+                    None,
+                    false,
+                    &mut EvalBudget::new(None),
+                    None,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(samples.opaque_rgb(matte, None).unwrap(), expected);
+        }
         let calls = Cell::new(0);
         let cancel = || {
             calls.set(calls.get() + 1);
@@ -1568,7 +1911,7 @@ mod rgb_tests {
         };
         assert!(
             samples
-                .opaque_rgb(Some(&Control::with_cancel(&cancel)))
+                .opaque_rgb(None, Some(&Control::with_cancel(&cancel)))
                 .is_err()
         );
         assert_eq!(calls.get(), 2);

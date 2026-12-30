@@ -60,6 +60,7 @@ struct Input<'a> {
     unit: usize,
     slots: usize,
     cache: Mutex<Cache>,
+    native_reader: bool,
 }
 
 impl Input<'_> {
@@ -216,9 +217,11 @@ impl Index {
         for (id, entry) in entries {
             self.entries.entry(id).or_insert(entry);
         }
-        for (key, value) in trailer.entries.iter().rev() {
+        for (key, value) in trailer.entries().iter().rev() {
             if !self.trailer.contains(key) {
-                self.trailer.entries.push((key.clone(), value.clone()));
+                self.trailer
+                    .entries_mut()
+                    .push((key.clone(), value.clone()));
             }
         }
         Ok(trailer)
@@ -293,7 +296,18 @@ impl Index {
                     return Err(Error::format("Invalid PDF object stream reference"));
                 }
                 let stream = self.object(input, (*container, 0), depth + 1, control)?;
-                return edit::compressed_object(&stream, *index, id.0);
+                if let Some(target) = stream.as_stream().and_then(|s| s.dict.get(b"Extends")) {
+                    let id = reference(Some(target))?;
+                    if self
+                        .object(input, id, depth + 1, control)?
+                        .as_stream()
+                        .is_none()
+                    {
+                        return Err(Error::format("PDF object stream Extends is not a stream"));
+                    }
+                }
+                let active = input.native_reader.then_some((&self.entries, *container));
+                return edit::ObjectStream::decode(&stream, active)?.object(*index, id.0);
             }
             _ => return Err(Error::format("Missing PDF object")),
         };
@@ -363,7 +377,10 @@ impl Index {
             parser.expect_keyword(b"endobj")
         })?;
         dict.remove(b"Length");
-        Ok(PdfValue::new(PdfKind::Stream(PdfStream { dict, data })))
+        Ok(PdfValue::new(PdfKind::Stream(PdfStream {
+            dict,
+            data: data.into(),
+        })))
     }
     fn dictionary(
         &self,
@@ -542,7 +559,7 @@ impl Directory {
                         subset.insert(key, v.clone());
                     }
                 }
-                if !subset.entries.is_empty() {
+                if !subset.entries().is_empty() {
                     catalog.insert(b"AcroForm", PdfValue::dict(subset));
                 }
             }
@@ -569,7 +586,7 @@ impl Directory {
         );
         let mut leaf = PdfDict::new();
         leaf.insert(b"Parent", PdfValue::reference(parent.0, parent.1));
-        for (key, v) in &dict.entries {
+        for (key, v) in dict.entries() {
             if matches!(
                 key.as_slice(),
                 b"Type" | b"MediaBox" | b"CropBox" | b"UserUnit" | b"Rotate"
@@ -664,7 +681,7 @@ fn collect_refs(value: &PdfValue, out: &mut Vec<Id>) -> Result<()> {
             }
         }
         PdfKind::Dict(d) | PdfKind::Stream(PdfStream { dict: d, .. }) => {
-            for (_, v) in &d.entries {
+            for (_, v) in d.entries() {
                 collect_refs(v, out)?;
             }
         }
@@ -772,6 +789,7 @@ impl<'a> PdfSourceDocument<'a> {
             unit,
             slots: (budget / unit).min(Limits::MAX_NODES),
             cache: Mutex::default(),
+            native_reader,
         };
         let mut prefix = Vec::new();
         input.append(&mut prefix, 0, len.min(512), control)?;
@@ -941,7 +959,7 @@ impl<'a> PdfSourceDocument<'a> {
             .pages()
             .first()
             .ok_or_else(|| Error::format("Invalid PDF page"))?;
-        let geometry = crate::extract_page_geometry(raw)?;
+        let geometry = crate::extract_page_geometry(raw, &mut None)?;
         let info = FixedPage {
             id: format!("page-{}", page + 1),
             label: String::new(),

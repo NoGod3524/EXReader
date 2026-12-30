@@ -242,7 +242,8 @@ unsafe fn open(
             };
             let backend: Box<dyn Backend> = match reader {
                 Input::Memory(EXR_PDF, data) => {
-                    let d = PdfDocument::open_reader_memory(data, &pdf_options(&o)?, c)?;
+                    let d = PdfDocument::open_reader_memory(data, &pdf_options(&o)?, c)?
+                        .with_page_cache();
                     security = Some(d.security_info());
                     Box::new(d)
                 }
@@ -282,7 +283,7 @@ unsafe fn open(
                             security = Some(d.security_info());
                             Box::new(d)
                         } else {
-                            let d = PdfDocument::open_reader(path, &opts, c)?;
+                            let d = PdfDocument::open_reader(path, &opts, c)?.with_page_cache();
                             security = Some(d.security_info());
                             Box::new(d)
                         }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Bilevel previews above the RGBA or full-sample limits.
+//! Bilevel preview placement and handling above the full-sample limits.
 use exreader_core::error::Status;
 use exreader_core::fixed::{FixedDocument, RenderOptions};
 use exreader_pdf::{PdfDocument, PdfOpenOptions};
@@ -7,21 +7,31 @@ use flate2::{Compression, write::ZlibEncoder};
 use lopdf::{Document, Stream, dictionary};
 use std::io::Write as _;
 
-fn draw(mut image: Stream, mask: bool) -> Result<[u8; 4], Status> {
+fn draw(image: Stream, mask: bool) -> Result<[u8; 4], Status> {
+    draw_placements(image, mask.then_some("SMask"), "4 0 0 4 0 0", None)
+}
+
+fn draw_placements(
+    mut image: Stream,
+    mask: Option<&str>,
+    matrix: &str,
+    first: Option<&str>,
+) -> Result<[u8; 4], Status> {
     let mut pdf = Document::with_version("1.7");
     let tree = pdf.new_object_id();
-    if mask {
-        let soft = pdf.add_object(image);
+    if let Some(key) = mask {
+        let mask = pdf.add_object(image);
         image = Stream::new(
-            dictionary! {"Type"=>"XObject","Subtype"=>"Image","Width"=>1,"Height"=>1,"ColorSpace"=>"DeviceRGB","BitsPerComponent"=>8,"SMask"=>soft},
+            dictionary! {"Type"=>"XObject","Subtype"=>"Image","Width"=>1,"Height"=>1,"ColorSpace"=>"DeviceRGB","BitsPerComponent"=>8},
             vec![0; 3],
         );
+        image.dict.set(key, mask);
     }
     let obj = pdf.add_object(image);
-    let contents = pdf.add_object(Stream::new(
-        dictionary! {},
-        b"q 4 0 0 4 0 0 cm /I Do Q".to_vec(),
-    ));
+    let paint = |ctm: &str| format!("q {ctm} cm /I Do Q\n");
+    let mut commands = first.map(paint).unwrap_or_default();
+    commands.push_str(&paint(matrix));
+    let contents = pdf.add_object(Stream::new(dictionary! {}, commands.into_bytes()));
     let page=pdf.add_object(dictionary!{"Type"=>"Page","Parent"=>tree,"MediaBox"=>vec![0.into(),0.into(),4.into(),4.into()],"Resources"=>dictionary!{"XObject"=>dictionary!{"I"=>obj}},"Contents"=>contents});
     pdf.objects.insert(
         tree,
@@ -36,6 +46,77 @@ fn draw(mut image: Stream, mask: bool) -> Result<[u8; 4], Status> {
         .render(0, 1., &RenderOptions::default(), None)
         .map_err(|e| e.status)?;
     Ok(bmp.pixel_rgba(1, 1).unwrap())
+}
+
+#[test]
+fn a_repeated_bilevel_scan_uses_the_grid_of_each_placement() {
+    // The first placement touches the page at its right edge. Both
+    // axes have length five, but only the second placement is aligned.
+    let rotated = "3 4 -4 3 7 0";
+    let aligned = "5 0 0 5 0 0";
+    let mut image = Stream::new(
+        dictionary! {"Type"=>"XObject","Subtype"=>"Image","Width"=>15,"Height"=>15,"BitsPerComponent"=>1,"ColorSpace"=>"DeviceGray"},
+        [0x49, 0x24].repeat(15),
+    );
+    // Every third column is white. Four point samples miss them all.
+    for first in [None, Some(rotated)] {
+        assert_eq!(
+            draw_placements(image.clone(), None, aligned, first),
+            Ok([85, 85, 85, 255])
+        );
+    }
+    image.dict.set("Interpolate", true);
+    for first in [None, Some(rotated)] {
+        assert_eq!(
+            draw_placements(image.clone(), None, aligned, first),
+            Ok([64, 64, 64, 255])
+        );
+    }
+}
+
+#[test]
+fn equal_axis_lengths_can_cross_the_scan_reduction_threshold() {
+    let image = Stream::new(
+        dictionary! {"Type"=>"XObject","Subtype"=>"Image","Width"=>7,"Height"=>6,"BitsPerComponent"=>1,"ColorSpace"=>"DeviceGray"},
+        vec![0x30; 6],
+    );
+    // Rounded widths five and four lie on opposite sides of 7 / 1.5.
+    let aligned = "4.25 0 0 4 0 0";
+    for first in [None, Some("4.25 0 0 4 3.375 0")] {
+        assert_eq!(
+            draw_placements(image.clone(), None, aligned, first),
+            Ok([219, 219, 219, 255])
+        );
+    }
+}
+
+#[test]
+fn a_repeated_rgb_image_tracks_its_packed_mask_grid() {
+    // Only the first fifth of this mask has set bits. The aligned second
+    // draw snaps x=0.49 to zero, so column one sees only zero bits.
+    let mut row = [0; 1025];
+    row[..204].fill(255);
+    row[204] = 0xfe;
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(&row.repeat(15)).unwrap();
+    let mask = Stream::new(
+        dictionary! {"Type"=>"XObject","Subtype"=>"Image","Width"=>8195,"Height"=>15,"BitsPerComponent"=>1,"ColorSpace"=>"DeviceGray","Filter"=>"FlateDecode"},
+        encoder.finish().unwrap(),
+    );
+    let mut stencil = mask.clone();
+    stencil.dict.remove(b"ColorSpace");
+    stencil.dict.set("ImageMask", true);
+    let aligned = "5 0 0 5 0.49 0";
+    for first in [None, Some("3 4 -4 3 7 0")] {
+        assert_eq!(
+            draw_placements(mask.clone(), Some("SMask"), aligned, first),
+            Ok([255; 4])
+        );
+        assert_eq!(
+            draw_placements(stencil.clone(), Some("Mask"), aligned, first),
+            Ok([0, 0, 0, 255])
+        );
+    }
 }
 
 #[test]

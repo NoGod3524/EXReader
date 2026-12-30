@@ -488,6 +488,225 @@ fn txt_replay_equivalence_and_lifetime() {
 }
 
 #[test]
+fn deep_inline_branches_visit_each_sibling_once() {
+    let depth = 192;
+    let left = "<span>L".repeat(depth);
+    let right = "R</span>".repeat(depth);
+    let xml = format!(
+        "<html><body><p>Before{left}<i>X</i><span style='display:none'>hidden</span>\
+         {right}After</p><p>End</p></body></html>"
+    );
+    let publication = Publication::open_memory(Format::Epub, &book(&xml, "<html/>", 0)).unwrap();
+    let mut pager =
+        Pager::create_publication_chapter(&publication, 0, None, &config(), None).unwrap();
+    let mut text = String::new();
+    while let Some(page) = pager.next(None).unwrap() {
+        for glyph in page.glyphs() {
+            text.push(char::from_u32(glyph.codepoint).unwrap());
+        }
+    }
+    let expected = format!("Before{}X{}AfterEnd", "L".repeat(depth), "R".repeat(depth));
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn ruby_notes_share_one_scalar_limit_across_inline_branches() {
+    let read = |note: &str| {
+        let xml = format!("<html><body><p><ruby>字<rt>{note}</rt></ruby></p></body></html>");
+        let publication =
+            Publication::open_memory(Format::Epub, &book(&xml, "<html/>", 0)).unwrap();
+        let mut pager =
+            Pager::create_publication_chapter(&publication, 0, None, &config(), None).unwrap();
+        pager.next(None)
+    };
+    let note = format!(
+        "{}a<b>b</b>c{}",
+        "<span>".repeat(192),
+        "</span>".repeat(192)
+    );
+    let page = read(&note).unwrap().unwrap();
+    assert_eq!(page.glyphs().len(), 4);
+    let note = format!(
+        "<span>{}</span><b>{}</b>",
+        "a".repeat(4096),
+        "b".repeat(4097)
+    );
+    for text in [note, "𠀀".repeat(8193)] {
+        let err = read(&text).unwrap_err();
+        assert_eq!(err.status, Status::Limit);
+        assert_eq!(err.message, "Ruby text exceeds 8192 scalars");
+    }
+}
+
+#[test]
+fn long_multilingual_raw_lines_match_resident_pages() {
+    let text = "　　甲乙&amp;丙丁\n　　בית ספר\n　　قراءة كتاب\n".repeat(192);
+    let xml = format!("<html><body><p>{text}</p><p>End</p></body></html>");
+    let publication = Publication::open_memory(Format::Epub, &book(&xml, "<html/>", 0)).unwrap();
+    let mut expected = Pager::create(publication.load(0).unwrap(), None, &config()).unwrap();
+    let opts = ChapterOptions {
+        window_bytes: 512,
+        workspace_budget: 3 * MIB,
+    };
+    let mut paged =
+        Pager::create_publication_chapter(&publication, 0, None, &config(), Some(opts)).unwrap();
+    let mut count = 0;
+    while let Some(page) = expected.next(None).unwrap() {
+        compare(&page, &paged.next(None).unwrap().unwrap());
+        count += page.lines().len();
+    }
+    assert!(count >= 192 * 3);
+    assert!(paged.next(None).unwrap().is_none());
+    assert!(paged.chapter_statistics().peak_parse_workspace_bytes <= opts.workspace_budget);
+}
+
+#[test]
+fn dense_raw_lines_fit_small_chapter_budgets_and_replay() {
+    // The raw and projected text fit easily. Keeping 40,000 full break
+    // records would exceed the budget even before shaping the first line.
+    let text = format!(
+        "{}甲乙\n\n　　𠀀丙丁\n---\n尾文\n{}",
+        "---\n".repeat(2050),
+        "---\n".repeat(37950)
+    );
+    let xml = format!("<html><body><p>{text}</p><p>End</p></body></html>");
+    let publication = Publication::open_memory(Format::Epub, &book(&xml, "<html/>", 0)).unwrap();
+    let opts = ChapterOptions {
+        workspace_budget: MIB,
+        window_bytes: 512,
+    };
+    for width in [240., 800.] {
+        let mut cfg = config();
+        cfg.page.width = width;
+        let mut expected = Pager::create(publication.load(0).unwrap(), None, &cfg).unwrap();
+        let mut chapter =
+            Pager::create_publication_chapter(&publication, 0, None, &cfg, Some(opts)).unwrap();
+        chapter.set_cache(1, MIB).unwrap();
+        chapter.set_checkpoints(8, 4 * MIB, 48).unwrap();
+        // Move across several input windows and restore a checkpoint beyond
+        // the first batch. The body after an ornament needs its leading break.
+        for page in [0, 250, 255, 256, 257, 380, 3, 379] {
+            compare(
+                expected.get(page, None).unwrap(),
+                chapter.get(page, None).unwrap(),
+            );
+            let stats = chapter.chapter_statistics();
+            assert!(stats.index_bytes + stats.parse_workspace_bytes <= opts.workspace_budget);
+            assert!(stats.peak_parse_workspace_bytes <= opts.workspace_budget);
+            assert_eq!(stats.explicit_snapshot_bytes, 0);
+        }
+        assert!(chapter.stats().restored_checkpoints > 0);
+    }
+}
+
+#[test]
+fn dense_raw_lines_preserve_direction_across_workspace_splits() {
+    // An ordinary 2048-byte window sees both sides of the split. Test a
+    // first strong character at byte 1480, then a change of script there.
+    let neutral = "---\n".repeat(370);
+    let tail = "---\n".repeat(45_000);
+    let mut cfg = config();
+    cfg.page.width = 800.;
+    let opts = ChapterOptions {
+        workspace_budget: MIB,
+        window_bytes: 512,
+    };
+    for head in [format!("{neutral}בית"), format!("בית\n{neutral}Left")] {
+        let xml =
+            format!("<html><body><p style='text-align:start'>{head}\n{tail}</p></body></html>");
+        let publication =
+            Publication::open_memory(Format::Epub, &book(&xml, "<html/>", 0)).unwrap();
+        let mut expected = Pager::create(publication.load(0).unwrap(), None, &cfg).unwrap();
+        let mut chapter =
+            Pager::create_publication_chapter(&publication, 0, None, &cfg, Some(opts)).unwrap();
+        chapter.set_cache(1, MIB).unwrap();
+        chapter.set_checkpoints(8, 4 * MIB, 16).unwrap();
+        assert_eq!(expected.get(0, None).unwrap().glyphs()[0].bidi_level, 1);
+        for page in [0, 31, 32, 46, 47, 63, 64, 65, 1, 43] {
+            compare(
+                expected.get(page, None).unwrap(),
+                chapter.get(page, None).unwrap(),
+            );
+        }
+        assert!(chapter.stats().restored_checkpoints > 0);
+        assert!(chapter.chapter_statistics().peak_parse_workspace_bytes <= opts.workspace_budget);
+    }
+}
+
+#[test]
+fn chapter_prose_keeps_ligatures_and_page_ranges_in_small_batches() {
+    use exreader_reflow::{FontInput, FontSet};
+    let noto = include_bytes!("../../../../bindings/assets/NotoSans-Regular.ttf");
+    let font = Arc::new(FontSet::create(&[FontInput::from_vec(noto.to_vec(), 0)]).unwrap());
+    let mut cfg = config();
+    cfg.page.width = 480.;
+    cfg.page.height = 700.;
+    cfg.page.font_size = 17.;
+    let opts = ChapterOptions {
+        workspace_budget: MIB,
+        window_bytes: 4096,
+    };
+    // The first ffi spans bytes 766..769, across the usual 64-bit batch
+    // target. Later lines contain many more ligatures and word boundaries.
+    let mut prose = "word ".repeat(153);
+    prose.push_str(&"office file and coffee in the afternoon. ".repeat(1600));
+    prose.truncate(64 * 1024);
+    let xml = format!("<html><body><p>{}</p></body></html>", prose.trim_end());
+    let publication = Publication::open_memory(Format::Epub, &book(&xml, "<html/>", 0)).unwrap();
+    let mut resident =
+        Pager::create(publication.load(0).unwrap(), Some(Arc::clone(&font)), &cfg).unwrap();
+    let mut chapter =
+        Pager::create_publication_chapter(&publication, 0, Some(font), &cfg, Some(opts)).unwrap();
+    let mut ligature = false;
+    let mut pages = 0;
+    while let Some(page) = resident.next(None).unwrap() {
+        let actual = chapter.next(None).unwrap().unwrap();
+        compare(&page, &actual);
+        ligature |= actual
+            .glyphs()
+            .iter()
+            .any(|g| (g.start, g.end) == (766, 769));
+        pages += 1;
+    }
+    assert!(chapter.next(None).unwrap().is_none());
+    assert!(ligature && pages > 1);
+    let stats = chapter.chapter_statistics();
+    assert_eq!(stats.projection_bytes, prose.trim_end().len());
+    assert_eq!(stats.explicit_snapshot_bytes, 0);
+    assert!(stats.index_bytes + stats.parse_workspace_bytes <= opts.workspace_budget);
+    assert!(stats.peak_parse_workspace_bytes <= 512 * 1024, "{stats:?}");
+}
+
+#[test]
+fn chapter_batches_retry_wide_lines_and_preserve_mixed_text() {
+    let words = "Reading a book with one very long paragraph. ".repeat(160);
+    let mixed = format!("{words}中文段落，office 与 file。{words}");
+    let unbroken = format!("{} {words}", "w".repeat(2400));
+    for (wide, text) in [(true, words), (false, mixed), (false, unbroken)] {
+        let mut cfg = config();
+        cfg.page.width = if wide { 16384. } else { 480. };
+        let xml = format!("<html><body><p>{}</p></body></html>", text.trim_end());
+        let publication =
+            Publication::open_memory(Format::Epub, &book(&xml, "<html/>", 0)).unwrap();
+        let mut resident = Pager::create(publication.load(0).unwrap(), None, &cfg).unwrap();
+        let mut chapter =
+            Pager::create_publication_chapter(&publication, 0, None, &cfg, None).unwrap();
+        let mut longest = 0;
+        while let Some(page) = resident.next(None).unwrap() {
+            let actual = chapter.next(None).unwrap().unwrap();
+            compare(&page, &actual);
+            for line in actual.lines() {
+                longest = longest.max(line.end - line.start);
+            }
+        }
+        assert!(chapter.next(None).unwrap().is_none());
+        if wide {
+            assert!(longest > 1024);
+        }
+    }
+}
+
+#[test]
 fn long_inline_units_and_document_continuation() {
     for len in [16384, 32768, 2 * MIB] {
         let text = "abcdefg ".repeat(len / 8);

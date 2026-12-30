@@ -163,10 +163,20 @@ impl FlowBuilder<'_> {
         Ok(())
     }
 
-    fn ruby_model(&self, root: usize) -> Result<Model> {
+    fn ruby_model(&self, root: usize, control: Option<&Control<'_>>) -> Result<Model> {
         let mut model = Model::default();
-        let explicit = self.ruby_children(root).any(|c| self.ruby_tag(c, &["rb"]));
-        model.complex = explicit || self.ruby_children(root).any(|c| self.ruby_tag(c, &["rtc"]));
+        let mut explicit = false;
+        // Count even hidden nodes and fallback punctuation before filtering.
+        for (i, child) in self.ruby_children(root).enumerate() {
+            if i % 256 == 0 {
+                check_cancelled(control)?;
+            }
+            if i == MAX_SCALARS {
+                return Err(Error::limit("Ruby direct-child work limit exceeded"));
+            }
+            explicit = explicit || self.ruby_tag(child, &["rb"]);
+            model.complex = model.complex || explicit || self.ruby_tag(child, &["rtc"]);
+        }
         // The nodes in front of an annotation or an explicit base form one.
         let close = |model: &mut Model, first: &mut Option<usize>, stop: Option<usize>| {
             let Some(first) = first.take() else {
@@ -184,7 +194,10 @@ impl FlowBuilder<'_> {
         };
         let mut open = None;
         let (mut column, mut containers, mut direct) = (0, 0, false);
-        for child in self.ruby_children(root) {
+        for (i, child) in self.ruby_children(root).enumerate() {
+            if i % 256 == 0 {
+                check_cancelled(control)?;
+            }
             if !self.ruby_present(child) || self.ruby_tag(child, &["rp"]) {
                 continue;
             }
@@ -210,7 +223,10 @@ impl FlowBuilder<'_> {
                 let level = containers + usize::from(direct);
                 containers += 1;
                 let (mut at, mut found) = (0, false);
-                for text in self.ruby_children(child) {
+                for (i, text) in self.ruby_children(child).enumerate() {
+                    if i % 256 == 0 {
+                        check_cancelled(control)?;
+                    }
                     if self.ruby_present(text) && self.ruby_tag(text, &["rt"]) {
                         let span = self.ruby_span(text);
                         self.add_annotation(&mut model, text, at, span, level)?;
@@ -235,8 +251,13 @@ impl FlowBuilder<'_> {
         Ok(model)
     }
 
-    /// Inline items of a ruby element. Errors are reported once it is shaped.
-    pub(super) fn ruby_atoms(&self, root: usize, out: &mut Vec<InlineAtom>) {
+    /// Defer content errors until shaping. Cancellation must stop collection.
+    pub(super) fn ruby_atoms(
+        &self,
+        root: usize,
+        out: &mut Vec<InlineAtom>,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
         let whole = (
             self.source.start(root).unwrap_or(self.last_offset),
             self.source.end(root).unwrap_or(self.last_offset),
@@ -247,52 +268,65 @@ impl FlowBuilder<'_> {
             source_start,
             source_end,
         };
-        match self.ruby_model(root) {
+        match self.ruby_model(root, control) {
+            Err(error) if error.status == exreader_core::error::Status::Cancelled => {
+                return Err(error);
+            }
             Ok(model) if !model.complex => {
                 out.extend((0..).zip(&model.bases).map(|(i, b)| atom(i, b.range)));
             }
             Ok(model) if model.bases.is_empty() => {}
             _ => out.push(atom(u32::MAX, whole)),
         }
+        Ok(())
     }
 
     fn ruby_runs(
         &self,
-        node: usize,
+        root: usize,
         base: bool,
         out: &mut Vec<InlineRun>,
+        scalars: &mut usize,
         control: Option<&Control<'_>>,
     ) -> Result<()> {
-        self.source.prepare_node(node, control)?;
-        if !self.ruby_present(node)
-            || self.ruby_tag(node, &["rp"])
-            || (base && self.ruby_tag(node, &["rt", "rtc"]))
-        {
-            return Ok(());
-        }
-        if self.is_ruby(node) {
-            return Err(Error::limit(
-                "Nested ruby exceeds the supported group model",
-            ));
-        }
-        if self.source.kind(node) != NodeKind::Text {
-            return self
-                .ruby_children(node)
-                .try_for_each(|child| self.ruby_runs(child, base, out, control));
-        }
-        let start = self.source.start(node).unwrap_or_default();
-        let end = self.source.end(node).unwrap_or(start);
-        let text = self.source.text_slice_controlled(node, start, end, control);
-        if !text.is_empty() {
-            out.push(InlineRun {
-                text,
-                node,
-                source_start: start,
-                source_end: end,
-                style: self.source.style(node).clone(),
-            });
-        }
-        Ok(())
+        self.walk_inline(root, control, |node| {
+            if !self.ruby_present(node)
+                || self.ruby_tag(node, &["rp"])
+                || (base && self.ruby_tag(node, &["rt", "rtc"]))
+            {
+                return Ok(None);
+            }
+            if self.is_ruby(node) {
+                return Err(Error::limit(
+                    "Nested ruby exceeds the supported group model",
+                ));
+            }
+            if self.source.kind(node) != NodeKind::Text {
+                return Ok(self.source.first_child(node));
+            }
+            let start = self.source.start(node).unwrap_or_default();
+            let end = self.source.end(node).unwrap_or(start);
+            // Even four-byte UTF-8 scalars cannot fit a longer run. Reject it
+            // before copying the text, then enforce the exact cumulative count.
+            if end.saturating_sub(start) > 4 * (MAX_SCALARS - *scalars) {
+                return Err(Error::limit("Ruby text exceeds 8192 scalars"));
+            }
+            let text = self.source.text_slice_controlled(node, start, end, control);
+            if !text.is_empty() {
+                *scalars += text.chars().count();
+                if *scalars > MAX_SCALARS {
+                    return Err(Error::limit("Ruby text exceeds 8192 scalars"));
+                }
+                out.push(InlineRun {
+                    text,
+                    node,
+                    source_start: start,
+                    source_end: end,
+                    style: self.source.style(node).clone(),
+                });
+            }
+            Ok(None)
+        })
     }
 
     /// Shape the text of one base or annotation as a line of its own.
@@ -303,18 +337,15 @@ impl FlowBuilder<'_> {
         control: Option<&Control<'_>>,
     ) -> Result<RubyText> {
         let mut runs = Vec::new();
+        let mut scalars = 0;
         for node in self.siblings(nodes) {
-            self.ruby_runs(node, base, &mut runs, control)?;
+            self.ruby_runs(node, base, &mut runs, &mut scalars, control)?;
         }
         let mut line = RubyText::default();
-        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
-        let scalars = text.chars().count();
         if scalars == 0 {
             return Ok(line);
         }
-        if scalars > MAX_SCALARS {
-            return Err(Error::limit("Ruby text exceeds 8192 scalars"));
-        }
+        let text: String = runs.iter().map(|run| run.text.as_str()).collect();
         let boundaries = text_analyze(&text)?;
         let bidi = BidiAnalysis::analyze(&text, self.source.style(nodes.first).direction)?;
         let vertical = self.writing_mode.is_vertical();
@@ -329,6 +360,7 @@ impl FlowBuilder<'_> {
                 &bidi,
                 scalar,
                 vertical,
+                RunPurpose::Final,
                 &[],
                 &mut items,
                 control,
@@ -401,7 +433,7 @@ impl FlowBuilder<'_> {
     }
 
     fn ruby_group(&self, root: usize, part: u32, control: Option<&Control<'_>>) -> Result<Group> {
-        let model = self.ruby_model(root)?;
+        let model = self.ruby_model(root, control)?;
         let columns = if model.complex {
             0..model.bases.len()
         } else {

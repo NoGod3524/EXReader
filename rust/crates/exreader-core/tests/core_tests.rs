@@ -251,6 +251,22 @@ fn search_kmp_and_unicode_mapping() {
 }
 
 #[test]
+fn bitmap_background_preserves_channels_and_limits() {
+    for rgba in [0u32, 0xFFFF_FFFF, 0x5555_5555, 0x1122_3300, 0xC0FF_EE80] {
+        let bmp = Bitmap::filled(19, 7, PixelFormat::Rgba8, rgba).unwrap();
+        assert_eq!(bmp.pixels, rgba.to_be_bytes().repeat(19 * 7));
+        let gray = Bitmap::filled(19, 7, PixelFormat::Gray8, rgba).unwrap();
+        assert_eq!(gray, bmp.to_gray().unwrap());
+    }
+    assert_eq!(
+        Bitmap::filled(4097, 4096, PixelFormat::Rgba8, 0xFFFF_FFFF)
+            .unwrap_err()
+            .status,
+        Status::Limit
+    );
+}
+
+#[test]
 fn bitmap_png_and_bmp_roundtrip() {
     let mut bmp = Bitmap::filled(4, 3, PixelFormat::Rgba8, 0x1020_30FF).unwrap();
     let idx = (2 * bmp.stride + 4) as usize;

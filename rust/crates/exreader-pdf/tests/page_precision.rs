@@ -7,14 +7,20 @@ use std::fmt::Write as _;
 #[test]
 fn inherited_page_boxes_preserve_fractional_components() {
     let mut pdf = String::from("%PDF-1.7\n");
-    let mut xref = String::from("xref\n0 7\n0000000000 65535 f \n");
+    let mut xref = String::from("xref\n0 11\n0000000000 65535 f \n");
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>",
-        "<< /Type /Pages /Kids [3 0 R] /Count 2 /MediaBox 6 0 R >>",
-        "<< /Type /Pages /Parent 2 0 R /Kids [4 0 R 5 0 R] /Count 2 /CropBox [901.4 823.1234567 0.1234567 0.75] >>",
+        "<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 5 /MediaBox 6 0 R >>",
+        "<< /Type /Pages /Parent 2 0 R /Kids [7 0 R 4 0 R 5 0 R] /Count 3 /CropBox [901.4 823.1234567 0.1234567 0.75] >>",
         "<< /Type /Page /Parent 3 0 R >>",
         "<< /Type /Page /Parent 3 0 R /CropBox [1.125 1.5 289.4444444 1200] >>",
         "[0 0 594.9876543 853.5432167]",
+        // The first child overrides a box needed by its siblings.
+        "<< /Type /Page /Parent 3 0 R /MediaBox [20 40 400 500] >>",
+        // Start another group without an inherited crop.
+        "<< /Type /Pages /Parent 2 0 R /Kids [9 0 R 10 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 8 0 R /CropBox [1 2 12 14] >>",
+        "<< /Type /Page /Parent 8 0 R >>",
     ];
     for (i, obj) in objects.iter().enumerate() {
         writeln!(xref, "{:010} 00000 n ", pdf.len()).unwrap();
@@ -23,13 +29,16 @@ fn inherited_page_boxes_preserve_fractional_components() {
     let start = pdf.len();
     writeln!(
         pdf,
-        "{xref}trailer << /Root 1 0 R /Size 7 >>\nstartxref\n{start}\n%%EOF"
+        "{xref}trailer << /Root 1 0 R /Size 11 >>\nstartxref\n{start}\n%%EOF"
     )
     .unwrap();
     let doc = PdfDocument::open_memory(pdf.as_bytes(), &PdfOpenOptions::default(), None).unwrap();
     for (i, expected) in [
+        [20., 40., 400., 500.],
         [0.123_456_7, 0.75, 594.987_654_3, 823.123_456_7],
         [1.125, 1.5, 289.444_444_4, 853.543_216_7],
+        [1., 2., 12., 14.],
+        [0., 0., 594.987_654_3, 853.543_216_7],
     ]
     .into_iter()
     .enumerate()

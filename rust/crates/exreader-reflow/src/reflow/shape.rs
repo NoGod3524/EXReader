@@ -145,8 +145,9 @@ impl FlowSource for RunSource<'_> {
     fn attr(&self, _: usize, _: &str) -> Option<String> {
         None
     }
-    fn raw_text(&self, node: usize) -> Option<String> {
-        Some(self.model.runs.get(node.checked_sub(1)?)?.text.clone())
+    fn raw_text(&self, node: usize) -> Option<std::borrow::Cow<'_, str>> {
+        let run = self.model.runs.get(node.checked_sub(1)?)?;
+        Some(std::borrow::Cow::Borrowed(&run.text))
     }
     fn text_slice_controlled(
         &self,

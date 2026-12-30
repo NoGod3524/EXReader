@@ -1475,10 +1475,10 @@ fn radio_selected(
         .and_then(Value::into_dict)
         .and_then(|states| {
             states
-                .entries
-                .into_iter()
+                .entries()
+                .iter()
                 .find(|(k, _)| k.as_slice() != b"Off")
-                .map(|(k, _)| String::from_utf8_lossy(&k).into_owned())
+                .map(|(k, _)| String::from_utf8_lossy(k).into_owned())
         });
 
     let opt_state = if let Some(idx) = kid_index

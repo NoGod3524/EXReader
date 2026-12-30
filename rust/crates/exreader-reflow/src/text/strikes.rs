@@ -218,12 +218,14 @@ impl Record<'_> {
         {
             return Err(invalid());
         }
-        let scale = pixels / self.ppem as f32;
+        // A fractional strike scale can round twice when the bearing is
+        // multiplied in f32. Match sbix and round only the final geometry.
+        let scale = f64::from(pixels) / self.ppem as f64;
         Ok(Some(GlyphImage {
             bitmap,
-            left: f32::from(self.metrics[2].cast_signed()) * scale,
-            top: -f32::from(self.metrics[3].cast_signed()) * scale,
-            scale,
+            left: (f64::from(self.metrics[2].cast_signed()) * scale) as f32,
+            top: (-f64::from(self.metrics[3].cast_signed()) * scale) as f32,
+            scale: scale as f32,
             flags: 0,
         }))
     }

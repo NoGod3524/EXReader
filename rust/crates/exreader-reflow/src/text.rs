@@ -29,6 +29,8 @@ pub(crate) use script::script_of;
 pub(crate) mod pixel_metrics;
 mod shaping;
 mod strikes;
+mod svg;
+pub(crate) use svg::MAX_DOCUMENT as MAX_SVG_DOCUMENT;
 mod variation;
 mod woff;
 use icu_properties::props::{BidiClass as IcuBidiClass, BidiMirroringGlyph, BidiPairedBracketType};
@@ -936,10 +938,13 @@ struct FontFace {
     shaper: Arc<OnceLock<shaping::FaceShaper>>,
     pairs: Arc<OnceLock<kerning::Pairs>>,
     digests: Arc<OnceLock<opentype::Digests>>,
+    svg: Arc<OnceLock<svg::Directory>>,
     glyph_only: bool,
     valid_shaping_tables: bool,
     uses_layout_tables: bool,
     space_glyph: u32,
+    /// Nominal ASCII coverage at the selected collection face.
+    ascii: u128,
     axes: Vec<FontAxis>,
     norm_coords: Vec<i16>,
     location: Location,
@@ -1170,10 +1175,28 @@ impl FontSet {
                     "Face has no supported outlines or CBDT strikes",
                 ));
             }
-            let has_unicode_cmap = font_ref
-                .charmap()
-                .mappings()
-                .any(|(cp, gid)| char::from_u32(cp).is_some() && gid.to_u32() != 0);
+            let cmap = font_ref.charmap();
+            // A Microsoft Symbol cmap aliases bytes to the private-use area.
+            // It permits explicit PDF glyph IDs but cannot on its own supply
+            // the Unicode face required by the text API.
+            let has_unicode_cmap = if cmap.is_symbol() {
+                use skrifa::raw::tables::cmap::PlatformId;
+                font_ref.cmap().is_ok_and(|table| {
+                    table.encoding_records().iter().any(|record| {
+                        matches!(
+                            (record.platform_id(), record.encoding_id()),
+                            (PlatformId::Windows, 1 | 10) | (PlatformId::Unicode, 0..=4 | 6)
+                        ) && record.subtable(table.offset_data()).is_ok_and(|subtable| {
+                            subtable
+                                .iter()
+                                .any(|(cp, gid)| char::from_u32(cp).is_some() && gid.to_u32() != 0)
+                        })
+                    })
+                })
+            } else {
+                cmap.mappings()
+                    .any(|(cp, gid)| char::from_u32(cp).is_some() && gid.to_u32() != 0)
+            };
             if !allow_glyph_only && !has_unicode_cmap {
                 return Err(Error::new(
                     exreader_core::error::Status::Font,
@@ -1331,7 +1354,9 @@ impl FontSet {
             let is_color = font_ref.colr().is_ok()
                 || font_ref.cbdt().is_ok()
                 || font_ref.sbix().is_ok()
-                || font_ref.svg().is_ok();
+                || font_ref
+                    .table_data(Tag::new(b"SVG "))
+                    .is_some_and(|data| !data.as_bytes().is_empty());
             let valid_shaping_tables = validate_layout_tables(&font_ref)
                 && variation::validate(&font_ref, axes.len()).is_some();
             let uses_layout_tables = font_ref.table_data(Tag::new(b"GSUB")).is_some()
@@ -1343,10 +1368,14 @@ impl FontSet {
                             .is_some_and(|offset| read_be_u16(bytes, offset as usize) == Some(14))
                     })
                 });
-            let space_glyph = font_ref
-                .charmap()
-                .map(' ')
-                .map_or(0, skrifa::GlyphId::to_u32);
+            let space_glyph = cmap.map(' ').map_or(0, skrifa::GlyphId::to_u32);
+            let ascii = (0_u8..128).fold(0u128, |mask, c| {
+                if cmap.map(char::from(c)).is_some_and(|g| g.to_u32() != 0) {
+                    mask | (1u128 << c)
+                } else {
+                    mask
+                }
+            });
             let shaping_data = if valid_shaping_tables {
                 let source = normalized_input.data.as_slice();
                 let face_index = normalized_input.collection_index();
@@ -1365,10 +1394,12 @@ impl FontSet {
                 shaper: Arc::default(),
                 pairs: Arc::default(),
                 digests: Arc::default(),
+                svg: Arc::default(),
                 glyph_only: !has_unicode_cmap,
                 valid_shaping_tables,
                 uses_layout_tables,
                 space_glyph,
+                ascii,
                 axes,
                 norm_coords,
                 location,
@@ -1563,37 +1594,54 @@ impl FontSet {
         let want = (u32::from(want_bold) * GLYPH_BOLD) | (u32::from(want_italic) * GLYPH_ITALIC);
         let mut best = None;
         let embedded = self.faces.len() - self.embedded_styles.len();
+        let ascii = match cluster.as_bytes() {
+            [b] if !b.is_ascii_control() => Some(1u128 << *b),
+            _ => None,
+        };
         for (i, face) in self.faces.iter().enumerate() {
             if face.glyph_only {
                 continue;
             }
-            let Ok(f) = SkrifaFontRef::from_index(
-                face.input.data.as_slice(),
-                face.input.collection_index(),
-            ) else {
-                continue;
-            };
-            let cmap = f.charmap();
-            let mut chars = cluster.chars().peekable();
-            let mut supported = true;
-            let mut unspecified = false;
-            while let Some(ch) = chars.next() {
-                if hidden(ch) {
+            let unspecified = if let Some(bit) = ascii {
+                if face.ascii & bit == 0 {
                     continue;
                 }
-                if let Some(&selector) = chars.peek().filter(|&&next| is_selector(next)) {
-                    if cmap.map_variant(ch, selector).is_some() {
+                false
+            } else {
+                let Ok(f) = SkrifaFontRef::from_index(
+                    face.input.data.as_slice(),
+                    face.input.collection_index(),
+                ) else {
+                    continue;
+                };
+                let cmap = f.charmap();
+                let mut chars = cluster.chars().peekable();
+                let mut supported = true;
+                let mut unspecified = false;
+                while let Some(ch) = chars.next() {
+                    if hidden(ch) {
                         continue;
                     }
-                    unspecified = true;
+                    if let Some(&selector) = chars.peek().filter(|&&next| is_selector(next)) {
+                        if cmap.map_variant(ch, selector).is_some() {
+                            continue;
+                        }
+                        unspecified = true;
+                    }
+                    if cmap.map(ch).is_none_or(|g| g.to_u32() == 0) {
+                        supported = false;
+                        break;
+                    }
                 }
-                if cmap.map(ch).is_none_or(|g| g.to_u32() == 0) {
-                    supported = false;
-                    break;
+                if !supported {
+                    continue;
                 }
-            }
-            if !supported {
-                continue;
+                unspecified
+            };
+            // With no requested families only the host order and support
+            // for an explicit variation selector can break a tie.
+            if preferred_families.is_empty() && i < embedded && !unspecified {
+                return Some(i);
             }
             let requested = |name: &str| {
                 preferred_families
@@ -1695,6 +1743,12 @@ impl FontSet {
                         let clip_box = cg
                             .bounding_box(&face.location, Size::new(1_000.0))
                             .map(|b| [b.x_min, b.y_min, b.x_max, b.y_max]);
+                        if clip_box.is_some_and(|[l, b, r, t]| !(r > l && t > b)) {
+                            return Err(Error::new(
+                                exreader_core::error::Status::Font,
+                                "Invalid COLR clip box",
+                            ));
+                        }
                         let variable = colr.item_variation_store().is_some();
                         return Ok(FontColorInfo {
                             kind: FontColorKind::ColrV1,
@@ -1706,18 +1760,19 @@ impl FontSet {
                 Ok(None) => {}
             }
         }
-        if font_ref
-            .color_glyphs()
-            .get_with_format(gid, ColorGlyphFormat::ColrV0)
-            .is_some()
+        if let Ok(colr) = font_ref.colr()
+            && let Some(range) = colr.v0_base_glyph(gid)
         {
+            if range.len() > 256 {
+                return Err(Error::limit("COLR v0 glyph exceeds 256 layers"));
+            }
             return Ok(FontColorInfo {
                 kind: FontColorKind::ColrV0,
                 variable: false,
                 clip_box: None,
             });
         }
-        if self.svg_data(index, glyph, control)?.is_some() {
+        if face.svg_document(&font_ref, glyph, control)?.is_some() {
             return Ok(FontColorInfo {
                 kind: FontColorKind::Svg,
                 variable: false,
@@ -1733,51 +1788,13 @@ impl FontSet {
         glyph: u32,
         control: Option<&Control<'_>>,
     ) -> Result<Option<&[u8]>> {
-        let face = self.source(index)?;
-        let font = SkrifaFontRef::from_index(&face.data, face.collection_index())
+        let face = self
+            .faces
+            .get(index)
+            .ok_or_else(|| Error::argument("Font face index out of range"))?;
+        let font = SkrifaFontRef::from_index(&face.input.data, face.input.collection_index())
             .map_err(|_| Error::new(exreader_core::error::Status::Font, "Invalid font"))?;
-        let Some(raw) = font.table_data(Tag::new(b"SVG ")) else {
-            return Ok(None);
-        };
-        let bad = || {
-            Error::new(
-                exreader_core::error::Status::Font,
-                "Invalid SVG table directory",
-            )
-        };
-        if read_be_u16(raw.as_bytes(), 0) != Some(0) || read_be_u32(raw.as_bytes(), 6) != Some(0) {
-            return Err(bad());
-        }
-        let data = raw.as_bytes();
-        let table = read_be_u32(data, 2).ok_or_else(bad)? as usize;
-        let n = usize::from(read_be_u16(data, table).ok_or_else(bad)?);
-        let mut previous = None;
-        let mut found = None;
-        for i in 0..n {
-            if i % 64 == 0 {
-                check_cancelled(control)?;
-            }
-            let at = table + 2 + i * 12;
-            let lo = read_be_u16(data, at).ok_or_else(bad)?;
-            let hi = read_be_u16(data, at + 2).ok_or_else(bad)?;
-            if hi < lo || previous.is_some_and(|prev| prev >= lo) {
-                return Err(bad());
-            }
-            previous = Some(hi);
-            let start = read_be_u32(data, at + 4).ok_or_else(bad)? as usize;
-            let len = read_be_u32(data, at + 8).ok_or_else(bad)? as usize;
-            if start < 2 + n * 12 || len == 0 {
-                return Err(bad());
-            }
-            let begin = table.checked_add(start).ok_or_else(bad)?;
-            let doc = data
-                .get(begin..begin.checked_add(len).ok_or_else(bad)?)
-                .ok_or_else(bad)?;
-            if (u32::from(lo)..=u32::from(hi)).contains(&glyph) {
-                found = Some(doc);
-            }
-        }
-        Ok(found)
+        face.svg_document(&font, glyph, control)
     }
 
     /// Extract COLR v0 layers in back-to-front order (`exr_font_color_layers`).
@@ -2273,7 +2290,7 @@ impl FontSet {
             ));
         }
         let run_script = script::requested(options.script, utf8);
-        let glyphs = if opentype::supports(run_script, utf8) {
+        let glyphs = if opentype::supports(run_script) {
             self.shape_lookups(index, utf8, options, run_script, vertical, fitted)?
         } else {
             self.shape_syllables(index, utf8, options, run_script, vertical, fitted)?
@@ -2581,6 +2598,12 @@ impl FontSet {
         )
     }
 
+    pub(crate) fn is_bitmap_only(&self, index: usize) -> bool {
+        self.faces
+            .get(index)
+            .is_some_and(|f| f.decorations.bitmap_only)
+    }
+
     /// Returns whether face `index` advertises color tables (COLR/CBDT/sbix/SVG).
     pub fn is_color_face(&self, index: usize) -> bool {
         self.faces.get(index).is_some_and(|f| f.is_color)
@@ -2709,7 +2732,8 @@ fn reorder_myanmar_prebase(text: &str, font: &SkrifaFontRef<'_>, glyphs: &mut [S
 
 /// Whether the first script of a text has no syllables to order or compose.
 pub(crate) fn plain_script(text: &str) -> bool {
-    opentype::supports(script::requested(0, text), text)
+    let script = script::requested(0, text);
+    !script::reorders(script) && opentype::supports(script)
 }
 
 /// Scalars without ink or advance of their own.

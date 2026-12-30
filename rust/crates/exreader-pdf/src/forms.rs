@@ -522,7 +522,7 @@ impl FormReader<'_, '_> {
                 .as_dict()
                 .ok_or_else(|| Error::format("PDF button requires named normal appearances"))?
                 .clone();
-            for (name, _value) in &normal_dict.entries {
+            for (name, _value) in normal_dict.entries() {
                 if name.as_slice() == b"Off" {
                     continue;
                 }

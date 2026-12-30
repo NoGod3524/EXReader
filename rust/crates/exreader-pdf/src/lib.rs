@@ -187,6 +187,7 @@ pub struct PdfDocument {
     raw_bytes: Arc<Vec<u8>>,
     decrypted_bytes: Option<Vec<u8>>,
     ocg: Mutex<OcgCache>,
+    page_cache: Option<render::PageCache>,
     /// Pages whose content passed strict validation for text extraction.
     checked: Vec<OnceLock<()>>,
     native_reader: bool,
@@ -257,13 +258,11 @@ impl PdfDocument {
         Self::open_bytes_with_title(data.to_vec(), String::new(), options, control)
     }
 
-    /// Open a PDF from owned bytes with an explicit title.
-    pub fn open_bytes_with_title(
-        data: Vec<u8>,
-        title: String,
+    fn check_open_input(
+        data: &[u8],
         options: &PdfOpenOptions,
         control: Option<&Control<'_>>,
-    ) -> Result<Self> {
+    ) -> Result<()> {
         check_cancelled(control)?;
         if data.is_empty() {
             return Err(Error::argument("Invalid fixed document bytes"));
@@ -276,9 +275,20 @@ impl PdfDocument {
         {
             return Err(Error::limit("PDF password exceeds 1024 bytes"));
         }
-        if !has_pdf_header(&data) {
+        if !has_pdf_header(data) {
             return Err(Error::format("Invalid PDF header"));
         }
+        Ok(())
+    }
+
+    /// Open a PDF from owned bytes with an explicit title.
+    pub fn open_bytes_with_title(
+        data: Vec<u8>,
+        title: String,
+        options: &PdfOpenOptions,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        Self::check_open_input(&data, options, control)?;
 
         // Framed transports sometimes end inside the final marker. Only
         // the read-side structural parser uses a completed suffix. Retain
@@ -294,10 +304,21 @@ impl PdfDocument {
         } else {
             data.as_slice()
         };
+        let summary = validate::structure(validation_input, control)?;
+        Self::from_validated(data, title, options, control, summary)
+    }
+
+    fn from_validated(
+        data: Vec<u8>,
+        title: String,
+        options: &PdfOpenOptions,
+        control: Option<&Control<'_>>,
+        summary: validate::Summary,
+    ) -> Result<Self> {
         let validate::Summary {
             security,
             mut raw_info,
-        } = validate::structure(validation_input, control)?;
+        } = summary;
         check_cancelled(control)?;
         let password = options.password.as_deref().unwrap_or("");
         let normalized;
@@ -333,15 +354,18 @@ impl PdfDocument {
         let mut labels = vec![String::new(); raw_pages.len()];
         labels::apply_strings(pdf.xref(), &mut labels, title.len(), control)?;
         let mut pages = Vec::with_capacity(raw_pages.len());
+        let mut last_parent = None;
         for (i, page) in raw_pages.iter().enumerate() {
             poll_control(control, Stage::Read, i as u64, raw_pages.len() as u64)?;
             // A valid page tree can contain a disjoint CropBox. Preserve
             // its index and error without discarding unrelated pages.
-            pages.push(extract_page_geometry(page).map(|geometry| FixedPage {
-                id: format!("page-{}", i + 1),
-                label: std::mem::take(&mut labels[i]),
-                geometry,
-            }));
+            pages.push(
+                extract_page_geometry(page, &mut last_parent).map(|geometry| FixedPage {
+                    id: format!("page-{}", i + 1),
+                    label: std::mem::take(&mut labels[i]),
+                    geometry,
+                }),
+            );
         }
 
         poll_control(control, Stage::Read, pages.len() as u64, pages.len() as u64)?;
@@ -390,6 +414,7 @@ impl PdfDocument {
             raw_bytes,
             decrypted_bytes,
             ocg: Mutex::new(OcgCache::default()),
+            page_cache: None,
         })
     }
 
@@ -604,9 +629,25 @@ impl PdfDocument {
         }
     }
 
-    /// Retained file bytes and owned page records, excluding decoder internals.
+    /// Retain up to eight recent pages or tiles and 24 sampled image
+    /// XObjects within 8 MiB of pixels. Images may use at most half this
+    /// budget. Use only with stable font resolvers. Optional content,
+    /// host callbacks and custom render budgets always take the full path.
+    #[must_use]
+    pub fn with_page_cache(mut self) -> Self {
+        if !self.has_optional_content_groups() {
+            self.page_cache = Some(render::PageCache::default());
+        }
+        self
+    }
+
+    /// Retained file bytes, page records and cached bitmaps, excluding decoder internals.
     pub fn memory_size(&self) -> usize {
         size_of::<Self>()
+            + self
+                .page_cache
+                .as_ref()
+                .map_or(0, render::PageCache::memory_size)
             + self.raw_bytes.capacity()
             + self.decrypted_bytes.as_ref().map_or(0, Vec::capacity)
             + self.title.capacity()
@@ -642,7 +683,7 @@ impl PdfDocument {
         renderer::interpreter::interpret_page(
             raw,
             matrix,
-            device,
+            renderer::interpreter::PageTarget::Device(device),
             &renderer::interpreter::InterpretOptions {
                 native_reader: self.native_reader,
                 tile: None,
@@ -703,30 +744,23 @@ impl PdfDocument {
         }
         Ok(Some(pdf))
     }
-    fn render_overlay_page(
+    fn render_view(
         &self,
         page: usize,
         scale: f64,
         tile: Option<TileRect>,
         options: &RenderOptions,
         control: Option<&Control<'_>>,
-    ) -> Option<Result<Bitmap>> {
-        let overlay = match self.overlay(
-            page,
-            scale * self.page_at(page).ok()?.geometry.unit_scale,
-            control,
-        ) {
-            Ok(None) => return None,
-            Ok(Some(pdf)) => Ok(pdf),
-            Err(err) => Err(err),
-        };
-        Some((|| {
-            let overlay = overlay?;
-            let raw_page = overlay
+    ) -> Result<Bitmap> {
+        let draw = |cache: Option<&render::PageCache>| {
+            self.check_annotation_objects(page, control)?;
+            let geometry = self.page_at(page)?.geometry;
+            let overlay = self.overlay(page, scale * geometry.unit_scale, control)?;
+            let pdf = overlay.as_deref().unwrap_or(&self.pdf);
+            let raw_page = pdf
                 .pages()
                 .get(page)
                 .ok_or_else(|| Error::argument("PDF page is out of range"))?;
-            let geometry = self.page_at(page)?.geometry;
             render::render_with_policy(
                 self.native_reader,
                 raw_page,
@@ -736,8 +770,15 @@ impl PdfDocument {
                 options,
                 &self.interpreter_settings,
                 control,
+                // Overlay PDFs own separate xrefs and may reuse object IDs.
+                cache.filter(|_| overlay.is_none()),
             )
-        })())
+        };
+        if let Some(cache) = &self.page_cache {
+            cache.render(page, scale, tile, options, control, draw)
+        } else {
+            draw(None)
+        }
     }
 }
 
@@ -768,25 +809,7 @@ impl FixedDocument for PdfDocument {
         options: &RenderOptions,
         control: Option<&Control<'_>>,
     ) -> Result<Bitmap> {
-        self.check_annotation_objects(page, control)?;
-        if let Some(result) = self.render_overlay_page(page, scale, None, options, control) {
-            return result;
-        }
-        let raw_page = self
-            .pdf
-            .pages()
-            .get(page)
-            .ok_or_else(|| Error::argument("PDF page is out of range"))?;
-        render::render_with_policy(
-            self.native_reader,
-            raw_page,
-            &self.pages[page].as_ref().map_err(Clone::clone)?.geometry,
-            scale,
-            None,
-            options,
-            &self.interpreter_settings,
-            control,
-        )
+        self.render_view(page, scale, None, options, control)
     }
 
     fn render_tile(
@@ -797,25 +820,7 @@ impl FixedDocument for PdfDocument {
         options: &RenderOptions,
         control: Option<&Control<'_>>,
     ) -> Result<Bitmap> {
-        self.check_annotation_objects(page, control)?;
-        if let Some(result) = self.render_overlay_page(page, scale, Some(tile), options, control) {
-            return result;
-        }
-        let raw_page = self
-            .pdf
-            .pages()
-            .get(page)
-            .ok_or_else(|| Error::argument("PDF page is out of range"))?;
-        render::render_with_policy(
-            self.native_reader,
-            raw_page,
-            &self.pages[page].as_ref().map_err(Clone::clone)?.geometry,
-            scale,
-            Some(tile),
-            options,
-            &self.interpreter_settings,
-            control,
-        )
+        self.render_view(page, scale, Some(tile), options, control)
     }
 
     fn load_text(&self, page: usize, control: Option<&Control<'_>>) -> Result<FixedText> {
@@ -964,7 +969,16 @@ fn decimal(raw: &[u8]) -> Option<f64> {
     (count > 0).then_some(if negative { -value } else { value })
 }
 
-fn extract_page_geometry(page: &hayro_syntax::page::Page<'_>) -> Result<PageGeometry> {
+#[derive(Clone, Copy, Default)]
+struct InheritedBoxes {
+    media: Option<[f64; 4]>,
+    crop: Option<[f64; 4]>,
+}
+
+fn extract_page_geometry(
+    page: &hayro_syntax::page::Page<'_>,
+    last_parent: &mut Option<(hayro_syntax::object::ObjRef, InheritedBoxes)>,
+) -> Result<PageGeometry> {
     use hayro_syntax::object::{Array, Dict};
 
     fn read_box(dict: &Dict<'_>, key: &[u8]) -> Option<[f64; 4]> {
@@ -999,19 +1013,36 @@ fn extract_page_geometry(page: &hayro_syntax::page::Page<'_>) -> Result<PageGeom
         }
     }
 
-    let mut node = page.raw().clone();
-    let mut media = None;
-    let mut crop = None;
-    for _ in 0..128 {
-        media = media.or_else(|| read_box(&node, b"MediaBox"));
-        crop = crop.or_else(|| read_box(&node, b"CropBox"));
-        if media.is_some() && crop.is_some() {
-            break;
-        }
-        let Some(parent) = node.get::<Dict<'_>>(b"Parent") else {
-            break;
+    let mut media = read_box(page.raw(), b"MediaBox");
+    let mut crop = read_box(page.raw(), b"CropBox");
+    if media.is_none() || crop.is_none() {
+        // Resolving a parent can rescan its entire Kids array. Remember
+        // inherited values, including absent boxes, for adjacent siblings.
+        // A box supplied by the child must never enter this cache.
+        let key = page.raw().get_ref(b"Parent");
+        let inherited = if let Some((id, boxes)) = *last_parent
+            && key == Some(id)
+        {
+            boxes
+        } else {
+            let mut node = page.raw().clone();
+            let mut boxes = InheritedBoxes::default();
+            for _ in 1..128 {
+                let Some(parent) = node.get::<Dict<'_>>(b"Parent") else {
+                    break;
+                };
+                boxes.media = boxes.media.or_else(|| read_box(&parent, b"MediaBox"));
+                boxes.crop = boxes.crop.or_else(|| read_box(&parent, b"CropBox"));
+                if boxes.media.is_some() && boxes.crop.is_some() {
+                    break;
+                }
+                node = parent;
+            }
+            *last_parent = key.map(|id| (id, boxes));
+            boxes
         };
-        node = parent;
+        media = media.or(inherited.media);
+        crop = crop.or(inherited.crop);
     }
     let normalize = |[x, y, x2, y2]: [f64; 4]| [x.min(x2), y.min(y2), x.max(x2), y.max(y2)];
     let media = normalize(media.unwrap_or_else(|| {

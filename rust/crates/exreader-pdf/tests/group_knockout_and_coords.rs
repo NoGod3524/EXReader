@@ -79,6 +79,33 @@ fn render_status(pdf: &[u8]) -> Result<exreader_core::bitmap::Bitmap, Status> {
 }
 
 #[test]
+fn graphics_state_lookups_are_local_to_the_current_stream() {
+    let form = form_obj(
+        "/BBox [0 0 32 32] /Resources << /ExtGState << /A << /ca 0 >> >> >>",
+        "/A gs 0 1 0 rg 8 0 8 32 re f",
+    );
+    let data = build_pdf(
+        "",
+        "/ExtGState << /A << /ca 1 >> >> /XObject << /Child 5 0 R >>",
+        "0 0 1 rg 0 0 32 32 re f /A gs 1 0 0 rg 0 0 8 32 re f /Child Do /A gs 16 0 8 32 re f",
+        &[form],
+    );
+    let prefixed = [b"transport header\n".as_slice(), &data].concat();
+    for input in [data, prefixed] {
+        let doc =
+            PdfDocument::open_reader_memory(&input, &PdfOpenOptions::default(), None).unwrap();
+        let page = doc.render(0, 1., &RenderOptions::default(), None).unwrap();
+        for (x, rgb) in [
+            (4, [255, 0, 0, 255]),
+            (12, [0, 0, 255, 255]),
+            (20, [255, 0, 0, 255]),
+        ] {
+            assert_eq!(page.pixel_rgba(x, 16), Some(rgb));
+        }
+    }
+}
+
+#[test]
 fn sampled_rgb_is_packed_before_fractional_clip_and_opacity() {
     let points = [(0, 28), (1, 28), (0, 29), (1, 29), (0, 31), (4, 31)];
     for (alpha, expected) in [

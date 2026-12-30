@@ -147,3 +147,103 @@ Exit codes:
   budgets (`exr_fixed_render_ex`), passwords, streaming opens, text extraction,
   search, annotations, OCG layers, and signatures are outside this tool's scope.
   Agreement here covers raster output on the selected pages and scales.
+
+## New pages and revisits
+
+Run `benchmark_pdf.py` from the repository root inside a guarded verification
+script. Supply absolute paths to the native and Rust SDKs.
+
+```powershell
+$tool = 'rust/crates/exreader-abi/tools/benchmark_pdf.py'
+python -I -B $tool --reference $ref --candidate $new --runs 5 --output "$env:EXR_QA_DIR/pdf-ms.json"
+python -I -B $tool --reference $ref --candidate $new --zoom --runs 3 --output "$env:EXR_QA_DIR/pdf-zoom.json"
+python -I -B $tool --reference $ref --candidate $new --shared-stream --runs 5 --output "$env:EXR_QA_DIR/pdf-shared.json"
+python -I -B $tool --reference $ref --candidate $new --object-stream --runs 5 --output "$env:EXR_QA_DIR/pdf-objects.json"
+```
+
+Each measured run opens a fresh in-memory document. The two libraries alternate
+order after an initial warm-up. The report separates opening, the first render,
+first visits to other pages and revisits. Frame hashes include the actual
+pixel data, and dimensions, channels and stride are compared separately.
+Each revisit must reproduce the initial frame. SHA-256 calculation and buffer
+release are outside the render timer.
+
+On the large fixtures the one-based page sequence is 1 through 6, 23, 82,
+then 23 and 82 again. Single-page blend fixtures measure a cold render and
+one revisit. The report keeps the individual page medians. A fast revisit
+alone provides no evidence about the first visit to a different page.
+
+The `--zoom` run uses pages 7, 8, 11, 12, 14, 20, 31, 56, 71 and 94 of all
+three large files at 50%, 100% and 150%. It revisits pages 94, 56 and 7 at
+each scale. These cases cover fractional round joins, dashed curves and
+gradients that cross a rounding boundary inside one row.
+
+The `--shared-stream` run generates 16, 128 and 512 page dictionaries that
+refer to one 1 MiB content stream. It checks the first, middle and final
+pages and returns to the first. Keep the content size fixed when comparing
+the opening times. This isolates the cost of resolving repeated references.
+
+The `--object-stream` run puts 16, 128, 512 or 2,048 page dictionaries in a
+single compressed stream. The page width varies with the member index.
+Checking the first, middle and final pages detects a reused page dictionary
+or an incorrect offset. The reader retains one decoded object stream and
+its member index if the combined allocation fits in 1 MiB.
+
+When adjacent pages refer to the same parent, the geometry pass reuses
+the inherited MediaBox and CropBox. It caches missing boxes too, since
+looking up a missing CropBox can require reading the whole list of siblings.
+Each child still applies its own overrides and intersection. The two
+inherited boxes are discarded when the document finishes opening.
+
+A valid cross-reference entry can select one of several versions of a
+compressed member. A broken slot in an intact index fails the read.
+When the index itself is broken, read recovery can reconstruct an unambiguous
+stream. Neither recovery path authorizes editing the damaged input.
+
+An immutable PDF handle can retain up to eight recent views and 24
+sampled RGB images. The combined pixel budget is 8 MiB per document,
+of which sampled images can use at most 4 MiB. At most four sampled
+images may exceed 256 KiB each. A view hit returns caller-owned pixels.
+An image hit applies the current clip and blend to the stored source.
+For a uniform color under a varying gray mask, the cache keeps one RGB
+value and one alpha byte per pixel. Other samples retain their RGBA bytes.
+Explicit raster budgets, progress or cancellation callbacks, and mutable
+page state bypass the shared cache. Closing the document releases it.
+
+For a full, isolated RGB page, the renderer can use the output buffer as
+the outer transparency group. It composites that group over the requested
+paper before rendering annotations. Partial clips, non-isolated groups and
+custom work limits still use separate storage. Both paths charge the same
+layer and compositing budgets.
+
+Page-tree traversal shares ordered dictionaries with the object cache. Inserting,
+replacing or removing an entry detaches that dictionary. Nested dictionaries stay
+shared until edited. A form update must preserve both the duplicate-key order and
+the source spans of the original object. Raw content bytes are shared across
+references to the same stream and held separately from editable metadata.
+
+Large raster operations without callbacks can divide disjoint rows among up to
+four workers. A baseline 4:2:0 JPEG still decodes coefficients in scan order.
+Row bands start on 16-row boundaries and read neighboring chroma samples across
+the boundary. Filtering and alpha compositing retain the same tap order. A
+thread creation failure leaves the remaining rows to the calling thread.
+
+The native reader can retry a failed baseline JPEG scan when an image
+dimension exceeds 8,192 pixels. The retry requires a verified end of
+entropy data and a known number of missing bits. The decoder rejects
+restart sequences on this path, polls for cancellation and preserves
+the input and bitmap budgets.
+
+### Windows x64 release comparison
+
+Against native `exreader.dll` (`09b150a17e30`), Rust `exreader_abi.dll`
+(`80e2aa977217`) passed `compare_pdf.py` across all 1,058 repository PDF
+fixtures with zero hard mismatches:
+
+- `extent=1024` (first page): `825/825` bit-exact (`0` pixel diffs), `233`
+  `agreed_non_renderable`.
+- `extent=1024 --all-pages`: `1,184/1,184` bit-exact across `1,430` page cases
+  (`0` pixel diffs), `246` `agreed_non_renderable`.
+- `extent=192` (first page): `823/825` bit-exact (`824` `peak<=1`, `2` tiny
+  blend differences on `pdf-blend/compound.pdf` peak `1` and
+  `pdf-blend/primitives.pdf` peak `2`), `233` `agreed_non_renderable`.

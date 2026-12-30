@@ -4,6 +4,9 @@
 use super::*;
 use resvg::tiny_skia as sk;
 
+mod fill;
+pub(super) use fill::fill_coverage;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Bounds {
     l: u32,
@@ -283,6 +286,13 @@ impl ClipRect {
     // Only truly axis-aligned edges qualify for the rectangular shortcut.
     #[allow(clippy::float_cmp)]
     pub(super) fn from_path(segments: &[PathSegment], matrix: [f64; 6]) -> Option<Self> {
+        let segments = match segments {
+            [_, _, _, _, e, last] if e.verb == PathVerb::Line && last.verb == PathVerb::Close => {
+                // Outline pens can emit the final edge explicitly before Close.
+                &segments[..5]
+            }
+            _ => segments,
+        };
         if segments.len() != 5
             || segments[0].verb != PathVerb::Move
             || !segments[1..4].iter().all(|s| s.verb == PathVerb::Line)
@@ -388,9 +398,16 @@ impl ClipRect {
             let height = (self.bottom.min(y + 1.0) - self.top.max(y)).max(0.0);
             return (width * height * 255.0).round() as u8;
         }
-        let lo = ((self.top - y) * 4. - 0.5).ceil().clamp(0., 4.);
-        let hi = ((self.bottom - y) * 4. - 0.5).ceil().clamp(0., 4.);
-        (width * (hi - lo) * 63.75).round() as u8
+        // The scan converter adds f32 spans at four sample centres. A
+        // single f64 area multiply can fall on the other side of a byte tie.
+        let mut covered = 0.0_f32;
+        for j in 0..4 {
+            let sample = y + 0.125 + 0.25 * f64::from(j);
+            if self.top <= sample && sample < self.bottom {
+                covered += width as f32;
+            }
+        }
+        (covered * 63.75).round() as u8
     }
 }
 

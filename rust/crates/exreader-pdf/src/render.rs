@@ -11,8 +11,11 @@ use hayro_interpret::InterpreterSettings;
 use hayro_interpret::kurbo::BezPath;
 use hayro_syntax::page::Page;
 
-use crate::renderer::interpreter::{InterpretOptions, interpret_page};
+use crate::renderer::interpreter::{InterpretOptions, PageTarget, interpret_page};
 use crate::renderer::surface::{PdfCanvas, PdfCanvasConfig, PdfDevice, PdfFillRule};
+
+mod cache;
+pub(crate) use cache::{ImageKey, MAX_IMAGE_BYTES, PageCache};
 
 /// Render a page or viewport tile to a straight-RGBA or grayscale [`Bitmap`].
 pub fn render_page_or_tile(
@@ -33,6 +36,7 @@ pub fn render_page_or_tile(
         options,
         interpreter_settings,
         control,
+        None,
     )
 }
 
@@ -46,6 +50,7 @@ pub(crate) fn render_with_policy(
     options: &RenderOptions,
     interpreter_settings: &InterpreterSettings,
     control: Option<&Control<'_>>,
+    cache: Option<&PageCache>,
 ) -> Result<Bitmap> {
     poll_control(control, Stage::Render, 0, 1)?;
     let format = PixelFormat::from_channels(options.channels)?;
@@ -78,7 +83,7 @@ pub(crate) fn render_with_policy(
         return Err(Error::limit("Rendered bitmap exceeds 64 MiB pixel budget"));
     }
 
-    let mut canvas = PdfCanvas::create(
+    let mut canvas = PdfCanvas::for_page(
         &PdfCanvasConfig {
             width: pixel_w,
             height: pixel_h,
@@ -117,10 +122,14 @@ pub(crate) fn render_with_policy(
     crop_path.close_path();
     canvas.clip(&crop_path, view.matrix, PdfFillRule::NonZero, false)?;
 
+    let target = match cache {
+        Some(cache) => PageTarget::Cached(&mut canvas, cache),
+        None => PageTarget::Device(&mut canvas),
+    };
     interpret_page(
         page,
         view.matrix,
-        &mut canvas,
+        target,
         &InterpretOptions {
             native_reader,
             tile: grid,

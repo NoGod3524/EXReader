@@ -208,6 +208,13 @@ fn terminal_run(items: &[PlacedGlyphItem], end: usize, font: Option<&FontSet>) -
     tail
 }
 
+#[derive(Clone, Copy)]
+enum Measure {
+    Provisional,
+    Line,
+    FirstCluster,
+}
+
 // Trim adjacent and edge marks, then take any remaining excess over `limit`
 // from the marks in reading order. Returns the width of the line.
 fn arrange(
@@ -215,7 +222,7 @@ fn arrange(
     font: Option<&FontSet>,
     limit: Option<f32>,
     mut output: Option<&mut [PlacedGlyphItem]>,
-    provisional: bool,
+    measure: Measure,
 ) -> f32 {
     let visible = |it: &PlacedGlyphItem| it.glyph.flags & GLYPH_HIDDEN == 0;
     let first = items.iter().position(visible).unwrap_or(items.len());
@@ -223,9 +230,18 @@ fn arrange(
     let tail = terminal_run(items, end, font).max(first);
     let mut width = 0.;
     let mut spare = 0.;
-    for (i, it) in items.iter().enumerate() {
+    // A float slot needs only the first cluster, but a neighbouring mark
+    // or a terminal punctuation run can change that cluster's advance.
+    let count = match (measure, items.first()) {
+        (Measure::FirstCluster, Some(head)) => items
+            .iter()
+            .take_while(|it| it.glyph.cluster_start == head.glyph.cluster_start)
+            .count(),
+        _ => items.len(),
+    };
+    for (i, it) in items[..count].iter().enumerate() {
         let g = &it.glyph;
-        let alone = provisional && alone(items, i);
+        let alone = matches!(measure, Measure::Provisional) && alone(items, i);
         let mut advance = g.advance;
         if items
             .get(i + 1)
@@ -335,12 +351,15 @@ impl Fit {
         east_asian: bool,
     ) -> bool {
         let n = items.len();
-        let run = items.len() - terminal_run(items, n, font);
+        // Only distinguish zero, one, two or more than two trailing marks.
+        // Keep hidden items in this suffix because they interrupt a run.
+        let suffix = &items[n.saturating_sub(3)..];
+        let run = suffix.len() - terminal_run(suffix, suffix.len(), font);
         if self.pooled && run > 2 {
             return true;
         }
         self.pooled = false;
-        if arrange(items, font, None, None, true) <= available + 0.001 {
+        if arrange(items, font, None, None, Measure::Provisional) <= available + 0.001 {
             self.pooled = run > 1;
             return true;
         }
@@ -357,11 +376,12 @@ impl Fit {
             gaps += 1;
         }
         if gaps > 0
-            && available - arrange(previous, font, None, None, true) <= cap * gaps as f32 + 0.001
+            && available - arrange(previous, font, None, None, Measure::Provisional)
+                <= cap * gaps as f32 + 0.001
         {
             return false;
         }
-        arrange(items, font, Some(available), None, true) <= available + 0.001
+        arrange(items, font, Some(available), None, Measure::Provisional) <= available + 0.001
     }
 }
 
@@ -375,8 +395,12 @@ pub(super) fn segment(
         return None;
     }
     let mut result = items.to_vec();
-    arrange(items, font, None, Some(&mut result), true);
+    arrange(items, font, None, Some(&mut result), Measure::Provisional);
     Some(result)
+}
+
+pub(super) fn first_cluster_width(items: &[PlacedGlyphItem], font: Option<&FontSet>) -> f32 {
+    arrange(items, font, None, None, Measure::FirstCluster)
 }
 
 /// Width of a finished line whose marks may be compressed to `limit`.
@@ -386,7 +410,13 @@ pub(super) fn line_width(
     limit: f32,
     east_asian: bool,
 ) -> f32 {
-    arrange(items, font, east_asian.then_some(limit), None, false)
+    arrange(
+        items,
+        font,
+        east_asian.then_some(limit),
+        None,
+        Measure::Line,
+    )
 }
 
 pub(super) fn finish(
@@ -404,7 +434,7 @@ pub(super) fn finish(
         font,
         east_asian.then_some(limit),
         Some(&mut result),
-        false,
+        Measure::Line,
     );
     Some(result)
 }

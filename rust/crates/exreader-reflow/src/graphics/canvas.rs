@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: MIT
 use super::display;
 use super::raster::{
-    Bounds, ClipRect, coverage, drawing_region, geometry, inverse, sample_layer, validate_layer,
+    Bounds, ClipRect, coverage, drawing_region, fill_coverage, geometry, inverse, sample_layer,
+    validate_layer,
 };
 use super::*;
 use std::sync::Arc;
@@ -430,6 +431,13 @@ impl<'a> Canvas<'a> {
     pub fn charge_work(&mut self, units: usize) -> Result<()> {
         self.run(|c| c.charge(units))
     }
+    /// Maximum number of mask pixels that could still be composited. The
+    /// actual clipped rows are charged by blend_alpha_mask, in paint order.
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    pub(crate) fn remaining_mask_pixels(&self) -> usize {
+        self.work_budget.saturating_sub(self.work) / (4 + self.blend_cost())
+    }
+
     fn charge(&mut self, cost: usize) -> Result<()> {
         if cost > self.work_budget.saturating_sub(self.work) || self.work > self.work_budget {
             return Err(Error::limit("Canvas raster work budget exceeded"));
@@ -1196,7 +1204,10 @@ impl<'a> Canvas<'a> {
                     if let Some(rect) = ClipRect::from_path(segments, [1., 0., 0., 1., 0., 0.]) {
                         rect.transformed_mask(dirty, matrix)
                     } else {
-                        coverage(dirty, path.as_ref(), rule)?
+                        fill_coverage(dirty, segments, matrix, rule, |cost| {
+                            c.check()?;
+                            c.charge(cost)
+                        })?
                     };
                 (dirty, data)
             };
@@ -1333,7 +1344,12 @@ impl<'a> Canvas<'a> {
             let fill = (style.flags & DRAW_FILL != 0)
                 .then(|| {
                     ClipRect::from_path(segments, matrix).map_or_else(
-                        || coverage(r, fill_path.as_ref(), style.rule),
+                        || {
+                            fill_coverage(r, segments, matrix, style.rule, |cost| {
+                                c.check()?;
+                                c.charge(cost)
+                            })
+                        },
                         |rect| Ok(rect.fill_mask(r)),
                     )
                 })
@@ -1389,9 +1405,8 @@ impl<'a> Canvas<'a> {
             Ok(())
         })
     }
-    fn direct_page_ink(&self, color: u32) -> bool {
+    fn direct_page_ink(&self) -> bool {
         self.reflow
-            && color as u8 == 255
             && self.layers.is_empty()
             && self.state.blend == BlendMode::Normal
             && self.state.clip.is_none()
@@ -1434,7 +1449,7 @@ impl<'a> Canvas<'a> {
                 (y + h).ceil() as u32,
             );
             c.charge(r.area().saturating_mul(4 + c.blend_cost()))?;
-            if c.direct_page_ink(color) {
+            if color as u8 == 255 && c.direct_page_ink() {
                 return c.opaque_page_rect(r, color.to_be_bytes());
             }
             let p = Element::pixel(color.to_be_bytes()).in_space(GROUP_RGB, c.group_space());
@@ -1447,10 +1462,9 @@ impl<'a> Canvas<'a> {
             Ok(())
         })
     }
-    // On a page with no layers or masks the source is already a byte
-    // coverage. For opaque ink over opaque paper, source-over reduces
-    // exactly to byte interpolation (255 is odd, so there are no ties).
-    fn opaque_glyph_rows(
+    // Page ink alpha is multiplied with each byte of coverage using
+    // truncating division before source-over, for both RGBA and gray.
+    fn glyph_rows(
         &mut self,
         bounds: Bounds,
         origin: [i32; 2],
@@ -1461,8 +1475,17 @@ impl<'a> Canvas<'a> {
         let width = bounds.width() as usize;
         let stride = self.width() as usize;
         let [dx, dy] = origin;
-        let [red, green, blue, _] = ink.map(u32::from);
+        let [red, green, blue, opacity] = ink.map(u32::from);
         let gray = (77 * red + 150 * green + 29 * blue + 128) >> 8;
+        let black = ink == [0, 0, 0, 255];
+        let ink_alpha = |coverage: u8| {
+            let coverage = u32::from(coverage);
+            if opacity == 255 {
+                coverage
+            } else {
+                coverage * opacity / 255
+            }
+        };
         let blend = |old: u8, new: u32, alpha: u32| {
             ((u32::from(old) * (255 - alpha) + new * alpha + 127) / 255) as u8
         };
@@ -1475,11 +1498,21 @@ impl<'a> Canvas<'a> {
             if self.bitmap.channels == 1 {
                 let dst = &mut self.bitmap.pixels[index..index + width];
                 for (pixel, &coverage) in dst.iter_mut().zip(row) {
-                    *pixel = blend(*pixel, gray, u32::from(coverage));
+                    *pixel = blend(*pixel, gray, ink_alpha(coverage));
                 }
             } else {
                 let dst = &mut self.bitmap.pixels.as_chunks_mut::<4>().0[index..index + width];
+                // Black over untouched white is the inverse of the mask.
+                // Check the actual row, since earlier glyphs can overlap it.
+                if black && dst.iter().all(|&pixel| pixel == [255; 4]) {
+                    for (pixel, &coverage) in dst.iter_mut().zip(row) {
+                        let shade = !coverage;
+                        *pixel = [shade, shade, shade, 255];
+                    }
+                    continue;
+                }
                 for (pixel, &coverage) in dst.iter_mut().zip(row) {
+                    let coverage = ink_alpha(coverage) as u8;
                     if coverage == 0 {
                         continue;
                     }
@@ -1532,8 +1565,8 @@ impl<'a> Canvas<'a> {
                 r = r.crop(l, t, right, b);
             }
             c.charge(r.area().saturating_mul(4 + c.blend_cost()))?;
-            if c.direct_page_ink(color) {
-                return c.opaque_glyph_rows(r, [dx, dy], mw, alpha, color.to_be_bytes());
+            if c.direct_page_ink() {
+                return c.glyph_rows(r, [dx, dy], mw, alpha, color.to_be_bytes());
             }
             let p = Element::pixel(color.to_be_bytes()).in_space(GROUP_RGB, c.group_space());
             for y in r.rows() {
@@ -1727,6 +1760,54 @@ impl<'a> Canvas<'a> {
         let h = f64::from(layer.bitmap.height);
         self.image_cmyk(layer, inks, [a * w, b * w, c * h, d * h, e, f], alpha)
     }
+    // COLR and SVG surfaces already have device coverage. Copy one pixel
+    // per sample, rotating the finished surface for sideways glyphs.
+    pub(crate) fn glyph_surface(
+        &mut self,
+        bitmap: &Bitmap,
+        [dx, dy]: [i32; 2],
+        sideways: bool,
+        opacity: u8,
+        clip: [f32; 4],
+    ) -> Result<()> {
+        self.run(|canvas| {
+            bitmap.validate()?;
+            let (w, h) = if sideways {
+                (bitmap.height, bitmap.width)
+            } else {
+                (bitmap.width, bitmap.height)
+            };
+            let [l, t, r, b] = clip.map(|v| v.ceil() as u32);
+            let area = canvas.clip_dirty().crop(l, t, r, b).crop(
+                dx.max(0) as u32,
+                dy.max(0) as u32,
+                dx.saturating_add_unsigned(w).max(0) as u32,
+                dy.saturating_add_unsigned(h).max(0) as u32,
+            );
+            canvas.charge(area.area().saturating_mul(4 + canvas.blend_cost()))?;
+            let space = canvas.group_space();
+            for y in area.rows() {
+                canvas.check()?;
+                let v = (i64::from(y) - i64::from(dy)) as u32;
+                for x in area.columns() {
+                    let u = (i64::from(x) - i64::from(dx)) as u32;
+                    let (sx, sy) = if sideways {
+                        (v, bitmap.height - 1 - u)
+                    } else {
+                        (u, v)
+                    };
+                    let mut rgba = bitmap.pixel_rgba(sx, sy).unwrap_or_default();
+                    rgba[3] = (u16::from(rgba[3]) * u16::from(opacity) / 255) as u8;
+                    if rgba[3] != 0 {
+                        let ink = Element::pixel(rgba).in_space(GROUP_RGB, space);
+                        canvas.put(x, y, ink, 1., canvas.state.blend);
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
     // Embedded bitmap strikes use the same 8-bit straight RGBA samples
     // as pictures. Project pixel centers at double precision, rounding
     // only the final source coordinate to single precision.
@@ -2110,11 +2191,32 @@ mod tests {
     }
 
     #[test]
+    fn black_ink_respects_previously_painted_pixels() {
+        let cfg = CanvasConfig::rgba(20, 2, 0xFFFF_FFFF);
+        let mut page = Canvas::create_reflow(&cfg, None).unwrap();
+        let mut reference = Canvas::create(&cfg).unwrap();
+        let mask: Vec<u8> = (0..=255).step_by(17).collect();
+        for (x, y, ink) in [
+            (0, 0, 0x0000_00FF),
+            (3, 1, 0x2367_E8FF),
+            (4, 0, 0x0000_00FF),
+            (0, 1, 0x0000_00FF),
+        ] {
+            for canvas in [&mut page, &mut reference] {
+                canvas
+                    .blend_alpha_mask(x, y, 16, 1, &mask, ink, None)
+                    .unwrap();
+            }
+            assert_eq!(page.bitmap.pixels, reference.bitmap.pixels);
+        }
+    }
+
+    #[test]
     fn page_glyph_rows_match_compositor_for_all_coverages() {
         let mask: Vec<_> = (0..=255u8).cycle().take(3 * 258).collect();
         for channels in [1, 4] {
             for paper in [0xFFFF_FFFF, 0x3191_37FF, 0x9819_E670, 0] {
-                for ink in [0x0000_00FF, 0xFFFF_FFFF, 0x892E_3DFF] {
+                for ink in [0x0000_00FF, 0xFFFF_FFFF, 0x892E_3DFF, 0x3BA4_ED97] {
                     let mut cfg = CanvasConfig::rgba(256, 3, paper);
                     cfg.channels = channels;
                     let mut fast = Canvas::create_reflow(&cfg, None).unwrap();
@@ -2123,7 +2225,8 @@ mod tests {
                         .unwrap();
                     for y in 1..3 {
                         for x in 0..256 {
-                            let a = unit(mask[(y * 258 + x + 1) as usize]);
+                            let coverage = u32::from(mask[(y * 258 + x + 1) as usize]);
+                            let a = unit((coverage * (ink & 255) / 255) as u8);
                             if a > 0. {
                                 let source = Element {
                                     alpha: a,

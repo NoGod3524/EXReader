@@ -17,7 +17,17 @@ fn layout(font: &str, width: f32, css: &str, body: &str) -> Layout {
     layout_at(font, [width, 200.], css, body)
 }
 
-fn layout_at(font: &str, [width, height]: [f32; 2], css: &str, body: &str) -> Layout {
+fn layout_at(font: &str, size: [f32; 2], css: &str, body: &str) -> Layout {
+    layout_with_margin(font, size, 0., css, body)
+}
+
+fn layout_with_margin(
+    font: &str,
+    [width, height]: [f32; 2],
+    margin: f32,
+    css: &str,
+    body: &str,
+) -> Layout {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let font = Arc::new(FontSet::open(root.join(font)).unwrap());
     let html = format!("<html><body>{body}</body></html>");
@@ -27,7 +37,7 @@ fn layout_at(font: &str, [width, height]: [f32; 2], css: &str, body: &str) -> La
         page: LayoutOptions {
             width,
             height,
-            margin: 0.,
+            margin,
             font_size: 20.,
             line_height: 1.2,
             paragraph_spacing: 0.,
@@ -205,7 +215,8 @@ fn a_float_retries_the_unplaced_text_when_the_hyphen_does_not_fit() {
 #[test]
 fn a_float_keeps_the_unplaced_suffix_across_a_page_break() {
     let body = "<p>aaaaaa&#xad;<span>x</span>b</p>";
-    let page = layout_at(HYPHEN, [60., 24.], SOFT_FLOAT, body);
+    // Keep exactly 60 x 24 px of usable space on a valid 32 px page.
+    let page = layout_with_margin(HYPHEN, [68., 32.], 4., SOFT_FLOAT, body);
     assert_eq!(page.pages().len(), 2);
     let lines: Vec<_> = page
         .lines()

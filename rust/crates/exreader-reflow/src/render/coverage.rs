@@ -5,6 +5,13 @@
 //! smooth rasterizer of FreeType (FreeType License), which paints the text of
 //! the C engine.
 
+use exreader_core::error::{Error, Result, Status};
+use skrifa::raw::{
+    model::glyph::outline::{OutlineGlyph, UnscaledOutlineSink},
+    tables::glyf::{Glyph, PointFlags, SimpleGlyphFlags},
+};
+use skrifa::{DrawMemory, Font, GlyphId, PathSink};
+use std::ops::Range;
 use swash::zeno::{Placement, Point, Verb};
 
 const BITS: u32 = 8;
@@ -12,11 +19,23 @@ const UNIT: i64 = 1 << BITS;
 /// Subpixels per axis which average overlapping contours.
 const OVERSAMPLING: i64 = 4;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     On,
     Conic,
     Cubic,
+}
+
+impl From<PointFlags> for Kind {
+    fn from(flags: PointFlags) -> Self {
+        if flags.is_on_curve() {
+            Self::On
+        } else if flags.is_off_curve_quad() {
+            Self::Conic
+        } else {
+            Self::Cubic
+        }
+    }
 }
 
 type Vector = [i64; 2];
@@ -27,10 +46,134 @@ struct Node {
     kind: Kind,
 }
 
+impl Node {
+    fn is_midpoint(self, before: Self, after: Self) -> bool {
+        // The path builder divides signed 26.6 sums toward zero.
+        self.kind == Kind::On
+            && before.kind == Kind::Conic
+            && after.kind == Kind::Conic
+            && self.at[0] == before.at[0].midpoint(after.at[0])
+            && self.at[1] == before.at[1].midpoint(after.at[1])
+    }
+}
+
+/// Grid fitting can move an explicit on-curve point onto the midpoint of
+/// two controls. The path alone then cannot distinguish it from an implied
+/// point. Reuse two flat buffers across glyphs painted on the same page.
+#[derive(Default)]
+pub(super) struct Tags {
+    kinds: Vec<Kind>,
+    offsets: Vec<usize>,
+}
+
+impl Tags {
+    fn read(&mut self, font: &Font, glyph: GlyphId) -> Option<()> {
+        self.kinds.clear();
+        self.offsets.clear();
+        let outline = font.outline_glyphs().get(glyph)?;
+        let OutlineGlyph::Glyf(glyf) = &outline else {
+            return None;
+        };
+        self.offsets.push(0);
+        match glyf.plan().glyph_data.as_ref()? {
+            Glyph::Simple(simple) => {
+                self.offsets.extend(
+                    simple
+                        .end_pts_of_contours()
+                        .iter()
+                        .map(|end| usize::from(end.get()) + 1),
+                );
+                self.simple_flags(simple.glyph_data(), simple.num_points())?;
+            }
+            Glyph::Composite(_) => {
+                // Keep the library's traversal order and recursion limits.
+                outline.draw_unscaled(DrawMemory::Scratch, self).ok()?;
+            }
+        }
+        Some(())
+    }
+
+    // Simple glyphs store all flags before the coordinates. Read only
+    // those runs, even when the glyph also has variation deltas.
+    fn simple_flags(&mut self, data: &[u8], count: usize) -> Option<()> {
+        let mut bytes = data.iter().copied();
+        self.kinds.reserve(count);
+        while self.kinds.len() < count {
+            let bits = bytes.next()?;
+            let kind = Kind::from(PointFlags::from_bits(bits));
+            if SimpleGlyphFlags::from_bits_truncate(bits).contains(SimpleGlyphFlags::REPEAT_FLAG) {
+                let end = self.kinds.len() + 1 + usize::from(bytes.next()?);
+                if end > count {
+                    return None;
+                }
+                self.kinds.resize(end, kind);
+            } else {
+                self.kinds.push(kind);
+            }
+        }
+        Some(())
+    }
+
+    fn needed(contour: &[Node], transformed: bool) -> bool {
+        // Without a transform, moving the origin to the bitmap corner
+        // changes rounding only for negative odd sums of two controls.
+        contour.iter().enumerate().any(|(i, &node)| {
+            if node.kind != Kind::On || (!transformed && node.at[0] > 0 && node.at[1] > 0) {
+                return false;
+            }
+            let before = contour[if i == 0 { contour.len() - 1 } else { i - 1 }];
+            let after = contour.get(i + 1).copied().unwrap_or(contour[0]);
+            node.is_midpoint(before, after)
+                && (transformed
+                    || before.at[0].saturating_add(after.at[0]) % 2 == -1
+                    || before.at[1].saturating_add(after.at[1]) % 2 == -1)
+        })
+    }
+
+    fn aligned(&mut self, index: usize, contour: &[Node]) -> Option<&[Kind]> {
+        let start = *self.offsets.get(index)?;
+        let end = *self.offsets.get(index + 1)?;
+        let tags = self.kinds.get_mut(start..end)?;
+        // The path starts at the final point if the first is a control.
+        if *tags.first()? != Kind::On && tags.last() == Some(&Kind::On) {
+            tags.rotate_right(1);
+        }
+        // TrueType programs can change point kinds. Only use the source
+        // flags when they still account for every non-implied point.
+        let mut next = tags.iter().copied().peekable();
+        let len = contour.len();
+        for (i, &node) in contour.iter().enumerate() {
+            if next.next_if_eq(&node.kind).is_none()
+                && !node.is_midpoint(contour[(i + len - 1) % len], contour[(i + 1) % len])
+            {
+                return None;
+            }
+        }
+        next.next().is_none().then_some(tags)
+    }
+}
+
+impl UnscaledOutlineSink for Tags {
+    fn start_contour(&mut self) {}
+
+    fn point(&mut self, _: i32, _: i32, flags: PointFlags) {
+        self.kinds.push(flags.into());
+    }
+
+    fn end_contour(&mut self) {
+        self.offsets.push(self.kinds.len());
+    }
+}
+
 /// Closed contours in 1/64 pixels. The y axis points up.
 #[derive(Default)]
 pub(super) struct Outline {
-    contours: Vec<Vec<Node>>,
+    nodes: Vec<Node>,
+    contours: Vec<Range<usize>>,
+    start: usize,
+    conics: bool,
+    negative_control: bool,
+    raster: Raster,
 }
 
 /// Product of a value and a 16.16 factor, rounded to the nearest integer.
@@ -106,68 +249,164 @@ fn normalize(v: &mut Vector) -> i64 {
     })
 }
 
+// Collect grid coordinates directly into the reusable outline. The scaler
+// already visits the path in contour order.
+impl PathSink for Outline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.close();
+        self.push(Kind::On, x, y);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.push(Kind::On, x, y);
+    }
+
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        self.push(Kind::Conic, cx, cy);
+        self.push(Kind::On, x, y);
+    }
+
+    fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+        self.push(Kind::Cubic, ax, ay);
+        self.push(Kind::Cubic, bx, by);
+        self.push(Kind::On, x, y);
+    }
+
+    fn close(&mut self) {
+        let start = self.start;
+        let mut end = self.nodes.len();
+        self.start = end;
+        if start == end {
+            return;
+        }
+        // A path returns to its start, but a contour closes by itself.
+        let last = self.nodes[end - 1];
+        if end > start + 1 && last.kind == Kind::On && last.at == self.nodes[start].at {
+            end -= 1;
+        }
+        self.contours.push(start..end);
+    }
+}
+
 impl Outline {
-    /// Take over a scaled path. TrueType outlines imply the points in the
-    /// middle of two controls, which synthetic styles must not see.
+    /// Replace only the path. The page's raster buffers stay on the paint thread.
+    pub(super) fn use_path(&mut self, mut path: Self) {
+        std::mem::swap(&mut self.raster, &mut path.raster);
+        *self = path;
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.nodes.clear();
+        self.contours.clear();
+        self.start = 0;
+        self.conics = false;
+        self.negative_control = false;
+    }
+
+    #[inline]
+    fn push(&mut self, kind: Kind, x: f32, y: f32) {
+        if kind == Kind::Conic {
+            self.conics = true;
+            self.negative_control |= x < 0. || y < 0.;
+        }
+        let at = [(x * 64.).round() as i64, (y * 64.).round() as i64];
+        self.nodes.push(Node { at, kind });
+    }
+
+    /// The Swash fallback presents the whole path at once.
     pub(super) fn new(points: &[Point], verbs: &[Verb]) -> Self {
-        let grid = |p: &Point| [(p.x * 64.).round() as i64, (p.y * 64.).round() as i64];
+        let mut outline = Self::path(points, verbs);
+        for range in &mut outline.contours {
+            range.end = range.start + Self::compact(&mut outline.nodes[range.clone()], None);
+        }
+        outline
+    }
+
+    fn path(points: &[Point], verbs: &[Verb]) -> Self {
         let mut outline = Self::default();
-        let mut points = points.iter().map(grid);
-        let mut contour: Vec<Node> = Vec::new();
+        let mut points = points.iter();
         for verb in verbs {
             let kinds: &[Kind] = match verb {
                 Verb::MoveTo => {
-                    outline.close(std::mem::take(&mut contour));
+                    outline.close();
                     &[Kind::On]
                 }
                 Verb::LineTo => &[Kind::On],
                 Verb::QuadTo => &[Kind::Conic, Kind::On],
                 Verb::CurveTo => &[Kind::Cubic, Kind::Cubic, Kind::On],
                 Verb::Close => {
-                    outline.close(std::mem::take(&mut contour));
+                    outline.close();
                     &[]
                 }
             };
             for &kind in kinds {
-                let Some(at) = points.next() else { break };
-                contour.push(Node { at, kind });
+                let Some(p) = points.next() else { break };
+                outline.push(kind, p.x, p.y);
             }
         }
-        outline.close(contour);
+        outline.close();
         outline
     }
 
-    fn close(&mut self, mut contour: Vec<Node>) {
-        // A path returns to its start, but a contour closes by itself.
-        if contour.len() > 1
-            && let (Some(first), Some(last)) = (contour.first(), contour.last())
-            && last.kind == Kind::On
-            && first.at == last.at
-        {
-            contour.pop();
+    /// Remove implied points only where they can affect rounding or styling.
+    pub(super) fn prepare(
+        &mut self,
+        font: &Font,
+        glyph: GlyphId,
+        transformed: bool,
+        tags: &mut Tags,
+    ) {
+        self.close();
+        if !self.conics || (!transformed && !self.negative_control) {
+            return;
         }
-        let count = contour.len();
-        let node = |i: usize| contour[i % count];
-        let nodes = (0..count).filter(|&i| {
-            let (before, after) = (node(i + count - 1), node(i + 1));
-            let off = |axis: usize| before.at[axis] + after.at[axis] - 2 * node(i).at[axis];
-            !(count > 2
-                && node(i).kind == Kind::On
-                && before.kind == Kind::Conic
-                && after.kind == Kind::Conic
-                && off(0).abs().max(off(1).abs()) <= 1)
-        });
-        let nodes: Vec<Node> = nodes.map(node).collect();
-        if !nodes.is_empty() {
-            self.contours.push(nodes);
+        let mut available = None;
+        for (index, range) in self.contours.iter_mut().enumerate() {
+            let contour = &mut self.nodes[range.clone()];
+            if !Tags::needed(contour, transformed) {
+                continue;
+            }
+            let flags = if *available.get_or_insert_with(|| tags.read(font, glyph).is_some()) {
+                tags.aligned(index, contour)
+            } else {
+                None
+            };
+            range.end = range.start + Self::compact(contour, flags);
         }
+    }
+
+    fn compact(contour: &mut [Node], flags: Option<&[Kind]>) -> usize {
+        if contour.len() <= 2 && flags.is_none() {
+            return contour.len();
+        }
+        let mut next = flags.map(|f| f.iter().copied().peekable());
+        // Compact in place, retaining the original neighbours at the seam.
+        let first = contour[0];
+        let mut before = contour[contour.len() - 1];
+        let mut kept = 0;
+        for i in 0..contour.len() {
+            let point = contour[i];
+            let keep = if let Some(tags) = &mut next {
+                tags.next_if_eq(&point.kind).is_some()
+            } else {
+                let after = contour.get(i + 1).copied().unwrap_or(first);
+                !point.is_midpoint(before, after)
+            };
+            if keep {
+                contour[kept] = point;
+                kept += 1;
+            }
+            before = point;
+        }
+        kept
     }
 
     /// Widen strokes by 1/24 em of a whole pixel size, to the right and up.
     pub(super) fn embolden(&mut self, ppem: f32) {
         let half = ppem.round() as i64 * 0xaaa / 1024 / 2;
         let mut area = 0;
-        for contour in &self.contours {
+        for range in &self.contours {
+            let contour = &self.nodes[range.clone()];
             let mut last = contour[contour.len() - 1].at;
             for node in contour {
                 area += (node.at[1] - last[1]) * (node.at[0] + last[0]);
@@ -178,76 +417,85 @@ impl Outline {
             return;
         }
         let clockwise = area < 0;
-        for contour in &mut self.contours {
-            shift_contour(contour, half, clockwise);
+        for range in &self.contours {
+            shift_contour(&mut self.nodes[range.clone()], half, clockwise);
         }
     }
 
     /// Shear by about twelve degrees.
     pub(super) fn slant(&mut self) {
-        for node in self.contours.iter_mut().flatten() {
+        for node in &mut self.nodes {
             node.at[0] += mul_fix(node.at[1], 0x366a);
         }
     }
 
-    /// Coverage of the nonzero area, or `None` above the surface limits.
-    pub(super) fn coverage(&self, overlap: bool) -> Option<(Vec<u8>, Placement)> {
+    /// Bound outline dimensions in device pixels before allocating any cells.
+    pub(super) fn coverage(&mut self, overlap: bool, size: f32) -> Result<(Vec<u8>, Placement)> {
         let mut low = [i64::MAX; 2];
         let mut high = [i64::MIN; 2];
-        for node in self.contours.iter().flatten() {
-            for axis in 0..2 {
-                low[axis] = low[axis].min(node.at[axis]);
-                high[axis] = high[axis].max(node.at[axis]);
+        for range in &self.contours {
+            for node in &self.nodes[range.clone()] {
+                for axis in 0..2 {
+                    low[axis] = low[axis].min(node.at[axis]);
+                    high[axis] = high[axis].max(node.at[axis]);
+                }
             }
         }
         if low[0] > high[0] {
-            return Some((Vec::new(), Placement::default()));
+            return Ok((Vec::new(), Placement::default()));
         }
         let low = low.map(|v| v >> 6);
         let high = high.map(|v| (v + 63) >> 6);
         let [width, height] = [high[0] - low[0], high[1] - low[1]];
-        if width.max(height) > 8192 || width * height > 16_777_216 {
-            return None;
+        let scale = if overlap { OVERSAMPLING } else { 1 };
+        if width.max(height) > 8192 || width * height * scale * scale > 16_777_216 {
+            return Err(Error::limit("Outline raster exceeds glyph surface limits"));
+        }
+        // The native smooth renderer rejects an outline more than 16 em wide
+        // or tall as a bad glyph, independently of the page's work budget.
+        let ppem = size.round().max(1.) as i64;
+        if width.max(height) > 16 * ppem
+            || low.iter().any(|&v| v < -0x100_0000)
+            || high.iter().any(|&v| v >= 0x100_0000)
+        {
+            return Err(Error::new(
+                Status::Font,
+                "Glyph outline exceeds the font scale",
+            ));
         }
         let placement = Placement {
-            left: i32::try_from(low[0]).ok()?,
-            top: i32::try_from(high[1]).ok()?,
+            left: low[0] as i32,
+            top: high[1] as i32,
             width: width as u32,
             height: height as u32,
         };
-        let scale = if overlap { OVERSAMPLING } else { 1 };
-        let mut raster = Raster::new(width * scale, height * scale);
-        for contour in &self.contours {
-            let mut contour = contour.clone();
-            for node in &mut contour {
+        // Large glyphs stay within the same surface limits but must not
+        // keep a large allocation alive for the rest of a page.
+        let mut large = Raster::default();
+        let raster = if width * height * scale * scale <= 65_536 {
+            &mut self.raster
+        } else {
+            &mut large
+        };
+        raster.reset(width * scale, height * scale);
+        for range in &self.contours {
+            let contour = &mut self.nodes[range.clone()];
+            for node in &mut *contour {
                 for (value, low) in node.at.iter_mut().zip(low) {
                     *value = (*value - (low << 6)) * scale;
                 }
             }
-            raster.contour(&contour);
+            raster.contour(contour);
         }
-        let fine = raster.sweep();
-        if !overlap {
-            return Some((fine, placement));
-        }
-        let mut data = vec![0_u8; (width * height) as usize];
-        let across = (width * scale) as usize;
-        let side = OVERSAMPLING as usize;
-        for (i, value) in fine.into_iter().enumerate() {
-            let cover = (u32::from(value) + 8) / 16;
-            let pixel = &mut data[i / across / side * width as usize + i % across / side];
-            let sum = u32::from(*pixel) + cover;
-            *pixel = (sum - (sum >> 8)) as u8;
-        }
-        Some((data, placement))
+        Ok((raster.sweep(overlap), placement))
     }
 }
 
 /// Move every point along the bisector of its edges.
 #[allow(clippy::many_single_char_names)]
 fn shift_contour(contour: &mut [Node], half: i64, clockwise: bool) {
-    let next = |i: usize| if i + 1 < contour.len() { i + 1 } else { 0 };
-    let mut points: Vec<Vector> = contour.iter().map(|node| node.at).collect();
+    let count = contour.len();
+    let next = |i: usize| if i + 1 < count { i + 1 } else { 0 };
     let mut incoming = ([0_i64; 2], 0_i64);
     // The first edge which moved points, with its end.
     let mut anchor: Option<(usize, (Vector, i64))> = None;
@@ -256,7 +504,10 @@ fn shift_contour(contour: &mut [Node], half: i64, clockwise: bool) {
         let outgoing = match anchor {
             Some((k, edge)) if k == j => edge,
             _ => {
-                let mut edge = [points[j][0] - points[i][0], points[j][1] - points[i][1]];
+                let mut edge = [
+                    contour[j].at[0] - contour[i].at[0],
+                    contour[j].at[1] - contour[i].at[1],
+                ];
                 let length = normalize(&mut edge);
                 if length == 0 {
                     j = next(j);
@@ -286,16 +537,13 @@ fn shift_contour(contour: &mut [Node], half: i64, clockwise: bool) {
                 };
             }
             while i != j {
-                points[i][0] += half + shift[0];
-                points[i][1] += half + shift[1];
+                contour[i].at[0] += half + shift[0];
+                contour[i].at[1] += half + shift[1];
                 i = next(i);
             }
         }
         incoming = outgoing;
         j = next(j);
-    }
-    for (node, at) in contour.iter_mut().zip(points) {
-        node.at = at;
     }
 }
 
@@ -305,26 +553,34 @@ struct Cell {
     area: i32,
 }
 
+impl Cell {
+    fn alpha(self, cover: &mut i32) -> u8 {
+        *cover = cover.wrapping_add(self.cover.wrapping_mul(2 * UNIT as i32));
+        let value = cover.wrapping_sub(self.area) >> (2 * BITS + 1 - 8);
+        if value < 0 { !value } else { value }.min(255) as u8
+    }
+}
+
 /// Signed areas of the edges in every pixel.
+#[derive(Default)]
 struct Raster {
     width: i64,
     height: i64,
     cells: Vec<Cell>,
+    arcs: Vec<[Vector; 4]>,
     /// Index of the current cell. The last one collects edges outside.
     cell: usize,
     at: Vector,
 }
 
 impl Raster {
-    fn new(width: i64, height: i64) -> Self {
-        let count = (width * height) as usize;
-        Self {
-            width,
-            height,
-            cells: vec![Cell::default(); count + 1],
-            cell: count,
-            at: [0; 2],
-        }
+    fn reset(&mut self, width: i64, height: i64) {
+        self.width = width;
+        self.height = height;
+        self.cell = (width * height) as usize;
+        self.cells.clear();
+        self.cells.resize(self.cell + 1, Cell::default());
+        self.at = [0; 2];
     }
 
     fn enter(&mut self, x: i64, y: i64) {
@@ -344,42 +600,43 @@ impl Raster {
     fn contour(&mut self, nodes: &[Node]) {
         let point = |at: Vector| at.map(|v| v * (UNIT / 64));
         let count = nodes.len();
-        let node = |i: usize| nodes[i % count];
         let middle = |a: Vector, b: Vector| [a[0].midpoint(b[0]), a[1].midpoint(b[1])];
         // Start on the curve, or between the last and the first control.
-        let last = node(count - 1);
-        let (start, mut i, end) = match node(0).kind {
-            Kind::On => (node(0).at, 1, count),
+        let last = nodes[count - 1];
+        let (start, mut i, end) = match nodes[0].kind {
+            Kind::On => (nodes[0].at, 1, count),
             _ if last.kind == Kind::On => (last.at, 0, count - 1),
-            _ => (middle(node(0).at, last.at), 0, count),
+            _ => (middle(nodes[0].at, last.at), 0, count),
         };
         self.at = point(start);
         self.enter(self.at[0] >> BITS, self.at[1] >> BITS);
         while i < end {
-            let current = node(i);
+            let current = nodes[i];
             i += 1;
             match current.kind {
                 Kind::On => self.line(point(current.at)),
                 Kind::Conic => {
                     let to = if i >= end {
                         start
-                    } else if node(i).kind == Kind::On {
+                    } else if nodes[i].kind == Kind::On {
                         i += 1;
-                        node(i - 1).at
+                        nodes[i - 1].at
                     } else {
-                        middle(current.at, node(i).at)
+                        middle(current.at, nodes[i].at)
                     };
                     self.conic(point(current.at), point(to));
                 }
                 Kind::Cubic => {
-                    let second = node(i).at;
-                    let to = if i + 1 < end { node(i + 1).at } else { start };
+                    let second = nodes.get(i).unwrap_or(&nodes[0]).at;
+                    let to = if i + 1 < end { nodes[i + 1].at } else { start };
                     i += 2;
                     self.cubic(point(current.at), point(second), point(to));
                 }
             }
         }
-        self.line(point(start));
+        if self.at != point(start) {
+            self.line(point(start));
+        }
     }
 
     fn line(&mut self, to: Vector) {
@@ -490,9 +747,9 @@ impl Raster {
             return;
         }
         // Arcs are kept from their end to their start.
-        let mut arcs = vec![[to, second, first, from]];
-        while let Some(arc) = arcs.pop() {
-            let flat = arcs.len() >= 48
+        self.arcs.push([to, second, first, from]);
+        while let Some(arc) = self.arcs.pop() {
+            let flat = self.arcs.len() >= 48
                 || (0..2).all(|i| {
                     let [a, b, c, d] = arc.map(|p| p[i]);
                     (2 * a - 3 * b + d).abs() <= UNIT / 2 && (a - 3 * c + 2 * d).abs() <= UNIT / 2
@@ -514,23 +771,209 @@ impl Raster {
                     point[i] = value;
                 }
             }
-            arcs.extend([far, near]);
+            self.arcs.extend([far, near]);
         }
     }
 
     /// Accumulate the areas of each row, with the first row on top.
-    fn sweep(&self) -> Vec<u8> {
-        let mut data = vec![0; (self.width * self.height) as usize];
-        let width = self.width.max(1) as usize;
-        let rows = self.cells[..data.len()].chunks_exact(width);
-        for (line, cells) in data.chunks_exact_mut(width).rev().zip(rows) {
-            let mut cover = 0_i32;
-            for (pixel, cell) in line.iter_mut().zip(cells) {
-                cover = cover.wrapping_add(cell.cover.wrapping_mul(2 * UNIT as i32));
-                let value = cover.wrapping_sub(cell.area) >> (2 * BITS + 1 - 8);
-                *pixel = if value < 0 { !value } else { value }.min(255) as u8;
+    fn sweep(&self, overlap: bool) -> Vec<u8> {
+        const SIDE: usize = OVERSAMPLING as usize;
+        let width = self.width as usize;
+        let count = width * self.height as usize;
+        if count == 0 {
+            return Vec::new();
+        }
+        let rows = self.cells[..count].chunks_exact(width);
+        if !overlap {
+            let mut data = vec![0; count];
+            for (line, cells) in data.chunks_exact_mut(width).rev().zip(rows) {
+                let mut cover = 0;
+                for (pixel, cell) in line.iter_mut().zip(cells) {
+                    *pixel = cell.alpha(&mut cover);
+                }
+            }
+            return data;
+        }
+        // Fold each 4x4 group straight into the output, retaining the
+        // smooth rasterizer's rounding of each individual subpixel.
+        let mut data = vec![0; count / (SIDE * SIDE)];
+        let across = width / SIDE;
+        for (i, cells) in rows.rev().enumerate() {
+            let start = i / SIDE * across;
+            let mut cover = 0;
+            let (groups, _) = cells.as_chunks::<SIDE>();
+            for (pixel, group) in data[start..start + across].iter_mut().zip(groups) {
+                let mut sum = u32::from(*pixel);
+                for cell in group {
+                    sum += (u32::from(cell.alpha(&mut cover)) + 8) / 16;
+                }
+                *pixel = sum.min(255) as u8;
             }
         }
         data
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DrawMemory, Glyph, GlyphId, Kind, Outline, OutlineGlyph, PathSink, Point, Tags, Verb,
+    };
+    use crate::FontSet;
+    use std::path::Path;
+
+    fn test_font() -> FontSet {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../bindings/assets/NotoSans-Regular.ttf");
+        FontSet::open(path).unwrap()
+    }
+
+    #[test]
+    fn control_values_keep_full_scale_before_grid_fitting() {
+        let font = test_font();
+        // FreeType control points in 26.6 pixels before rasterization. The
+        // dash jumps by a full pixel if its control value loses precision.
+        for (ch, size, index, expected) in [
+            ('—', 17., 0, [44, 244]),
+            ('—', 17.5, 0, [45, 240]),
+            ('—', 17.5, 1, [45, 325]),
+            ('B', 17.5, 7, [562, 432]),
+            ('M', 24., 1, [272, 955]),
+            ('g', 24., 14, [149, -333]),
+            ('Í', 17.5, 12, [356, 1074]),
+            ('Í', 24., 4, [190, 978]),
+        ] {
+            let gid = font.nominal_glyph(0, u32::from(ch));
+            let mut outline = Outline::default();
+            font.scaler(0, size)
+                .unwrap()
+                .outline(GlyphId::new(gid))
+                .unwrap()
+                .draw(DrawMemory::Scratch, &mut outline)
+                .unwrap();
+            let actual = outline.nodes[index].at;
+            assert_eq!(actual, expected, "{ch} at {size}px");
+        }
+    }
+
+    #[test]
+    fn reusing_the_pen_keeps_rasters_separate_and_bounded() {
+        let mut pen = Outline::default();
+        for (size, overlap) in [
+            (9, false),
+            (3, true),
+            (65, true),
+            (8, false),
+            (0, false),
+            (4, true),
+        ] {
+            pen.clear();
+            let edge = size as f32;
+            pen.move_to(0., 0.);
+            pen.line_to(edge, 0.);
+            pen.line_to(edge, edge);
+            pen.line_to(0., edge);
+            pen.close();
+            let (data, placement) = pen.coverage(overlap, 64.).unwrap();
+            assert_eq!((placement.width, placement.height), (size, size));
+            assert_eq!(data, vec![255; (size * size) as usize]);
+            assert!(pen.raster.cells.len() <= 65_537);
+        }
+        pen.clear();
+        pen.move_to(0., 0.);
+        pen.line_to(8193., 1.);
+        pen.close();
+        assert!(pen.coverage(false, 1024.).is_err());
+    }
+
+    #[test]
+    fn flag_runs_end_before_coordinates() {
+        let mut tags = Tags::default();
+        // Three on-curve points, a cubic and a quadratic. The remaining
+        // byte is a coordinate and must not start another flag run.
+        tags.simple_flags(&[0x09, 2, 0x80, 0, 0xff], 5).unwrap();
+        assert_eq!(
+            tags.kinds,
+            [Kind::On, Kind::On, Kind::On, Kind::Cubic, Kind::Conic]
+        );
+        let mut full = Tags::default();
+        full.simple_flags(&[0x08, 255], 256).unwrap();
+        assert_eq!(full.kinds, [Kind::Conic; 256]);
+        for bad in [&[0x09][..], &[0x09, 2], &[1, 0x08, 1], &[0]] {
+            assert!(Tags::default().simple_flags(bad, 2).is_none());
+        }
+    }
+
+    #[test]
+    fn reused_tags_match_simple_and_composite_outlines() {
+        let font = test_font();
+        let scaler = font.scaler(0, 17.).unwrap();
+        let mut tags = Tags::default();
+        let mut composite = false;
+        for ch in ['B', 'é', 'Í', 'g'] {
+            let gid = GlyphId::new(font.nominal_glyph(0, u32::from(ch)));
+            tags.read(scaler.font(), gid).unwrap();
+            let outline = scaler.font().outline_glyphs().get(gid).unwrap();
+            if let OutlineGlyph::Glyf(glyf) = &outline {
+                composite |= matches!(glyf.plan().glyph_data, Some(Glyph::Composite(_)));
+            }
+            let mut expected = Tags {
+                offsets: vec![0],
+                ..Tags::default()
+            };
+            outline
+                .draw_unscaled(DrawMemory::Scratch, &mut expected)
+                .unwrap();
+            assert_eq!(tags.offsets, expected.offsets, "{ch}");
+            assert_eq!(tags.kinds, expected.kinds, "{ch}");
+        }
+        assert!(composite);
+    }
+
+    #[test]
+    fn synthetic_weight_keeps_explicit_midpoints() {
+        use crate::render::gray::Gray;
+
+        let font = test_font();
+        let mut gray = Gray::default();
+        // In B at 17px a real on-curve point lands exactly between two
+        // controls. Synthetic weight must move all 35 original points.
+        for (ch, count) in [('B', 35), ('g', 44)] {
+            let gid = font.nominal_glyph(0, u32::from(ch));
+            let (outline, _) = gray.outline(&font, 0, 17., gid as u16, true).unwrap();
+            assert_eq!(
+                outline
+                    .contours
+                    .iter()
+                    .map(ExactSizeIterator::len)
+                    .sum::<usize>(),
+                count
+            );
+        }
+    }
+
+    #[test]
+    fn a_near_midpoint_must_survive_scan_conversion() {
+        let verbs = [Verb::MoveTo, Verb::QuadTo, Verb::QuadTo, Verb::Close];
+        // At 24px the inner contour of a hinted g has a point at 415.
+        // Its neighbours would imply 414. Check the sign below the baseline too.
+        for sign in [-1., 1.] {
+            let point = |y: f32| Point::new(3.5, sign * y / 64.);
+            for (middle, count) in [(415., 4), (414., 3)] {
+                let start = Point::new(7., 0.);
+                let points = [start, point(561.), point(middle), point(268.), start];
+                let path = Outline::path(&points, &verbs);
+                assert_eq!(
+                    Tags::needed(&path.nodes[path.contours[0].clone()], false),
+                    sign < 0. && count == 3
+                );
+                assert_eq!(
+                    Tags::needed(&path.nodes[path.contours[0].clone()], true),
+                    count == 3
+                );
+                let outline = Outline::new(&points, &verbs);
+                assert_eq!(outline.contours[0].len(), count);
+            }
+        }
     }
 }

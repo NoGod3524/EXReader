@@ -5,7 +5,7 @@
 //! The C library applies features one after another to the scalars as they
 //! were written. Marks keep their order, controls keep their glyphs, and a
 //! missing glyph takes part in no substitution. Attachments are resolved when
-//! all advances are final. Scripts with syllabic reordering are not handled.
+//! all advances are final. Indic substitutions run within each syllable.
 
 use exreader_core::error::{Control, Error, Limits, Result, Status, check_cancelled};
 use exreader_core::text::Direction;
@@ -22,6 +22,7 @@ use super::{
 };
 
 mod anchor;
+mod indic;
 
 const MAX_CONTEXT: usize = 256;
 const MAX_DEPTH: u32 = 16;
@@ -29,6 +30,8 @@ const MAX_WORK: usize = 64_000_000;
 const DEFAULT_SCRIPT: u32 = ot_tag(b'D', b'F', b'L', b'T');
 const ARABIC: u32 = ot_tag(b'a', b'r', b'a', b'b');
 const HEBREW: u32 = ot_tag(b'h', b'e', b'b', b'r');
+const KHMER: u32 = u32::from_be_bytes(*b"khmr");
+const MYANMAR: u32 = u32::from_be_bytes(*b"mymr");
 const VARIATIONS: u32 = ot_tag(b'r', b'v', b'r', b'n');
 const KERNING: u32 = ot_tag(b'k', b'e', b'r', b'n');
 const COLUMN_KERNING: u32 = ot_tag(b'v', b'k', b'r', b'n');
@@ -71,16 +74,14 @@ const RIGHT_TO_LEFT: usize = 1;
 const USE_FILTERING_SET: usize = 16;
 const MARK: usize = 3;
 
-/// Whether the lookups of a run are applied here. Zero is common text. Hangul
-/// needs a shaper only to compose its letters.
-pub(super) fn supports(script: u32, text: &str) -> bool {
+/// Whether the lookups of a run are applied here. Zero is common text.
+pub(super) fn supports(script: u32) -> bool {
     match &script.to_be_bytes() {
-        b"\0\0\0\0" | b"arab" | b"armn" | b"bopo" | b"cyrl" | b"geor" | b"grek" | b"hani" | b"hebr"
-        | b"kana" | b"lao " | b"latn" | b"thai" => true,
-        b"hang" => !text.contains(
-            |c| matches!(c, '\u{1100}'..='\u{11ff}' | '\u{a960}'..='\u{a97f}' | '\u{d7b0}'..='\u{d7ff}'),
-        ),
-        _ => false,
+        b"\0\0\0\0" | b"arab" | b"armn" | b"bopo" | b"cyrl" | b"geor" | b"grek" | b"hani"
+        | b"hebr" | b"kana" | b"lao " | b"latn" | b"thai" | b"sinh" | b"tibt" | b"khmr"
+        | b"mymr" | b"hang" | b"mym2" | b"math" | b"dflt" | b"DFLT" | b"ethi" | b"syrc"
+        | b"thaa" | b"nko " | b"phag" | b"ogam" => true,
+        _ => indic::Model::for_script(script).is_some(),
     }
 }
 
@@ -416,6 +417,7 @@ struct Item {
     hidden: bool,
     transparent: bool,
     form: u8,
+    role: indic::Role,
     ligature: u32,
     component: usize,
     advance: [f32; 2],
@@ -439,6 +441,7 @@ impl Item {
             hidden: false,
             transparent: false,
             form: 0,
+            role: indic::Role::default(),
             ligature: 0,
             component: 0,
             advance: [0.; 2],
@@ -470,6 +473,9 @@ struct Run<'a> {
     digests: &'a Digests,
     substitutions: Option<View<'a>>,
     positioning: bool,
+    indic: Option<indic::Model>,
+    per_syllable: bool,
+    probing: bool,
     rtl: bool,
     scale: Scale<'a>,
     ligatures: u32,
@@ -507,6 +513,9 @@ impl<'a> Run<'a> {
             digests: face.digests.get_or_init(|| Digests::new(font)),
             substitutions: None,
             positioning: false,
+            indic: None,
+            per_syllable: false,
+            probing: false,
             rtl: leftward(script, options.direction),
             scale: Scale {
                 pixels: options.font_size / face.metrics.units_per_em.max(1.),
@@ -584,17 +593,19 @@ impl<'a> Run<'a> {
         Ok(class != filter.flags >> 8)
     }
 
-    /// Lookups pass over controls. A non-joiner separates its neighbours.
+    /// A non-joiner separates its neighbours. Indic substitutions also
+    /// require a joiner to match explicitly before crossing it.
     fn passes(&self, at: usize) -> bool {
-        self.items[at].hidden && self.items[at].scalar != '\u{200c}'
+        let item = &self.items[at];
+        item.hidden
+            && item.scalar != '\u{200c}'
+            && !(self.indic.is_some() && !self.positioning && item.scalar == '\u{200d}')
     }
 
     fn step(&self, at: usize, forward: bool) -> Option<usize> {
-        if forward {
-            Some(at + 1).filter(|&at| at < self.items.len())
-        } else {
-            at.checked_sub(1)
-        }
+        let next = if forward { at + 1 } else { at.checked_sub(1)? };
+        let item = self.items.get(next)?;
+        (!self.per_syllable || item.role.syllable == self.items[at].role.syllable).then_some(next)
     }
 
     /// The glyph behind `at` which a lookup sees.
@@ -898,8 +909,11 @@ impl<'a> Run<'a> {
                 let sequence = sub.required(field)?;
                 let count = sequence.word(0)?;
                 sequence.array(2, count, 2)?;
-                self.charge(count + self.items.len() - at)?;
-                if self.items.len() + count > Limits::MAX_ITEMS {
+                // The sequence replaces the current glyph. Only the suffix
+                // after that glyph has to move, even for an empty sequence.
+                let new_len = self.items.len() - 1 + count;
+                self.charge(new_len - at)?;
+                if new_len > Limits::MAX_ITEMS || (self.probing && new_len > MAX_CONTEXT) {
                     return Err(Fault::Limit);
                 }
                 let original = self.items[at];
@@ -908,6 +922,7 @@ impl<'a> Run<'a> {
                 self.next = at + count;
                 for i in 0..count {
                     self.replace(at + i, sequence.glyph(2 + i * 2)?)?;
+                    self.items[at + i].role.ligated = false;
                 }
                 Ok(true)
             }
@@ -984,12 +999,17 @@ impl<'a> Run<'a> {
         first.hidden &= !visible;
         first.end = end;
         first.ligature = ligature;
+        first.role.ligated = true;
         first.component = positions.len() + 1;
         let start = first.start;
         let mut component = 0;
         let mut write = at + 1;
         for i in at + 1..=last {
             if positions.get(component) == Some(&i) {
+                if self.indic.is_some() {
+                    let role = self.items[i].role;
+                    self.items[at].role.absorb(role);
+                }
                 component += 1;
                 continue;
             }
@@ -1565,6 +1585,15 @@ impl<'a> Run<'a> {
         if required != 0xffff {
             self.feature(features, required, 0, 1)?;
         }
+        if !positioning && matches!(script, KHMER | MYANMAR) {
+            self.substitute_southeast(script == KHMER, options, all)?;
+            return Ok(false);
+        }
+        if !positioning && let Some(model) = self.indic {
+            let legacy = scripts.tagged(0, model.modern())?.is_none();
+            self.substitute_indic(model, legacy, options, all)?;
+            return Ok(false);
+        }
         let defaults: &[_] = if positioning {
             &POSITIONS
         } else {
@@ -1650,39 +1679,58 @@ impl<'a> Run<'a> {
         Ok(matched)
     }
 
-    /// Many fonts have letters with a dot, but no anchor for the dot alone, and
-    /// form these letters only if no vowel stands between. The usual order has
-    /// the vowel in front, where the C library leaves the dot beside the letter.
-    fn compose_marks(&mut self, font: &SkrifaFontRef<'_>) {
-        let cmap = font.charmap();
-        let nominal = |c| cmap.map(c).map_or(0, GlyphId::to_u32);
-        let parts = |c| {
-            let mut parts = Vec::new();
-            decompose_canonical(c, |part| parts.push(part));
-            parts
-        };
+    /// A font without Hebrew substitutions may provide a pointed letter
+    /// but no way to attach a dot on its own. Use the presentation form in
+    /// that case, including when an intervening vowel has no glyph.
+    fn compose_marks(
+        &mut self,
+        nominal: impl Fn(char) -> u32,
+        anchored: impl Fn(u32, u32) -> bool,
+    ) -> Read<()> {
+        // Decompositions are independent of the face. Keep the original
+        // presentation-form order when more than one form could match.
+        static FORMS: std::sync::LazyLock<Vec<(char, Vec<char>)>> =
+            std::sync::LazyLock::new(|| {
+                ('\u{fb1d}'..='\u{fb4e}')
+                    .map(|form| {
+                        let mut parts = Vec::new();
+                        decompose_canonical(form, |part| parts.push(part));
+                        (form, parts)
+                    })
+                    .collect()
+            });
+        let mut own = Vec::new();
         let mut base = None;
-        let mut at = 0;
-        while at < self.items.len() {
+        let mut write = 0;
+        for at in 0..self.items.len() {
+            self.charge(1)?;
             let item = self.items[at];
             if !item.transparent {
-                base = Some(at);
-            } else if let Some(base) = base.filter(|_| !item.hidden && item.glyph != 0)
-                && let Some(form) = ('\u{fb1d}'..='\u{fb4e}').find(|&form| {
-                    let mut own = parts(self.items[base].scalar);
-                    own.push(item.scalar);
-                    own.sort_by_key(|&c| canonical_combining_class(c));
-                    parts(form) == own && nominal(form) != 0
-                })
-                && !has_anchor(font, self.items[base].glyph, item.glyph).unwrap_or(true)
-            {
-                self.items[base].scalar = form;
-                self.items[base].glyph = nominal(form);
-                self.items.remove(at);
-                continue;
+                base = Some(write);
+            } else if let Some(base) = base.filter(|_| !item.hidden && item.glyph != 0) {
+                own.clear();
+                decompose_canonical(self.items[base].scalar, |part| own.push(part));
+                own.push(item.scalar);
+                own.sort_by_key(|&c| canonical_combining_class(c));
+                if let Some(&(form, _)) = FORMS
+                    .iter()
+                    .find(|(form, parts)| *parts == own && nominal(*form) != 0)
+                    && !anchored(self.items[base].glyph, item.glyph)
+                {
+                    self.items[base].scalar = form;
+                    self.items[base].glyph = nominal(form);
+                    continue;
+                }
             }
-            at += 1;
+            // The base is in the compacted prefix. Preserve intervening
+            // marks and source ranges without shifting the unread suffix.
+            if write != at {
+                self.items[write] = item;
+            }
+            write += 1;
         }
+        self.items.truncate(write);
+        Ok(())
     }
 
     /// Joining forms of the scalars, which marks and joiners do not change.
@@ -1838,7 +1886,7 @@ impl FontSet {
         vertical: bool,
     ) -> Option<String> {
         let script = script::requested(options.script, text);
-        let mirrors = leftward(script, options.direction) && (vertical || supports(script, text));
+        let mirrors = leftward(script, options.direction) && (vertical || supports(script));
         let mirror = |c| char::from_u32(bidi_mirror(u32::from(c))).unwrap_or(c);
         mirrors
             .then(|| text.chars().map(mirror).collect::<String>())
@@ -1859,14 +1907,40 @@ impl FontSet {
         let face = &self.faces[index];
         let font = SkrifaFontRef::from_index(&face.input.data, face.input.collection_index())
             .map_err(|e| Error::new(Status::Font, e.to_string()))?;
-        let thai = matches!(&script.to_be_bytes(), b"thai" | b"lao ");
-        let items = scalars(&font, text, thai, options.control)?;
+        let model = indic::Model::for_script(script);
+        let items = scalars(&font, text, script, model.is_some(), options.control)?;
         let mut run = Run::new(self, index, &font, script, options, items)?;
-        if script == HEBREW {
-            run.compose_marks(&font);
+        if matches!(script, KHMER | MYANMAR) {
+            run.prepare_southeast(script == KHMER)?;
         }
-        run.join_forms(options.context_before, options.context_after);
-        if let Some(table) = table(&font, *b"GSUB") {
+        if let Some(mut model) = model {
+            let cmap = font.charmap();
+            let nominal = |c| cmap.map(c).map_or(0, GlyphId::to_u32);
+            model.halant = nominal(model.virama);
+            run.indic = Some(model);
+            run.prepare_indic(model, nominal('\u{25cc}'))?;
+        }
+        // A font with its own Hebrew rules decides how to combine a dot
+        // with the base. Precomposition here would skip intervening marks
+        // and prevent the font's substitutions and positioning from running.
+        let substitutions = table(&font, *b"GSUB");
+        if script == HEBREW
+            && substitutions
+                .map(|gsub| gsub.required(4)?.tagged(0, HEBREW))
+                .transpose()?
+                .flatten()
+                .is_none()
+        {
+            let cmap = font.charmap();
+            run.compose_marks(
+                |c| cmap.map(c).map_or(0, GlyphId::to_u32),
+                |base, mark| has_anchor(&font, base, mark).unwrap_or(true),
+            )?;
+        }
+        if script == ARABIC {
+            run.join_forms(options.context_before, options.context_after);
+        }
+        if let Some(table) = substitutions {
             run.apply(table, script, options, false, vertical)?;
         }
 
@@ -2018,18 +2092,56 @@ fn raise_circles(items: &mut [Item]) {
             '\u{e31}' | '\u{e34}'..='\u{e37}' | '\u{e47}'..='\u{e4e}'
             | '\u{eb1}' | '\u{eb4}'..='\u{eb7}' | '\u{ec8}'..='\u{ece}')
     };
-    for at in 1..items.len() {
-        if !matches!(items[at].scalar, '\u{e4d}' | '\u{ecd}') {
+    let circle = |it: &Item| matches!(it.scalar, '\u{e4d}' | '\u{ecd}');
+    let mut end = items.len();
+    let mut destinations = Vec::new();
+    // Each new circle used to rotate the entire preceding group. The
+    // last one determines the shared range, leaving later marks alone.
+    while let Some(at) = items[..end].iter().rposition(circle) {
+        let first = items[..at]
+            .iter()
+            .rposition(|it| !above(it))
+            .map_or(0, |i| i + 1);
+        end = first;
+        if first == at {
             continue;
         }
-        let marks = items[..at].iter().rev().take_while(|it| above(it)).count();
-        let group = &mut items[at - marks..=at];
-        let start = group.iter().map(|it| it.start).min().unwrap_or(0);
-        let end = group.iter().map(|it| it.end).max().unwrap_or(0);
-        for item in &mut *group {
-            (item.start, item.end) = (start, end);
+        let group = &mut items[first..=at];
+        let (mut lo, mut hi, mut count) = (usize::MAX, 0, 0);
+        for item in &*group {
+            lo = lo.min(item.start);
+            hi = hi.max(item.end);
+            count += usize::from(circle(item));
         }
-        group.rotate_right(1);
+        for item in &mut *group {
+            (item.start, item.end) = (lo, hi);
+        }
+        if count == 1 {
+            group.rotate_right(1);
+        } else if count == group.len() {
+            group.reverse();
+        } else {
+            // Circles in reverse order, then other marks in input order.
+            // For mixed groups store one index per item, not a second run.
+            let (mut front, mut back) = (count, count);
+            destinations.clear();
+            for item in &*group {
+                if circle(item) {
+                    front -= 1;
+                    destinations.push(front);
+                } else {
+                    destinations.push(back);
+                    back += 1;
+                }
+            }
+            for i in 0..group.len() {
+                while destinations[i] != i {
+                    let target = destinations[i];
+                    group.swap(i, target);
+                    destinations.swap(i, target);
+                }
+            }
+        }
     }
 }
 
@@ -2037,12 +2149,18 @@ fn raise_circles(items: &mut [Item]) {
 fn scalars(
     font: &SkrifaFontRef<'_>,
     text: &str,
-    thai: bool,
+    script: u32,
+    indic: bool,
     control: Option<&Control<'_>>,
 ) -> Result<Vec<Item>> {
     let cmap = font.charmap();
+    let thai = script == u32::from_be_bytes(*b"thai");
+    let southeast = matches!(script, KHMER | MYANMAR);
     let types = CodePointMapData::<JoiningType>::new();
-    let mut items: Vec<Item> = Vec::with_capacity(text.len() / 2);
+    // A byte limit does not bound the memory occupied by expanded items.
+    // Grow with actual scalars instead of reserving a whole document up front.
+    let capacity = (text.len() / 2).min(8192).min(Limits::MAX_ITEMS);
+    let mut items: Vec<Item> = Vec::with_capacity(capacity);
     let nominal = |c| cmap.map(c).map_or(0, GlyphId::to_u32);
     let mut parts = Vec::new();
     let mut previous = None;
@@ -2068,13 +2186,22 @@ fn scalars(
             item.hidden = hidden(scalar);
             // A letter without a glyph can still have those of its parts.
             parts.clear();
-            if item.glyph == 0 && !matches!(scalar, '\u{ac00}'..='\u{d7a3}') {
+            if indic && indic::decompose(scalar) {
+                decompose_canonical(scalar, |part| parts.push(part));
+            } else if !indic
+                && !southeast
+                && item.glyph == 0
+                && !matches!(scalar, '\u{ac00}'..='\u{d7a3}')
+            {
                 decompose_canonical(scalar, |part| parts.push(part));
                 if parts.len() < 2 || parts.iter().any(|&part| nominal(part) == 0) {
                     parts.clear();
                 }
             }
             match scalar {
+                '\u{17be}'..='\u{17c0}' | '\u{17c4}' | '\u{17c5}' if script == KHMER => {
+                    parts.extend(['\u{17c1}', scalar]);
+                }
                 // The circle of this vowel is a mark of its own.
                 '\u{e33}' if thai => parts.extend(['\u{e4d}', '\u{e32}']),
                 '\u{eb3}' if thai && nominal('\u{ecd}') != 0 => {
@@ -2084,12 +2211,16 @@ fn scalars(
                 _ => {}
             }
             for &part in &parts {
-                if part != scalar {
+                if part != item.scalar {
                     (item.scalar, item.glyph) = (part, nominal(part));
                 }
                 item.hidden = hidden(part);
-                item.transparent = !thai && types.get(part) == JoiningType::Transparent;
+                item.transparent =
+                    !thai && !indic && !southeast && types.get(part) == JoiningType::Transparent;
                 items.push(item);
+                if items.len() > Limits::MAX_ITEMS {
+                    return Err(Error::limit("Too many scalars in a shaping run"));
+                }
             }
         }
     }
@@ -2097,4 +2228,184 @@ fn scalars(
         raise_circles(&mut items);
     }
     Ok(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Fault, Filter, FontSet, HEBREW, Item, MAX_CONTEXT, Run, ShapeOptions, SkrifaFontRef, View,
+        raise_circles,
+    };
+
+    fn identity(item: &Item) -> (char, u32, usize, usize, bool, bool) {
+        (
+            item.scalar,
+            item.glyph,
+            item.start,
+            item.end,
+            item.hidden,
+            item.transparent,
+        )
+    }
+
+    #[test]
+    fn raised_circles_match_successive_rotations() {
+        // Exhaust short groups, including repeated circles, mixed scripts,
+        // untouched trailing marks and boundaries between separate groups.
+        let alphabet = ['ก', '\u{e48}', '\u{ec9}', '\u{e4d}', '\u{ecd}'];
+        for mut code in 0..alphabet.len().pow(6) {
+            let mut items: [_; 6] = std::array::from_fn(|i| {
+                let scalar = alphabet[code % alphabet.len()];
+                code /= alphabet.len();
+                let start = i * 5 % 7;
+                Item::new(start, start + i + 1, scalar, i as u32)
+            });
+            let mut expected = items;
+            for at in 1..expected.len() {
+                if !matches!(expected[at].scalar, '\u{e4d}' | '\u{ecd}') {
+                    continue;
+                }
+                let marks = expected[..at]
+                    .iter()
+                    .rev()
+                    .take_while(|it| it.scalar != 'ก')
+                    .count();
+                let group = &mut expected[at - marks..=at];
+                let lo = group.iter().map(|it| it.start).min().unwrap();
+                let hi = group.iter().map(|it| it.end).max().unwrap();
+                for it in &mut *group {
+                    (it.start, it.end) = (lo, hi);
+                }
+                group.rotate_right(1);
+            }
+            raise_circles(&mut items);
+            assert!(items.iter().map(identity).eq(expected.iter().map(identity)));
+        }
+    }
+
+    #[test]
+    fn long_mixed_group_keeps_the_order_of_all_tone_marks() {
+        let n = 32_768;
+        let mut items: Vec<_> = (0..2 * n)
+            .map(|i| {
+                let scalar = if i % 2 == 0 { '\u{e48}' } else { '\u{e4d}' };
+                Item::new(i, i + 1, scalar, i as u32)
+            })
+            .collect();
+        raise_circles(&mut items);
+        for i in 0..n {
+            assert_eq!(items[i].glyph as usize, 2 * (n - i) - 1);
+            assert_eq!(items[n + i].glyph as usize, 2 * i);
+        }
+        assert!(items.iter().all(|it| (it.start, it.end) == (0, 2 * n)));
+    }
+
+    #[test]
+    fn hebrew_compaction_preserves_bases_marks_and_ranges() {
+        let font = FontSet::open(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../bindings/assets/NotoSans-Regular.ttf"
+        ))
+        .unwrap();
+        let face = SkrifaFontRef::from_index(&font.faces[0].input.data, 0).unwrap();
+        let (shin, dot, dagesh, vowel) = ('\u{5e9}', '\u{5c1}', '\u{5bc}', '\u{5b7}');
+        let make = |(i, c): (usize, char)| {
+            let mut item = Item::new(2 * i, 2 * i + 2, c, u32::from(c));
+            item.transparent = c != shin;
+            item
+        };
+        let mut items: Vec<_> = [
+            dot, shin, vowel, dot, dagesh, shin, dagesh, dot, shin, dot, shin, dot, shin, dot,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(make)
+        .collect();
+        items[2].glyph = 0;
+        items[9].glyph = 0;
+        items[11].hidden = true;
+        items[12].glyph = 1;
+        let anchored = |base, _| base == 1;
+        // The old walk removes just the consumed mark. Successive dots
+        // can still compose with a base across a missing vowel.
+        let mut expected = items.clone();
+        let mut base = None;
+        let mut at = 0;
+        while at < expected.len() {
+            let mark = expected[at];
+            if !mark.transparent {
+                base = Some(at);
+            } else if let Some(i) = base.filter(|_| !mark.hidden && mark.glyph != 0)
+                && !anchored(expected[i].glyph, mark.glyph)
+            {
+                let form = match (expected[i].scalar, mark.scalar) {
+                    ('\u{5e9}', '\u{5c1}') => '\u{fb2a}',
+                    ('\u{5e9}', '\u{5bc}') => '\u{fb49}',
+                    ('\u{fb2a}', '\u{5bc}') | ('\u{fb49}', '\u{5c1}') => '\u{fb2c}',
+                    _ => panic!("unexpected pair"),
+                };
+                (expected[i].scalar, expected[i].glyph) = (form, u32::from(form));
+                expected.remove(at);
+                continue;
+            }
+            at += 1;
+        }
+        let mut run = Run::new(&font, 0, &face, HEBREW, &ShapeOptions::default(), items)
+            .unwrap_or_else(|_| panic!("valid test face"));
+        assert!(run.compose_marks(u32::from, anchored).is_ok());
+        assert!(
+            run.items
+                .iter()
+                .map(identity)
+                .eq(expected.iter().map(identity))
+        );
+
+        let n = 32_768;
+        run.items = [shin, dot]
+            .into_iter()
+            .cycle()
+            .take(2 * n)
+            .enumerate()
+            .map(make)
+            .collect();
+        run.work = 0;
+        assert!(run.compose_marks(u32::from, anchored).is_ok());
+        assert_eq!(run.work, 2 * n);
+        assert_eq!(run.items.len(), n);
+        for (i, it) in run.items.iter().enumerate() {
+            assert_eq!(
+                (it.scalar, it.start, it.end),
+                ('\u{fb2a}', 4 * i, 4 * i + 2)
+            );
+        }
+    }
+
+    #[test]
+    fn multiple_substitution_charges_only_the_final_sequence_and_moved_suffix() {
+        let font = FontSet::open(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../bindings/assets/NotoSans-Regular.ttf"
+        ))
+        .unwrap();
+        let face = SkrifaFontRef::from_index(&font.faces[0].input.data, 0).unwrap();
+        let items = vec![Item::new(0, 1, 'x', 1); MAX_CONTEXT - 1];
+        let mut run = Run::new(&font, 0, &face, 0, &ShapeOptions::default(), items)
+            .unwrap_or_else(|_| panic!("valid test face"));
+        run.probing = true;
+        let filter = Filter { flags: 0, set: 0 };
+        // Coverage contains glyph 1. Its one input becomes two outputs.
+        let bytes = [1u16, 8, 1, 14, 1, 1, 1, 2, 1, 1].map(u16::to_be_bytes);
+        let multiple = View(bytes.as_flattened());
+        assert!(matches!(
+            run.substitute(multiple, 2, 0, filter, 1, 0),
+            Ok(true)
+        ));
+        assert_eq!(run.items.len(), MAX_CONTEXT);
+        assert_eq!(run.work, MAX_CONTEXT);
+        assert!(matches!(
+            run.substitute(multiple, 2, 0, filter, 1, 0),
+            Err(Fault::Limit)
+        ));
+        assert_eq!(run.items.len(), MAX_CONTEXT);
+    }
 }

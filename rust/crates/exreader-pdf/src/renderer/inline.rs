@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
 use hayro_syntax::Filter;
-use hayro_syntax::object::{Dict, Object, Stream};
+use hayro_syntax::object::{Dict, Number, Object, Stream};
 use hayro_syntax::reader::{Readable, Reader, ReaderContext, ReaderExt};
 
 use super::ccitt::{self, CcittParams};
@@ -332,7 +332,7 @@ pub(crate) fn parse_inline_image(
 
     // Parse filter list (if any).
     let filters = parse_filters(&dict)?;
-    let dp_list = parse_decode_parms(&dict, filters.len())?;
+    let dp_list = parse_decode_parms(&dict, &filters)?;
 
     let payload = &after_bi[pos..];
     let (raw_payload_len, data, is_dct) = if filters.is_empty() {
@@ -389,6 +389,13 @@ pub(crate) fn parse_inline_image(
     stream_bytes.extend_from_slice(&clean_dict_entries);
     if is_dct {
         stream_bytes.extend_from_slice(b"/Filter /DCTDecode ");
+        // The outer filters have already run. Preserve only the terminal
+        // JPEG transform and never copy a wrapper's predictor parameters.
+        if let Some(transform) = jpeg_transform(dp_list.last().and_then(Option::as_ref))? {
+            stream_bytes.extend_from_slice(b"/DecodeParms << /ColorTransform ");
+            stream_bytes.push(b'0' + transform as u8);
+            stream_bytes.extend_from_slice(b" >> ");
+        }
     }
     stream_bytes.extend_from_slice(format!("/Length {} >>\nstream\n", data.len()).as_bytes());
     stream_bytes.extend_from_slice(&data);
@@ -427,13 +434,15 @@ fn parse_filters(dict: &Dict<'_>) -> Result<Vec<Filter>> {
     }
 }
 
-fn parse_decode_parms<'a>(dict: &Dict<'a>, count: usize) -> Result<Vec<Option<Dict<'a>>>> {
+fn parse_decode_parms<'a>(dict: &Dict<'a>, filters: &[Filter]) -> Result<Vec<Option<Dict<'a>>>> {
+    let count = filters.len();
+    let jpeg = filters.last() == Some(&Filter::DctDecode);
     let obj = dict
         .get::<Object<'a>>(b"DecodeParms")
         .or_else(|| dict.get::<Object<'a>>(b"DP"));
     match obj {
         None | Some(Object::Null(_)) => Ok(vec![None; count]),
-        Some(Object::Dict(d)) => {
+        Some(Object::Dict(d)) if !jpeg || count == 1 => {
             let mut v = vec![None; count.max(1)];
             v[0] = Some(d);
             Ok(v)
@@ -441,11 +450,17 @@ fn parse_decode_parms<'a>(dict: &Dict<'a>, count: usize) -> Result<Vec<Option<Di
         Some(Object::Array(a)) => {
             let mut out = Vec::new();
             for item in a.iter::<Object<'a>>() {
+                if jpeg && out.len() == count {
+                    return Err(bad("extra JPEG filter parameters"));
+                }
                 match item {
                     Object::Null(_) => out.push(None),
                     Object::Dict(d) => out.push(Some(d)),
                     _ => return Err(bad("invalid DecodeParms entry")),
                 }
+            }
+            if jpeg && out.len() != count {
+                return Err(bad("missing JPEG filter parameters"));
             }
             while out.len() < count {
                 out.push(None);
@@ -734,18 +749,36 @@ fn find_ccitt_ei(data: &[u8]) -> Option<usize> {
     None
 }
 
-/// Frame a JPEG codestream strictly from SOI (`FF D8`) through real EOI (`FF D9`),
-/// properly skipping length-prefixed APP/COM/DQT/DHT/SOF segments and byte-stuffed
-/// `FF 00` / `FF D0..D7` markers inside entropy-coded scans (including progressive).
-pub(super) fn frame_jpeg(
-    data: &[u8],
-    expected: Option<(u32, u32, Option<usize>)>,
-) -> Result<usize> {
+/// The typed numeric getters also coerce real numbers. A PDF JPEG transform
+/// must be an integer, and an explicit null is equivalent to omitting it.
+pub(super) fn jpeg_transform(params: Option<&Dict<'_>>) -> Result<Option<u32>> {
+    let Some(dict) = params.filter(|d| d.contains_key(b"ColorTransform")) else {
+        return Ok(None);
+    };
+    match dict.get::<Object<'_>>(b"ColorTransform") {
+        Some(Object::Null(_)) => Ok(None),
+        Some(Object::Number(n)) if n == Number::ZERO => Ok(Some(0)),
+        Some(Object::Number(n)) if n == Number::ONE => Ok(Some(1)),
+        _ => Err(bad("invalid JPEG ColorTransform")),
+    }
+}
+
+pub(super) struct JpegFrame {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) components: usize,
+    pub(super) transform: Option<u32>,
+}
+
+/// With a PDF frame, validate only through SOF. Without one, find the
+/// actual EOI for inline framing, skipping stuffed bytes and restart markers.
+pub(super) fn frame_jpeg(data: &[u8], expected: Option<&JpegFrame>) -> Result<usize> {
     if data.len() < 4 || data[0] != 0xff || data[1] != 0xd8 {
         return Err(bad("DCTDecode stream does not start with JPEG SOI"));
     }
     let mut pos = 2usize;
     let mut in_scan = false;
+    let mut adobe = None;
     while pos < data.len() {
         if in_scan {
             // Inside entropy-coded scan: scan until 0xFF followed by non-0x00, non-RST.
@@ -785,6 +818,9 @@ pub(super) fn frame_jpeg(
         }
         let marker = data[pos];
         pos += 1;
+        if expected.is_some() && matches!(marker, 0 | 0xd9 | 0xda) {
+            return Err(bad("JPEG frame header missing"));
+        }
         match marker {
             0xd9 => return Ok(pos),         // EOI
             0xd8 | 0x01 | 0xd0..=0xd7 => {} // Standalone markers
@@ -796,20 +832,33 @@ pub(super) fn frame_jpeg(
                 if seg_len < 2 || pos + seg_len > data.len() {
                     return Err(bad("invalid JPEG segment length"));
                 }
-                if let Some((width, height, components)) = expected
-                    && matches!(marker,0xc0..=0xc3|0xc5..=0xc7|0xc9..=0xcb|0xcd..=0xcf)
+                if marker == 0xee && seg_len >= 14 && &data[pos + 2..pos + 7] == b"Adobe" {
+                    adobe = Some(u32::from(data[pos + 13]));
+                }
+                if let Some(frame) = expected
+                    && matches!(marker, 0xc0..=0xc2)
                 {
-                    if seg_len < 8 {
-                        return Err(bad("truncated JPEG frame header"));
+                    if seg_len != 8 + 3 * frame.components || data[pos + 2] != 8 {
+                        return Err(bad("invalid JPEG frame length or precision"));
                     }
                     let dimension = |at: usize| {
                         u32::from(u16::from_be_bytes([data[pos + at], data[pos + at + 1]]))
                     };
-                    if dimension(3) != height
-                        || dimension(5) != width
-                        || components.is_some_and(|n| n != usize::from(data[pos + 7]))
+                    if dimension(3) != frame.height
+                        || dimension(5) != frame.width
+                        || frame.components != usize::from(data[pos + 7])
                     {
                         return Err(bad("JPEG frame dimensions or components disagree with PDF"));
+                    }
+                    if let Some(t) = frame.transform {
+                        let required = if t == 1 && frame.components == 4 {
+                            2
+                        } else {
+                            t
+                        };
+                        if adobe != Some(required) {
+                            return Err(bad("JPEG ColorTransform disagrees with Adobe APP14"));
+                        }
                     }
                     // Geometry validation does not require scanning compressed pixels.
                     return Ok(pos + seg_len);

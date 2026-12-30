@@ -8,12 +8,13 @@ use exreader_core::document::NodeKind;
 use exreader_core::error::{Control, Error, Result, Stage, check_cancelled};
 
 use crate::css::{
-    BorderCollapse, BorderSide, ComputedStyle, CssDisplay, CssLength, TableLayout, share,
+    BorderCollapse, BorderSide, ComputedStyle, CssDisplay, CssLength, FloatSide, TableLayout, share,
 };
 use crate::layout::floats::logical_sides;
 use crate::layout::orthogonal::UnitStyle;
 use crate::layout::{
-    BlockKind, FlowBuilder, InlineAtom, PlacedGlyphItem, border_width, cjk, line_shape, ruby,
+    BlockKind, FlowBuilder, InlineAtom, PlacedGlyphItem, RunPurpose, border_width, cjk, line_shape,
+    ruby,
 };
 use crate::text::{
     BOUNDARY_LINE, BidiAnalysis, GLYPH_COMBINED, GLYPH_HIDDEN, WritingMode, text_analyze,
@@ -115,12 +116,13 @@ fn measure_block(
             _ => content,
         };
         if let CssLength::Px(px) = declared {
-            let content = content.min(px.max(0.));
+            let content = builder.content_measure(content.min(px.max(0.)))?;
+            builder.measure_definite(node, width, st, control)?;
             let extent = x + left + before + after + right + content + end_inset;
             return Ok((f64::from(extent), f64::from(extent)));
         }
     }
-    let content = FlowBuilder::content_measure(content)?;
+    let content = builder.content_measure(content)?;
     // A block narrowed by its limit is still placed by automatic margins.
     let mut outer = x + left;
     if st.margin_auto[start] {
@@ -183,21 +185,31 @@ fn measure_children(
     around: [f32; 2],
     control: Option<&Control<'_>>,
 ) -> Result<(f64, f64)> {
-    let vertical = builder.writing_mode.is_vertical();
     let mut atoms = Vec::new();
     let (mut min, mut max) = (0_f64, 0_f64);
-    let flush = |atoms: &mut Vec<InlineAtom>, min: &mut f64, max: &mut f64| -> Result<()> {
+    let flush = |atoms: &mut Vec<InlineAtom>,
+                 min: &mut f64,
+                 max: &mut f64,
+                 after_float: Option<usize>|
+     -> Result<()> {
         if !atoms.is_empty() {
-            let (low, high) =
-                measure_paragraph_intrinsic(builder, node, atoms, st, around, vertical, control)?;
+            let (low, high) = measure_paragraph_intrinsic(
+                builder,
+                node,
+                atoms,
+                st,
+                around,
+                after_float,
+                control,
+            )?;
             atoms.clear();
             (*min, *max) = (min.max(low), max.max(high));
         }
         Ok(())
     };
     if !builder.node_has_block_children(node) {
-        builder.collect_inline_atoms(node, &mut atoms, control);
-        flush(&mut atoms, &mut min, &mut max)?;
+        builder.collect_inline_atoms(node, &mut atoms, control)?;
+        flush(&mut atoms, &mut min, &mut max, None)?;
         return Ok((min, max));
     }
     let mut child = builder.source.first_child(node);
@@ -207,17 +219,22 @@ fn measure_children(
             continue;
         }
         let style = builder.source.style(at);
-        // Floats are measured in the flow, as blocks of their own.
+        let following = builder.next_in_flow(node, at);
         if builder.is_flow_block(at, style) {
-            flush(&mut atoms, &mut min, &mut max)?;
+            // A float has its own intrinsic width, while the text preceding
+            // it still sees past the float for bidi and first-line indent.
+            let after_float = (style.float_side != FloatSide::None)
+                .then_some(following)
+                .flatten();
+            flush(&mut atoms, &mut min, &mut max, after_float)?;
             let (low, high) = measure_block(builder, at, style, width, around, control)?;
             (min, max) = (min.max(low), max.max(high));
         } else if style.display != CssDisplay::None {
-            builder.collect_inline_atoms(at, &mut atoms, control);
+            builder.collect_inline_atoms(at, &mut atoms, control)?;
         }
-        child = builder.next_in_flow(node, at);
+        child = following;
     }
-    flush(&mut atoms, &mut min, &mut max)?;
+    flush(&mut atoms, &mut min, &mut max, None)?;
     Ok((min, max))
 }
 
@@ -227,9 +244,10 @@ fn measure_paragraph_intrinsic(
     atoms: &[InlineAtom],
     block_st: &ComputedStyle,
     around: [f32; 2],
-    vertical: bool,
+    after_float: Option<usize>,
     control: Option<&Control<'_>>,
 ) -> Result<(f64, f64)> {
+    let vertical = builder.writing_mode.is_vertical();
     if atoms.is_empty() {
         return Ok((0.0, 0.0));
     }
@@ -252,7 +270,21 @@ fn measure_paragraph_intrinsic(
         return Ok((0.0, 0.0));
     }
     let boundaries = text_analyze(&para_text)?;
-    let bidi = BidiAnalysis::analyze(&para_text, block_st.direction)?;
+    // During intrinsic measurement a float ends the current run, so the
+    // following text starts a fresh bidi paragraph without preceding text.
+    // Text before a float still sees ahead beyond it, matching native
+    // exr_inline_prepare which skips floats while scanning forward.
+    let bidi = if after_float.is_some() {
+        let [_, after] = builder.text_around(owner, atoms);
+        if after.is_empty() {
+            BidiAnalysis::analyze(&para_text, block_st.direction)?
+        } else {
+            let text = [para_text.as_str(), after.as_str()].concat();
+            BidiAnalysis::analyze(&text, block_st.direction)?.within(0..para_text.len())
+        }
+    } else {
+        BidiAnalysis::analyze(&para_text, block_st.direction)?
+    };
     let mut items = Vec::with_capacity(para_text.chars().count());
     let mut scalar_idx = 0usize;
     let mut ruby = ruby::Groups::default();
@@ -399,6 +431,7 @@ fn measure_paragraph_intrinsic(
                     &bidi,
                     scalar_idx,
                     vertical,
+                    RunPurpose::Measure,
                     &owners,
                     &mut items,
                     control,
@@ -433,7 +466,10 @@ fn measure_paragraph_intrinsic(
     let declared = if title {
         0.
     } else {
-        let han = !block_st.text_indent_declared && cjk::opens_paragraph(atoms, [false; 2]);
+        let beyond = !block_st.text_indent_declared
+            && after_float.is_some()
+            && builder.han_behind(owner, after_float);
+        let han = !block_st.text_indent_declared && cjk::opens_paragraph(atoms, [false, beyond]);
         builder.styled_indent(owner, block_st, han).max(0.)
     };
     let prose = !title && !block_st.text_indent_declared && builder.prose_gap(owner).is_some();

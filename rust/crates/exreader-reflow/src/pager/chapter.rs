@@ -191,17 +191,20 @@ impl ChapterReader {
         stats
     }
 
-    fn text(&self, node: usize, projection: bool, control: Option<&Control<'_>>) -> Result<String> {
+    fn text_reader(&self) -> Result<std::cell::RefMut<'_, ChapterTextReader>> {
         self.reader
             .try_borrow_mut()
-            .map_err(|_| Error::argument("Reentrant chapter text request"))?
-            .text(
-                &self.index,
-                node,
-                projection,
-                || self.epub.bounded_source(self.part, control),
-                control,
-            )
+            .map_err(|_| Error::argument("Reentrant chapter text request"))
+    }
+
+    fn text(&self, node: usize, projection: bool, control: Option<&Control<'_>>) -> Result<String> {
+        self.text_reader()?.text(
+            &self.index,
+            node,
+            projection,
+            || self.epub.bounded_source(self.part, control),
+            control,
+        )
     }
 
     pub(super) fn read(
@@ -471,8 +474,8 @@ struct ChapterFlow {
 }
 
 impl ChapterFlow {
-    fn fetch(&self, node: usize, projected: bool, control: Option<&Control<'_>>) -> Option<String> {
-        match self.chapter.text(node, projected, control) {
+    fn fetched(&self, result: Result<String>) -> Option<String> {
+        match result {
             Ok(s) => Some(s),
             Err(error) => {
                 self.error.borrow_mut().get_or_insert(error);
@@ -515,9 +518,10 @@ impl FlowSource for ChapterFlow {
     fn attr(&self, node: usize, name: &str) -> Option<String> {
         self.chapter.index.attribute(node, name).map(str::to_owned)
     }
-    fn raw_text(&self, node: usize) -> Option<String> {
+    fn raw_text(&self, node: usize) -> Option<std::borrow::Cow<'_, str>> {
         if self.kind(node) == NodeKind::Text {
-            self.fetch(node, false, None)
+            self.fetched(self.chapter.text(node, false, None))
+                .map(std::borrow::Cow::Owned)
         } else {
             None
         }
@@ -529,18 +533,17 @@ impl FlowSource for ChapterFlow {
         end: usize,
         control: Option<&Control<'_>>,
     ) -> String {
-        let Some(text) = self.fetch(node, true, control) else {
-            return String::new();
-        };
-        let Some(base) = self.start(node) else {
-            return String::new();
-        };
-        if start == base && end == base + text.len() {
-            return text;
-        }
-        text.get(start - base..text.floor_char_boundary(end - base))
-            .unwrap_or_default()
-            .to_owned()
+        let chapter = &self.chapter;
+        let text = chapter.text_reader().and_then(|mut reader| {
+            reader.projected_slice(
+                &chapter.index,
+                node,
+                start..end,
+                || chapter.epub.bounded_source(chapter.part, control),
+                control,
+            )
+        });
+        self.fetched(text).unwrap_or_default()
     }
     fn style(&self, node: usize) -> &ComputedStyle {
         self.palette.get(self.map[node] as usize)
@@ -572,6 +575,11 @@ impl FlowSource for ChapterFlow {
             .resources
             .iter()
             .position(|r| r.path == path)
+    }
+    fn prose_scratch_target(&self) -> Option<usize> {
+        // The chapter reader also retains source text and a ZIP workspace.
+        // Keep ordinary prose batches small enough to share that budget.
+        Some(192 * 1024)
     }
     fn check_workspace(&self, live: usize, scratch: usize) -> Result<()> {
         let r = &self.chapter;

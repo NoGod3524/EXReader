@@ -14,6 +14,9 @@ mod coverage;
 mod gray;
 mod svg;
 
+/// One unit at the precision used by the SDK's character-size cache.
+const MIN_GLYPH_SIZE: f32 = 1. / 64.;
+
 #[derive(Default)]
 struct RasterContext {
     swash: ScaleContext,
@@ -210,14 +213,15 @@ pub(crate) struct GlyphCacheKey {
 
 pub(crate) enum Raster {
     Mask(Option<SwashImage>),
-    Color(GlyphImage),
+    Strike(GlyphImage),
+    Surface(GlyphImage),
     Layers(Vec<crate::text::FontColorLayer>),
 }
 impl Raster {
     pub(crate) fn bytes(&self) -> usize {
         match self {
             Self::Mask(m) => m.as_ref().map_or(0, |v| v.data.len()),
-            Self::Color(img) => img.bitmap.pixels.len(),
+            Self::Strike(img) | Self::Surface(img) => img.bitmap.pixels.len(),
             Self::Layers(v) => v.len() * size_of::<crate::text::FontColorLayer>(),
         }
     }
@@ -352,6 +356,19 @@ fn render_page_internal(
 
         let lines = &layout.lines()[page_rec.line_start..page_rec.line_start + page_rec.line_count];
         let all_glyphs = layout.glyphs();
+        // Keep callback order and cancellation latency on controlled renders.
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        if let (Some(font), None) = (eff_font, control)
+            && font.cache_stats().glyph_requests == 0
+        {
+            let glyphs = lines.iter().flat_map(|line| {
+                &all_glyphs[line.glyph_start..line.glyph_start + line.glyph_count]
+            });
+            let pixels = canvas
+                .remaining_mask_pixels()
+                .min(exreader_core::error::Limits::DEFAULT_WORK_BUDGET);
+            scale_ctx.gray.prepare(font, glyphs, pixels);
+        }
         for (li, line) in lines.iter().enumerate() {
             if li.trailing_zeros() >= 4 && (page_rec.box_count + li) > 0 {
                 poll_control(
@@ -601,7 +618,7 @@ fn draw_glyph(
     line: Option<&Line>,
     theme: Option<&Theme>,
 ) -> Result<()> {
-    if (g.flags & GLYPH_HIDDEN) != 0 || g.size <= 0.0 {
+    if (g.flags & GLYPH_HIDDEN) != 0 || g.size < MIN_GLYPH_SIZE {
         return Ok(());
     }
     let color = remap_ink_color(g.color, theme);
@@ -646,21 +663,30 @@ fn draw_ink(
 ) -> Result<()> {
     check_cancelled(control)?;
     let face_idx = g.font_index;
-    let metrics = font.metrics(face_idx)?;
     let sideways = g.flags & GLYPH_SIDEWAYS != 0;
     let vertical = g.flags & GLYPH_VERTICAL != 0;
-    let fake_italic = g.flags & GLYPH_ITALIC != 0 && !metrics.is_italic;
-    let fake_bold = g.flags & GLYPH_BOLD != 0 && metrics.weight < 600;
+    // CSS layout already masks GLYPH_BOLD/GLYPH_ITALIC against the chosen face's
+    // native style; honor explicit flags directly like native raster.c.
+    let fake_italic = g.flags & GLYPH_ITALIC != 0;
+    let fake_bold = g.flags & GLYPH_BOLD != 0;
     let [_, _, _, _, tx, ty] = crate::text::glyph_matrix(g)?;
-    // Outline masks move to the nearest pixel after GPOS offsets. Color
-    // glyphs retain their own image-space transforms.
+    // Vector glyphs are rasterized on a device-pixel grid. Only embedded
+    // bitmap strikes retain a fractional origin and need resampling.
     let (origin_x, origin_y) = ((tx as f32).round(), (ty as f32).round());
-    let intrinsic = !outline_only && font.is_color_face(face_idx);
-    let embolden = fake_bold && !font.is_color_face(face_idx);
+    let color_face = font.is_color_face(face_idx);
+    let intrinsic = !outline_only && color_face;
+    let embolden = fake_bold;
+    // Only plain outlines are always loaded at a 26.6 size. A color
+    // surface or an embedded strike can depend on the original scale.
+    let cache_size = if color_face || font.has_bitmap_strikes(face_idx) {
+        g.size
+    } else {
+        font.painted_size(face_idx, g.size)
+    };
     let key = GlyphCacheKey {
         font_index: face_idx,
         glyph_id: g.glyph,
-        size_bits: g.size.to_bits(),
+        size_bits: cache_size.to_bits(),
         sideways,
         fake_italic,
         embolden,
@@ -669,6 +695,9 @@ fn draw_ink(
     };
     let raster = font.raster(key, || {
         if intrinsic {
+            if let Some(img) = font.glyph_image_with_control(face_idx, g.glyph, g.size, control)? {
+                return Ok(Raster::Strike(img));
+            }
             match font
                 .color_info_with_control(face_idx, g.glyph, control)?
                 .kind
@@ -679,18 +708,19 @@ fn draw_ink(
                     )?));
                 }
                 FontColorKind::Svg => {
-                    return svg::render(font, g, color, control).map(Raster::Color);
-                }
-                FontColorKind::ColrV1 => {
-                    return colr::render(font, g, color, control).map(Raster::Color);
-                }
-                FontColorKind::None => {
-                    if let Some(img) =
-                        font.glyph_image_with_control(face_idx, g.glyph, g.size, control)?
-                    {
-                        return Ok(Raster::Color(img));
+                    if let Some(surface) = svg::render(font, g, color, control)? {
+                        return Ok(Raster::Surface(surface));
                     }
                 }
+                FontColorKind::ColrV1 => {
+                    return colr::render(font, g, color, control).map(Raster::Surface);
+                }
+                FontColorKind::None if font.is_bitmap_only(face_idx) => {
+                    // An absent strike on a bitmap-only face cannot fall back
+                    // to the outline renderer.
+                    return Err(Error::new(Status::Font, "Bitmap glyph has no image"));
+                }
+                FontColorKind::None => {}
             }
         }
         let mask = rasterize_glyph_swash(
@@ -711,34 +741,58 @@ fn draw_ink(
             if *work > exreader_core::error::Limits::DEFAULT_WORK_BUDGET {
                 return Err(Error::limit("Page glyph work limit exceeded"));
             }
-            blit_swash_image(
-                canvas,
-                img,
-                origin_x,
-                origin_y,
-                color,
-                g,
-                fake_bold && !embolden,
-            )?;
+            blit_swash_image(canvas, img, origin_x, origin_y, color, g)?;
         }
         Raster::Mask(None) => {}
-        Raster::Color(img) => {
-            let width = f64::from(img.bitmap.width) * f64::from(img.scale);
-            let height = f64::from(img.bitmap.height) * f64::from(img.scale);
-            *work = work.saturating_add((width * height) as usize);
-            if *work > exreader_core::error::Limits::DEFAULT_WORK_BUDGET {
-                return Err(Error::limit("Page bitmap glyph work limit exceeded"));
-            }
-            let (l, t) = (f64::from(img.left), f64::from(img.top));
-            let matrix = if sideways {
-                [0., width, -height, 0., tx - t, ty + l]
-            } else {
-                [width, 0., 0., height, tx + l, ty + t]
-            };
+        Raster::Strike(img) | Raster::Surface(img) => {
             let clip = if vertical {
                 [0., g.clip_left, canvas.width() as f32, g.clip_right]
             } else {
                 [g.clip_left, 0., g.clip_right, canvas.height() as f32]
+            };
+            let width = f64::from(img.bitmap.width as f32 * img.scale);
+            let height = f64::from(img.bitmap.height as f32 * img.scale);
+            *work =
+                work.saturating_add((width.ceil() as usize).saturating_mul(height.ceil() as usize));
+            if *work > exreader_core::error::Limits::DEFAULT_WORK_BUDGET {
+                return Err(Error::limit("Page bitmap glyph work limit exceeded"));
+            }
+            if matches!(raster.as_ref(), Raster::Surface(_)) {
+                let left = img.left.round();
+                let top = img.top.round();
+                let origin = if sideways {
+                    [origin_x - top - img.bitmap.height as f32, origin_y + left]
+                } else {
+                    [origin_x + left, origin_y + top]
+                };
+                canvas.glyph_surface(
+                    &img.bitmap,
+                    origin.map(|v| v as i32),
+                    sideways,
+                    color as u8,
+                    clip,
+                )?;
+                return Ok(());
+            }
+            let (x, y) = (tx as f32, ty as f32);
+            let matrix = if sideways {
+                [
+                    0.,
+                    width,
+                    -height,
+                    0.,
+                    f64::from(x - img.top),
+                    f64::from(y + img.left),
+                ]
+            } else {
+                [
+                    width,
+                    0.,
+                    0.,
+                    height,
+                    f64::from(x + img.left),
+                    f64::from(y + img.top),
+                ]
             };
             canvas.glyph_bitmap(&img.bitmap, matrix, color as u8, clip)?;
             if img.flags & GLYPH_IMAGE_OUTLINE_OVERLAY != 0 {
@@ -747,6 +801,9 @@ fn draw_ink(
         }
         Raster::Layers(layers) => {
             for l in layers {
+                if l.color as u8 == 0 {
+                    continue;
+                }
                 let layer = Glyph {
                     glyph: l.glyph,
                     color: l.color,
@@ -787,25 +844,26 @@ fn rasterize_glyph_swash(
         )));
     }
     let size = font.painted_size(face_idx, g.size).max(1.);
-    let src = font.source(face_idx)?;
     let gid = u16::try_from(g.glyph).map_err(|_| Error::argument("Glyph index out of range"))?;
     // The coverage of a sideways glyph is turned after scan conversion.
-    let overlap = overlaps(font, face_idx, gid);
-    let finish = |mut outline: coverage::Outline| {
+    let finish = |outline: &mut coverage::Outline, overlap: bool| {
         if embolden {
             outline.embolden(size);
         }
         if fake_italic {
             outline.slant();
         }
-        let (data, placement) = outline
-            .coverage(overlap)
-            .ok_or_else(|| Error::limit("Outline raster exceeds glyph surface limits"))?;
+        let (data, placement) = outline.coverage(overlap, size)?;
         Ok(Some(turned_mask(data, placement, sideways)))
     };
-    if let Some((points, verbs)) = scale_ctx.gray.path(font, face_idx, size, gid) {
-        return finish(coverage::Outline::new(points, verbs));
+    if let Some((outline, overlap)) =
+        scale_ctx
+            .gray
+            .outline(font, face_idx, size, gid, embolden || fake_italic)
+    {
+        return finish(outline, overlap);
     }
+    let src = font.source(face_idx)?;
     let swash_font =
         swash::FontRef::from_index(src.data.as_slice(), src.collection_index() as usize)
             .ok_or_else(|| Error::new(Status::Font, "Cannot initialize outline scaler"))?;
@@ -825,15 +883,17 @@ fn rasterize_glyph_swash(
     let Some(outline) = scaler.scale_outline(gid) else {
         return Ok(None);
     };
-    finish(coverage::Outline::new(outline.points(), outline.verbs()))
+    finish(
+        &mut coverage::Outline::new(outline.points(), outline.verbs()),
+        overlaps(src, gid),
+    )
 }
 
-/// Whether the font marks the contours of a glyph as overlapping.
-fn overlaps(font: &FontSet, index: usize, gid: u16) -> bool {
+/// Only the Swash fallback needs a separate lookup for the overlap flag.
+fn overlaps(src: &crate::text::FontInput, gid: u16) -> bool {
     use skrifa::{FontRef, GlyphId, MetadataProvider};
-    font.source(index)
+    FontRef::from_index(&src.data, src.collection_index())
         .ok()
-        .and_then(|src| FontRef::from_index(&src.data, src.collection_index()).ok())
         .and_then(|face| face.outline_glyphs().get(GlyphId::from(gid)))
         .and_then(|glyph| glyph.has_overlaps())
         .unwrap_or(false)
@@ -873,7 +933,6 @@ fn blit_swash_image(
     origin_y: f32,
     color: u32,
     g: &Glyph,
-    fake_bold: bool,
 ) -> Result<()> {
     let dx = (origin_x as i32).saturating_add(img.placement.left);
     let dy = (origin_y as i32).saturating_sub(img.placement.top);
@@ -887,19 +946,7 @@ fn blit_swash_image(
     } else {
         Some([g.clip_left, 0.0, g.clip_right, canvas.height() as f32])
     };
-    canvas.blend_alpha_mask(dx, dy, mw, mh, &img.data, color, clip_rect)?;
-    if fake_bold {
-        canvas.blend_alpha_mask(
-            dx.saturating_add(1),
-            dy,
-            mw,
-            mh,
-            &img.data,
-            color,
-            clip_rect,
-        )?;
-    }
-    Ok(())
+    canvas.blend_alpha_mask(dx, dy, mw, mh, &img.data, color, clip_rect)
 }
 
 fn draw_decoration(
@@ -1014,4 +1061,168 @@ pub fn publication_warmup(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::{Page, PaintCmd, PositionedInput, PositionedPage};
+    use crate::text::FontInput;
+
+    fn noto_bytes() -> Vec<u8> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../bindings/assets/NotoSans-Regular.ttf"),
+        )
+        .unwrap()
+    }
+
+    fn with_bold_italic_metrics(mut bytes: Vec<u8>) -> Vec<u8> {
+        let num_tables = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+        let mut head_off = None;
+        let mut os2_off = None;
+        for i in 0..num_tables {
+            let rec = 12 + i * 16;
+            let tag = &bytes[rec..rec + 4];
+            let off = u32::from_be_bytes(bytes[rec + 8..rec + 12].try_into().unwrap()) as usize;
+            if tag == b"head" {
+                head_off = Some(off);
+            } else if tag == b"OS/2" {
+                os2_off = Some(off);
+            }
+        }
+        let head = head_off.expect("head table");
+        bytes[head + 44..head + 46].copy_from_slice(&0x0003_u16.to_be_bytes());
+        let os2 = os2_off.expect("OS/2 table");
+        bytes[os2 + 4..os2 + 6].copy_from_slice(&700_u16.to_be_bytes());
+        bytes[os2 + 62..os2 + 64].copy_from_slice(&0x0021_u16.to_be_bytes());
+        bytes
+    }
+
+    fn render_positioned_glyph(font: Arc<FontSet>, gid: u32, flags: u32) -> Vec<u8> {
+        let mut cfg = LayoutConfig::default();
+        cfg.page.width = 64.;
+        cfg.page.height = 64.;
+        cfg.page.margin = 0.;
+        cfg.page.font_size = 24.;
+        let input = PositionedInput {
+            pages: vec![PositionedPage {
+                width: 64.,
+                height: 64.,
+                content: Page {
+                    start: 0,
+                    end: 1,
+                    line_start: 0,
+                    line_count: 1,
+                    box_start: 0,
+                    box_count: 0,
+                },
+                paint_start: 0,
+                paint_count: 1,
+            }],
+            glyphs: vec![Glyph {
+                start: 0,
+                end: 1,
+                codepoint: u32::from('A'),
+                glyph: gid,
+                x: 16.,
+                baseline: 44.,
+                advance: 16.,
+                size: 24.,
+                page: 0,
+                node: 0,
+                color: 0x0000_00ff,
+                flags,
+                clip_left: 0.,
+                clip_right: 64.,
+                line_height: 24.,
+                cluster_start: 0,
+                cluster_end: 1,
+                boundaries: 0,
+                font_index: 0,
+                offset_x: 0.,
+                offset_y: 0.,
+                bidi_level: 0,
+            }],
+            lines: vec![Line {
+                start: 0,
+                end: 1,
+                glyph_start: 0,
+                glyph_count: 1,
+                x: 0.,
+                y: 0.,
+                width: 64.,
+                height: 64.,
+                page: 0,
+            }],
+            boxes: Vec::new(),
+            paints: vec![PaintCmd {
+                kind: PaintKind::Glyph,
+                flags: 0,
+                index: 0,
+            }],
+        };
+        let layout = Layout::create_positioned(Some(font), input, &cfg).unwrap();
+        render_page_color(&layout, None, 0).unwrap().pixels
+    }
+
+    #[test]
+    fn explicit_positioned_bold_and_italic_flags_apply_to_bold_italic_faces() {
+        let regular_bytes = noto_bytes();
+        let styled_bytes = with_bold_italic_metrics(regular_bytes.clone());
+        let regular = Arc::new(FontSet::create(&[FontInput::from_vec(regular_bytes, 0)]).unwrap());
+        let styled = Arc::new(FontSet::create(&[FontInput::from_vec(styled_bytes, 0)]).unwrap());
+        let metrics = styled.metrics(0).unwrap();
+        assert!(metrics.weight >= 600);
+        assert!(metrics.is_italic);
+        let gid = regular.nominal_glyph(0, u32::from('A'));
+        assert_eq!(gid, styled.nominal_glyph(0, u32::from('A')));
+
+        let plain = render_positioned_glyph(styled.clone(), gid, 0);
+        for flags in [GLYPH_BOLD, GLYPH_ITALIC, GLYPH_BOLD | GLYPH_ITALIC] {
+            let from_regular = render_positioned_glyph(regular.clone(), gid, flags);
+            let from_styled = render_positioned_glyph(styled.clone(), gid, flags);
+            assert_eq!(from_styled, from_regular, "flags={flags}");
+            assert_ne!(from_styled, plain, "flags={flags}");
+        }
+
+        // Reflow CSS layout masks GLYPH_BOLD/GLYPH_ITALIC against face style
+        // via synthetic_style so native bold/italic faces are not double-styled.
+        let doc = exreader_formats::open_memory(
+            exreader_core::error::Format::Html,
+            b"<html><body><p>A <b><i>A</i></b></p></body></html>",
+        )
+        .unwrap();
+        let layout = Layout::create_ex(&doc, Some(styled), &LayoutConfig::default(), None).unwrap();
+        for g in layout.glyphs() {
+            assert_eq!(g.flags & (GLYPH_BOLD | GLYPH_ITALIC), 0);
+        }
+    }
+
+    #[test]
+    fn bold_flag_on_color_face_emboldens_outline_vertically_as_well_as_horizontally() {
+        let color_bytes = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../tests/fixtures/fonts/color.ttf"),
+        )
+        .unwrap();
+        let font = Arc::new(FontSet::create(&[FontInput::from_vec(color_bytes, 0)]).unwrap());
+        assert!(font.is_color_face(0));
+        let gid = font.nominal_glyph(0, u32::from('A'));
+        let plain = render_positioned_glyph(font.clone(), gid, 0);
+        let bold = render_positioned_glyph(font, gid, GLYPH_BOLD);
+        assert_ne!(bold, plain);
+        let top_ink_row = |pixels: &[u8]| {
+            (0..64)
+                .find(|&y| {
+                    (0..64).any(|x| {
+                        let i = (y * 64 + x) * 4;
+                        pixels[i..i + 3] != [255, 255, 255]
+                    })
+                })
+                .expect("ink")
+        };
+        // Outline emboldening expands both right and upward (unlike a horizontal-only double blit).
+        assert!(top_ink_row(&bold) < top_ink_row(&plain));
+    }
 }

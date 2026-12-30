@@ -36,7 +36,9 @@ pub(super) fn samples<'s>(src: &Source<'s, '_>, header: &Header) -> Result<Sampl
             if params.columns != header.width || params.rows != 0 && params.rows != header.height {
                 return Err(bad("CCITT preview dimensions"));
             }
-            Ok(src.samples(header, Some(1), Some(1), false)?.0)
+            Ok(src
+                .samples(header, Some(1), Some(1), super::SampleMode::Components)?
+                .0)
         }
         [Filter::Jbig2Decode] => {
             validate_jbig2(&src.stream.raw_data(), header, src.control, true)?;
@@ -80,7 +82,7 @@ pub(super) fn samples<'s>(src: &Source<'s, '_>, header: &Header) -> Result<Sampl
 /// Align both endpoints in device space. Rounding a length alone can
 /// change the last column when a reflected or rotated scan starts between
 /// pixels. Oblique images retain their exact affine placement.
-fn grid(matrix: [f64; 6]) -> ([u32; 2], Option<[f64; 6]>) {
+pub(super) fn grid(matrix: [f64; 6]) -> ([u32; 2], Option<[f64; 6]>) {
     let [a, b, c, d, tx, ty] = matrix;
     if (b == 0. && c == 0.) || (a == 0. && d == 0.) {
         let snap = |v: f64| (v + 0.5).floor();

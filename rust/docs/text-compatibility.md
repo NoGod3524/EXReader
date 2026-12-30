@@ -1,6 +1,6 @@
 # Text Shaping, BiDi, Font Formats, and Hyphenation Compatibility
 
-This note documents the behavior and historical verification results for the text segmentation, Unicode 17 BiDi, OpenType shaping, variable/color/SVG/WOFF font loading, and hyphenation layers in `exreader-reflow` (`src/text.rs`, `src/text/`, `src/render/{colr,svg}.rs`) and `exreader-abi` (`src/{fonts,hyphen}.rs`).
+This note documents the behavior and verification results for the text segmentation, Unicode 17 BiDi, OpenType shaping, variable/color/SVG/WOFF font loading, and hyphenation layers in `exreader-reflow` (`src/text.rs`, `src/text/`, `src/render/{colr,svg}.rs`) and `exreader-abi` (`src/{fonts,hyphen}.rs`).
 
 ## Implemented behaviors and contracts
 
@@ -13,34 +13,35 @@ This note documents the behavior and historical verification results for the tex
   - `BidiAnalysis` and `bidi_mirror` use `icu_properties` (Unicode 17 `BidiClass` and `BidiMirroringGlyph` / `BidiPairedBracketType`) via a `unicode_bidi::BidiDataSource` adapter, covering Unicode 17 `@missing` unassigned ranges, UAX #9 paired bracket canonical equivalences (`U+2329`/`U+232A`), X9 control removal, and non-mutating line-slice L1/L2 reordering.
   - UAX #29 extended grapheme clusters and UAX #14 default line breaking pass the full Unicode 17 `GraphemeBreakTest.txt` (766 cases) and `LineBreakTest.txt` (19,338 cases) conformance suites.
 
-- **OpenType shaping and variations (`exreader-reflow/src/text.rs`, `src/text/gpos_y.rs`, `src/text/variation.rs`)**:
-  - Uses HarfRust (`harfrust`) for horizontal and vertical (`vrt2`/`vert`/`vkrn`) shaping, preserving `exr_font_source` bytes verbatim for SFNT/TTC faces.
-  - Selects layout features like the native library: those of the run's own script, or else of `DFLT`. HarfRust also tries `latn` and searches every script for `vert`, so `src/text/script.rs` switches the unselected features off. Pairs of a `kern` table are looked up in `src/text/kerning.rs`. Fonts without GSUB and GPOS are not shaped in layout. Supplied combining marks are not composed.
-  - Known differences from the native library: TrueType hinting of a few glyphs differs by up to one pixel at some sizes (for example the dashes of Noto Sans at 17.5 px), a mark without an anchor in a right-to-left run is centered on its base, and the cursive attachment of some right-to-left chains falls back to unconnected advances.
-  - **Horizontal GPOS `yAdvance`**: HarfRust suppresses horizontal `Y_ADVANCE`/`Y_ADVANCE_DEVICE` adjustments; `text/gpos_y.rs` evaluates active GPOS SinglePos, PairPos, ExtensionPos, ContextPos, and ChainedContextPos `yAdvance` deltas (including GDEF filtering, FeatureVariations, and `ItemVariationStore` deltas) when a face's GPOS table declares `Y_ADVANCE` or `Y_ADVANCE_DEVICE`.
-  - **RTL combining marks, cursive attachment, and zero-width control clusters**:
-    - Reverses visual RTL HarfRust output back to logical cluster order, aligns `[start, end)` spans to enclosing UAX #29 extended grapheme clusters (`snap_clusters_to_graphemes`), hides zero-advance default-ignorable space/control glyphs even inside ligated multi-glyph clusters (Arabic `ZWNJ`/`ZWJ`, Indic `ZWJ`), and converts HarfRust visual-origin RTL mark `offset_x` values into EXReader logical-pen offsets.
-    - Preserves logical-order Latin pair kerning inside RTL runs unless an active GPOS CursivePos (`LookupType 3`) lookup requires visual RTL anchor connection.
+- **OpenType shaping and variations** (`src/text/opentype.rs`, `src/text/shaping.rs`, `src/text/variation.rs`)
+  - The direct lookup path applies the selected script's features or the `DFLT` fallback to the supplied scalar sequence. It handles substitution before attachment, respects lookup order, and preserves the UTF-8 spans of ligatures, combining marks and default-ignorable controls. RTL cursive attachment uses the final advances. The public font source retains the original SFNT or TTC bytes.
+  - Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada and Malayalam use per-syllable substitution. The consonant and virama probes in `src/text/opentype/indic.rs` consult the active GSUB lookups, including contextual lookups. The legacy and modern script tags select their own feature order. Khmer and Myanmar share the bounded syllable machinery and use their own sign ordering in `indic/southeast.rs`.
+  - A run can select one script and contain a vowel sign from another. `indic/side.rs` follows the Unicode 17 position of the sign, including when the font lacks that glyph. The selected script determines how that position affects the order of the syllable.
+  - Script selection also covers Lao, Thai, Tibetan, Sinhala, Hangul and supplementary scripts. Scripts outside the direct path use HarfRust. The fallback applies the script feature filters, corrects horizontal GPOS vertical adjustments and converts visual positions to logical cluster offsets. `src/text/kerning.rs` handles legacy pairs.
+  - Synthetic styles and vertical layout preserve fractional pen movement within a cluster. A negative component advance can move the following mark left even when the whole cluster advances to the right.
   - **OpenType `FeatureVariations` (`text/variation.rs`)**:
     - Validates `GDEF` `ItemVariationStore`, `GSUB`/`GPOS` `FeatureVariations`, and GPOS `VariationIndex` references (`EXR_FONT` on malformed offsets, out-of-range axes/indices, or inverted ranges).
     - Compacts out `FeatureVariationRecord` entries containing unknown `Condition` formats (`!= 1`) so later matching records take effect per OpenType specification, and bakes matched `FeatureTableSubstitution` records when all variation coordinates are at default (`0`) so `NULL` ConditionSets apply unconditionally.
-  - **Contextual Indic lookups (`text/context.rs`)**:
-    - HarfRust 0.5 finds the base consonant of an Indic syllable by asking whether `rphf`, `pref`, `blwf`, `pstf` or `vatu` would substitute a virama and consonant pair. That query does not match `SequenceContextFormat3` subtables, so fonts that use them (Noto Sans Bengali) lost the Ra-phala in syllables ending in Ra, such as `ক্র` and `ক্রা`.
-    - Lookups of those features are re-encoded as equivalent `SequenceContextFormat1` subtables in a copy of the font that only the shaper reads. Lookups that mix context formats, share subtables with another lookup, take more than three input glyphs or expand past 1,024 rules are left unchanged.
-  - Faces that need either rewrite keep one extra copy of their SFNT data. The copy is not counted in the 128/256 MiB input budgets.
+  - The interpreter prepares TrueType control values at full 16.16 scale before grid fitting. Its bounded correction applies only to entries whose 26.6 result would differ after truncating the scale. The size probe and the outline renderer use the same preparation. Tests cover the Noto Sans dash at 17.5 px and variable-font control values.
+  - A TrueType variable face can carry more precision after `fvar` and `avar` mapping than the scaler's 2.14 location represents. For eligible shared peaks the renderer compares glyph points at both precisions, including the four phantom points. A corrected hinted draw requires agreement with the full 16.16 input before the program runs. Layout and the program's own axis coordinates remain unchanged. Glyphs whose points already agree skip the extra interpreter.
+  - The default feature cache and edit pager are exercised separately. The layout tests also cover reuse across edits to a line containing reordered marks.
   - **Cache statistics (`exr_font_cache_stats_get`)**: Preserves `struct_size` when validating and rejecting null font handles so subsequent calls with the same struct succeed.
 
 - **Color and SVG fonts (`exreader-reflow/src/text/strikes.rs`, `src/render/colr.rs`, `src/render/svg.rs`)**:
   - `sbix` bitmap glyphs compute outline origin bounds from unscaled outline contours (`Size::unscaled()`) in double precision matching `FT_Outline_Get_CBox`, treat zero-contour `glyf` entries as empty origins, detect `dupe` cycles (`EXR_FONT`), and enforce the 16-level `dupe` depth cap (`EXR_LIMIT`).
   - `COLR` v1 checks root paint validity on v1+ tables in `color_info_with_control` (`EXR_FONT` for unknown root paint formats without regressing COLR v0 tables). Before drawing, `src/render/colr/validate.rs` validates raw `ColorLine`/`VarColorLine` stop counts (`<= 256`, `EXR_LIMIT`), stop monotonicity/bounds (`[0.0, 1.0]`, `EXR_FONT`), extend modes, composite modes (`EXR_UNSUPPORTED`), and paint cycles (`EXR_FONT`) vs. depth limits (`EXR_LIMIT`).
-  - OpenType `SVG` normalizes validated percentage and whitespace-padded `opacity`/`fill-opacity`/`stroke-opacity` attributes to decimal numbers before passing XML to `usvg`.
+  - A COLR v0 glyph can reference at most 256 layers. A COLR v1 paint path can contain 64 nodes and 16 nested glyphs, counting the root. Siblings reuse the depth budget. For a linear gradient, either `p1` or `p2` may be the origin. When both points are known to be the origin at the selected coordinates, validation returns `EXR_FONT`. The renderer preserves repeated stop offsets.
+  - OpenType SVG coverage validates the directory once per face and locates a glyph by binary search. The table limit is 8 MiB, with at most 4,096 ordered, non-overlapping ranges and 4 MiB per document. Painting limits the XML tree to 65,536 nodes. Percentage and whitespace-padded opacity attributes are converted to decimals before rendering.
+  - A glyph smaller than 1/64 pixel contributes no ink. Plain outline cache entries use the 26.6 character size. Embedded strikes and color glyphs retain their full scale for placement and sampling.
+  - Bitmap-only glyphs without a strike and invalid COLR clip boxes return `EXR_FONT`. A root COLR box selects outward-rounded surface bounds. The surface is placed once on the page pixel grid. Embedded bitmap strikes keep their fractional origin and scale.
+  - SVG paths and COLR glyph clips share the scan converter used by PDF paths. It integrates horizontal spans on four subpixel rows. Page ink uses truncating byte alpha before source-over for both gray and RGBA output.
 
 - **Hyphenation (`exreader-reflow/src/text.rs`, `src/text/patterns.rs`, `exreader-abi/src/hyphen.rs`)**:
   - Full Liang pattern dictionaries, case-preservation policies, discretionary replacements, and built-in English (`en-US`) patterns with language gating and joiner guards.
 
 ## Verification
 
-Run targeted Rust tests and lints from `rust/`:
+Run the following commands inside a managed verification script. The guard supplies the build, scratch and report directories. For the Rust tests, change to the `rust/` directory first.
 
 ```powershell
 cargo test --locked -p exreader-reflow --test script_reference --test text_shaping_compat --test unicode_text_tests --test color_font_tests --test hyphen_builtin_tests --test hyphen_patterns_tests --test font_manager_tests
@@ -54,15 +55,80 @@ cargo build --locked -p exreader-abi
 
 - `unicode_text_tests` checks all 861,948 cases of the Unicode 17 `BidiTest.txt` and `BidiCharacterTest.txt`.
 - `script_reference` compares glyphs, clusters, advances and offsets with the HarfBuzz 14.6.0 table of `test_wp7_scripts` for Bengali, Tamil, Telugu, Kannada, Malayalam, Thai, Khmer and Myanmar. All 800 cases match.
-- `color_font_tests` includes damaged COLR v1 color lines, child offsets, cycles and composite modes.
+- `color_font_tests` includes damaged COLR v1 color lines, child offsets, cycles, composite modes, nested glyph and paint limits, and coincident gradient stops.
 
-### Unmodified C acceptance clients (Windows x64 MSVC)
+### Paired SDK comparisons
 
-These results predate the contextual lookup rewrite and the COLR validator module. Rerun the clients against the DLL being evaluated.
+Use the same two release libraries and a new output name for each check. The commands below run from the repository root inside the guard. `$ref` and `$new` are absolute paths to the native and Rust SDKs.
 
-- Passed: `test_bidi` (24,401,500 checks), `test_ot_variation` (196), `test_variable` (112), `test_indic` (1,456), `test_font_svg` (908), `test_font_path` (161), `test_hyphen` (333,040), `test_hyphen_replacements` (1,851) and `test_hyphen_builtin` (`rules`: 46, `switches`: 100, `joiners`: 9).
-- Passed only after a later fix, in a separate client run: `test_shaping` (297,033; the cache statistics `struct_size` contract at line 391) and `test_font_color_v1` (259; the gradient stop check at line 596).
-- `test_wp7_scripts` stopped at line 49 on the two Bengali Ra-phala cases that `script_reference` now covers. Its later groups (long Myanmar syllables, cancellation, hyphenation, pagination) were not reached in that run.
+```powershell
+$tools = 'rust/crates/exreader-abi/tools'
+$shared = @('--reference', $ref, '--candidate', $new)
+python -I -B "$tools/compare_shaping.py" @shared --output "$env:EXR_QA_DIR/shaping.json"
+python -I -B "$tools/compare_shaping.py" @shared --font-dir "$env:WINDIR/Fonts" --output "$env:EXR_QA_DIR/local-shaping.json"
+python -I -B "$tools/compare_glyphs.py" @shared --output "$env:EXR_QA_DIR/glyphs.json"
+python -I -B "$tools/compare_glyphs.py" @shared --font-dir "$env:WINDIR/Fonts" --output "$env:EXR_QA_DIR/local-glyphs.json"
+python -I -B "$tools/benchmark_text_render.py" @shared --runs 7 --repeats 3 --output "$env:EXR_QA_DIR/text-ms.json"
+python -I -B "$tools/benchmark_text_render.py" @shared --font-dir "$env:WINDIR/Fonts" --runs 7 --repeats 3 --output "$env:EXR_QA_DIR/local-text-ms.json"
+python -I -B "$tools/benchmark_text_render.py" @shared --font-dir "$env:WINDIR/Fonts" --variable --runs 7 --repeats 3 --output "$env:EXR_QA_DIR/variable-ms.json"
+```
+
+`compare_shaping.py` checks status, cluster byte boundaries, glyph IDs and flags exactly. Each advance and offset can differ by at most 0.002 pixels. The report lists missing local faces and the hashes of the faces actually used. Compare reports with the same fonts, seeds and sample counts. Use `--seed`, `--southeast-seed` and `--samples` for a second deterministic corpus.
+
+`compare_glyphs.py` bypasses shaping by positioning each fixture glyph at seven combinations of size, origin, orientation, opacity and output format. It checks the status and every returned pixel. A one-byte difference fails this check. An agreed error is reported separately from a successful render.
+
+With `--font-dir`, the reference shaper selects glyph IDs from short passages in the available system fonts. Both renderers receive those IDs. Additional monochrome cases exercise synthetic bold, italic and vertical forms. The report records the exact IDs, views, font hashes and skipped files for each run.
+
+`benchmark_text_render.py` opens a fresh layout for each trial and times only the first and repeated paints. It checks each RGBA frame, rejects blank or unstable output and reports speed ratios only for identical pages. The default two Latin samples use the bundled Noto face. Each sample is painted in normal, bold italic and blue text. With `--font-dir`, six more samples exercise Chinese, Japanese, Korean and Khmer text when those faces are available.
+
+The timing tool discards one warm-up, then alternates the library order. With `--variable`, it selects Noto Sans SC, Noto Serif SC and Sitka from the supplied directory. Runs of 1, 16 and 64 distinct characters separate setup cost from the cost of fitting additional glyphs. The Chinese fonts use their default axis and three weights around 560. Sitka uses its default and four weights from 540 to 560.
+
+### Windows x64 release comparison
+
+The native SDK at `f535a8022` and its Rust port used the same font files.
+The SHA-256 prefixes of the two DLLs were `09b150a17e30` and `80e2aa977217`.
+All 164 unmodified C clients built with MSVC. All 249 scenarios passed against
+Rust, including `test_wp7_scripts`, `test_shaping`, `test_font_color_v1` and the
+hyphenation and vertical layout clients.
+
+| Check | Matches | Matching rejections |
+| --- | ---: | ---: |
+| Shaping with bundled fonts | 12,967 | 0 |
+| Shaping with bundled and Windows fonts | 32,168 | 0 |
+| Second shaping run with 1,500 samples | 76,718 | 0 |
+| Positioned glyphs with bundled fonts | 3,346 | 322 |
+| Positioned glyphs with bundled and Windows fonts | 16,783 | 322 |
+
+Read each row independently. The Windows runs include the bundled cases.
+Neither local shaping run skipped a font. For the second run add
+`--seed 17037 --southeast-seed 54211 --samples 1500` to the command with
+`--font-dir`. The position tolerance remains 0.002 pixels. Comparable glyph
+images must agree byte for byte.
+
+Positioned glyph rendering honors explicit `EXR_GLYPH_BOLD` and
+`EXR_GLYPH_ITALIC` flags directly (including on natively bold/italic faces and
+monochrome or COLR v0 outlines inside color faces such as `seguiemj.ttf`),
+matching native `src/raster.c`, while CSS reflow layout continues to mask those
+flags against the chosen face's native style via `synthetic_style`.
+
+On a broader audit of 351 locally installed Windows `.ttf`/`.otf`/`.ttc` faces:
+
+- **Preserved Rust-only successes**: `monbaiti.ttf` (Mongolian Baiti) shapes
+  and renders cleanly in Rust where native `exreader.dll` returns `EXR_FONT`
+  (`Invalid or unsupported OpenType data`).
+- **Remaining upstream TrueType hinting differences**: 31 older installed
+  Windows TrueType faces (including `BERNHC.TTF` gid 36, `HATTEN.TTF` gid 580,
+  and `LFAXI.TTF` gid 68) show small pixel differences on hinted outlines due
+  to upstream `skrifa 0.50` vs FreeType 2.15.0 bytecode hinting on diagonal
+  vector instructions (`SDPVTL`/`SFVTL`/`SPVTL`), plus 1 glyph in
+  `SimsunExtG.ttf` autohinting at 14 px. Stripping `fpgm`/`prep` makes the
+  bytecode-hinted glyphs pixel-identical.
+
+On a first paint without callbacks the desktop renderer can prepare independent
+TrueType outlines in advance. It inspects up to 128 glyphs first. If at least
+three quarters of those glyphs are distinct, it can look ahead up to 768
+glyphs in that run. A separate cap limits the plans to 65,536 points. The
+painter still applies styling, clipping and coverage in the original order.
 
 ## Layout regression coverage
 
