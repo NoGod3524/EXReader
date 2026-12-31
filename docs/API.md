@@ -1,12 +1,12 @@
 # EXReader C SDK API 参考
 
-本参考覆盖当前 `include/` 的 **20/20 个公开头文件、540/540 个公开函数声明（100%）**，
+本参考覆盖当前 `include/` 的 **20/20 个公开头文件、542/542 个公开函数声明（100%）**，
 按 **15/15 个模块**组织，每个模块附一个完整、独立的 C11 程序。
 17 个头文件声明函数，`exreader.h`、`exr/core.h` 为聚合入口，`exr/version.h` 提供版本宏。
 `EXR_API` 函数声明是本参考的统计口径；类型、枚举、宏和回调类型不另计为导出函数。
 
 原 SDK 文档验收时，Windows 聚合 DLL 的 427 个具名导出全部覆盖：**427/427（100%）**；
-当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 144 个未冻结声明。
+当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 146 个未冻结声明。
 任务中的“约 389”是 [历史 ABI 快照](ABI.md) 的数值，不能作为当前总数。
 真实编译、运行与导出比对见 [示例验收](examples/README.md)、[编译输出](examples/compile-output.txt)、
 [运行输出](examples/test-output.txt)、[机器统计](examples/verification.json)。
@@ -20,8 +20,8 @@
 | 标注 | 本参考中函数数 | 含义 |
 |---|---:|---|
 | 稳定 | 396 | 已列入当前 ABI 1 符号契约；沿用现有交付冻结口径，不新增跨版本二进制布局保证 |
-| 实验 | 144 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
-| 内部 | 0 / 540 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
+| 实验 | 146 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
+| 内部 | 0 / 542 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
 
 “内部”适用于所有仅出现在 `src/*_internal.h` 等私有声明中的实现，例如
 `exr_fail`、`exr_control_poll`、`exr_grow`、`exr_copy`（[私有基础头](../src/base_internal.h)）。
@@ -6896,11 +6896,39 @@ Legacy PPT M2：`.ppt` 扩展名或 OLE2 签名进入内置 CFB/PowerPoint 记�
 
 **参数** `data`：输入文件/资源字节，至少 size 字节；`size`：输入字节长度；`page`：零基页号；`annotation`：NM ID、类型、bounds、五种支持 URI 属性；文字标记 1..32768 个凸四边形，Text 无 quads；`options`：可 NULL（黄色/0.35，更新也同样）；否则 struct_size、0xRRGGBB、[0,1] opacity 与 control；`out`：接收完整 PDF；`out_size`：接收字节数；`error`：可 NULL；接收状态码和诊断文本，不分配内存。
 
-**返回与失败** EXR_OK 按页面内非空 NM ID 创建/替换 Text/Highlight/Underline/StrikeOut/Squiggly 并生成外观；重复 ID、非法几何/UTF-8/元数据 ARGUMENT/ENCODING，旧于 PDF 1.4、加密或权限限制 UNSUPPORTED；另有 FORMAT/LIMIT/MEMORY/CANCELLED。
+**返回与失败** EXR_OK 表示已按页和非空 NM ID 创建或替换 Text、Highlight、Underline、StrikeOut 或 Squiggly 并生成外观。重复 ID、PDF 版本低于 1.4 或文档目录含非空 `/Perms` 时返回 EXR_FORMAT。几何、文字、权限、资源和取消检查失败时不交付部分修订。
 
 **线程** 独立输入/输出可在不同线程调用；共享文档、来源、字体和回调上下文须串行，调用期间输入不得变更。
 
 **所有权** 输入借用，out 是保留全部原字节的完整增量 PDF，用 exr_free。
+
+### `exr_pdf_annotation_appearance_defaults`
+
+**签名** `exr_pdf_annotation_appearance exr_pdf_annotation_appearance_defaults(void);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** 无。
+
+**返回与失败** 按值返回初始化过的外观设置，`struct_size` 已填好。手写线宽为 1 个页面单位，自由文本左对齐并自动选择字号，默认印章名称为 `Draft`。
+
+**线程** 可并发调用。
+
+**所有权** 结构体本身无需释放。调用方另行管理填入的笔画、字体和位图。
+
+### `exr_pdf_annotation_write_ex`
+
+**签名** `exr_status exr_pdf_annotation_write_ex(const void *data,size_t size,size_t page, const exr_page_annotation *annotation,const exr_pdf_annotation_write_options *options, const exr_pdf_annotation_appearance *appearance,void **out,size_t *out_size,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** `page` 从零开始，以页面内非空 `annotation.id` 匹配 `/NM`。在旧写入类型上增加 `Ink`、`FreeText` 和 `Stamp`。三者均不传 quads。`Ink` 在 `appearance.strokes` 中传入页坐标点。自由文本通过 `http://purl.org/dc/terms/description` 属性提供内容，`alignment` 依次用 0、1、2 表示左、中、右。中文等字符需提供含目标字形的轮廓字体。图章接受不带前导斜杠的 `stamp_name` 和可选自上而下的非预乘 RGBA 位图。`options` 与 `appearance` 均可传 NULL 以使用默认值。
+
+**返回与失败** EXR_OK 返回包含普通外观流的完整 PDF。手写最多 4096 笔、合计 65536 个点，图章位图每边最多 16384 像素，含行填充最多 64 MiB。非法几何、文字或选项、字体不支持、权限限制、预算耗尽和取消都会失败并清空输出。
+
+**线程** 调用期间输入保持不变。共享字体和控制回调上下文的写入须串行。
+
+**所有权** 输入及外观资源仅在调用期间借用。输出在原始字节后追加修订，使用 `exr_free` 释放。
 
 ### `exr_pdf_annotation_remove`
 

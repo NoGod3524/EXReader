@@ -640,14 +640,19 @@ static void ap_da(ap_text *t,uint32_t id) {
   if(n>65536) { ap_error(p,EXR_LIMIT,"PDF default appearance exceeds 64 KiB");return; }
   if(ap_charge(p,n)) p->status=exr_pdf_syntax_ops(data,n,ap_da_op,t,32,p->page->control,p->error);
 }
+exr_status exr_pdf_annotation_default_font(exr_font **out,exr_error *error) {
+#ifndef EXR_PDF_NO_EMBEDDED_ANNOTATION_FONT
+  exr_font_input built_in={annotation_font,sizeof(annotation_font),0};
+  return exr_font_create(&built_in,1,out,error);
+#else
+  (void)error; *out=NULL; return EXR_OK;
+#endif
+}
 static exr_font *ap_font(ap_painter *p,const char *text) {
   ap_page *page=p->page;
   if(!page->fallback && !page->host) {
-#ifndef EXR_PDF_NO_EMBEDDED_ANNOTATION_FONT
-    exr_font_input built_in={annotation_font,sizeof(annotation_font),0};
-    p->status=exr_font_create(&built_in,1,&page->fallback,p->error);
+    p->status=exr_pdf_annotation_default_font(&page->fallback,p->error);
     if(p->status!=EXR_OK) return NULL;
-#endif
     if(page->program) {
       exr_error probe={0};exr_pdf_font_info info={0};exr_font_input source={0};
       info.kind=EXR_PDF_TYPE1;info.base_name="Helvetica";

@@ -997,12 +997,22 @@ Java 的 `Pdf.metadata()` 和静态 `EXReader.readXMP(byte[])` 返回独立 Meta
 
 PDF 提供者读取页面 Annots 数组，跳过 null/失效间接引用，接受各种 Subtype 名称，返回 NM、Rect、可选 QuadPoints，以及 Contents、T、Subj、CreationDate、M。五项文字分别映射到 dc/terms description、creator、subject 与 XMP CreateDate、ModifyDate；复用 Info 的 PDFDocEncoding/UTF-16BE/UTF-8 解码。没有 NM 时 id 为空，不用数组序号伪造稳定身份。Rect 规范化端点，QuadPoints 保持原数组顺序；宿主依照类型解释点序并转换至视口。
 
-原生标注与 SDK 书库里的 fixed_notes 是不同数据来源，不会互相覆盖或自动同步。该接口提供读取与几何数据；Text/Highlight 编辑和 normal Form 外观绘制见下一节。颜色/边框/动作/关系的通用属性接口、富文本与表单行为继续补齐。失败后其他页面操作仍可重试，单页缓存最多保留最近一次加载的原生标注。
+读取原生标注不会更改 SDK 书库中的 `fixed_notes`。两份数据由宿主分别管理。增量写入、删除和普通外观绘制见下一节。单页缓存最多保留最近一次加载的原生标注，加载失败后可重试。
 
 
 ## PDF 原生标注编辑与外观绘制（0.18 开发补充）
 
-`exr_pdf_annotation_write(data,size,page,annotation,options,out,out_size,error)` 接收 PDF 字节和零起始页号，以该页非空 UTF-8 `annotation.id` 匹配原生 NM。匹配项存在时更新，不存在时新增；同页出现多个相同 NM 返回 `EXR_FORMAT`。`annotation.kind` 目前只接受 `Text` 或 `Highlight`。写回要求 PDF 文件头版本至少 1.4；加密文件和非 null Catalog `Perms` 认证权限约束返回 `EXR_FORMAT`。
+`exr_pdf_annotation_write(data,size,page,annotation,options,out,out_size,error)` 接收 PDF 字节和零起始页号，以页面内非空 UTF-8 `annotation.id` 匹配 `/NM`。匹配时更新，无匹配时新增，重复 ID 返回 `EXR_FORMAT`。入口接受 `Text`、`Highlight`、`Underline`、`StrikeOut` 和 `Squiggly`。要求 PDF 1.4 或更新版本。写入不支持加密文件或受目录 `/Perms` 约束的文档。
+
+`exr_pdf_annotation_write_ex` 还支持以下三类批注。先调用 `exr_pdf_annotation_appearance_defaults()`，填入所需字段，再把外观参数传到写入选项之后。每次写入都生成可显示的普通外观 `/AP /N`，完整输出以原始字节开头。更新请传入上一版输出以及相同 ID。删除继续使用 `exr_pdf_annotation_remove`。
+
+| 类型 | 输入 | 保存结果 |
+| --- | --- | --- |
+| Ink | 每笔一组页面坐标点和统一的正线宽，位置必须在矩形内 | `/InkList` 保留多笔，单点绘制圆点 |
+| FreeText | description 属性提供 UTF-8，按需指定字号、对齐和字体 | `/Contents` 保存原文，`/DA` 记录样式，外观按边界换行 |
+| Stamp | 名称不加前导斜杠，可指定自上而下、每像素四通道的非预乘 RGBA 位图 | 无位图时显示名称，有位图时按矩形缩放，非全不透明图像保留软遮罩 |
+
+三类新批注均不接受 quads。手写最多 4096 笔、总计 65536 点。位图宽高分别限 16384 像素，含行尾填充的输入最多 64 MiB，写入仍受整体修订大小限制。可打印 ASCII 可使用默认外观。中文等文字使用调用方提供的轮廓字体，字形必须完整且支持从左到右排版。字体、笔画和位图均由调用方持有，仅在写入期间借用。
 
 `bounds` 为源页面坐标的正面积矩形，坐标须有限且绝对值不超过 1e7，宽高也各不超过 1e7。Text 不接受 quads；Highlight 要求至少一组四点，每组为矩形内四个不同凸角点。QuadPoints 保持宿主输入顺序，支持周界序和常见的 Z 序；生成的 AP 外观按凸包连接四点填充，不把 Z 序直接绘成自交路径。
 

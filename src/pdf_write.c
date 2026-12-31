@@ -59,9 +59,58 @@ static exr_status text_valid(const char *s,int nonempty,int encode,exr_error *e)
   if(encode && encoded>65536) return exr_fail(e,EXR_LIMIT,"PDF annotation UTF-16 string exceeds 64 KiB");
   return EXR_OK;
 }
-static exr_status validate(const exr_page_annotation *a,const exr_control *control,exr_error *e) {
+static int extended_markup(const char *kind) {
+  return !strcmp(kind,"Ink") || !strcmp(kind,"FreeText") || !strcmp(kind,"Stamp");
+}
+static const char *annotation_label(const exr_page_annotation *a,const exr_pdf_annotation_appearance *style) {
+  if(!strcmp(a->kind,"Stamp")) return style->stamp_name ? style->stamp_name : "Draft";
+  for(size_t i=0;i<a->property_count;i++) if(!strcmp(a->properties[i].key,property_keys[0])) return a->properties[i].value;
+  return NULL;
+}
+static exr_status validate_ink(const exr_page_annotation *a,const exr_pdf_annotation_appearance *style,
+  const exr_control *control,exr_error *e) {
+  size_t total=0;
+  if(style->stroke_count>4096) return exr_fail(e,EXR_LIMIT,"PDF Ink exceeds 4096 strokes");
+  if(!style->stroke_count || !style->strokes || !isfinite(style->stroke_width) || style->stroke_width<=0 || style->stroke_width>1e7)
+    return exr_fail(e,EXR_ARGUMENT,"Invalid PDF Ink strokes or width");
+  for(size_t i=0;i<style->stroke_count;i++) {
+    const exr_pdf_ink_stroke *stroke=style->strokes+i;
+    if(stroke->point_count>65536-total) return exr_fail(e,EXR_LIMIT,"PDF Ink exceeds 65536 points");
+    if(!stroke->points || !stroke->point_count) return exr_fail(e,EXR_ARGUMENT,"Empty PDF Ink stroke");
+    for(size_t j=0;j<stroke->point_count;j++) {
+      const exr_path_point *p=stroke->points+j;
+      if(!(j&255)) { exr_status status=exr_control_cancel(control,e); if(status!=EXR_OK) return status; }
+      if(!isfinite(p->x) || !isfinite(p->y) || p->x<a->bounds[0] || p->x>a->bounds[2] || p->y<a->bounds[1] || p->y>a->bounds[3])
+        return exr_fail(e,EXR_ARGUMENT,"PDF Ink point is outside its bounds");
+    }
+    total+=stroke->point_count;
+  }
+  return EXR_OK;
+}
+static exr_status validate_label(const exr_page_annotation *a,const exr_pdf_annotation_appearance *style,exr_error *e) {
+  const char *text=annotation_label(a,style);
+  if(!strcmp(a->kind,"Stamp")) { exr_status status=text_valid(text,1,0,e); if(status!=EXR_OK) return status; }
+  if(!text || !text[strspn(text," \t\r\n")]) return exr_fail(e,EXR_ARGUMENT,"Missing PDF annotation label");
+  if(!strcmp(a->kind,"Stamp")) {
+    const exr_bitmap *b=style->stamp_bitmap;
+    if(strlen(text)>127) return exr_fail(e,EXR_LIMIT,"PDF stamp name exceeds 127 bytes");
+    if(text[0]=='/') return exr_fail(e,EXR_ARGUMENT,"PDF stamp name must omit the leading slash");
+    for(size_t i=0;text[i];i++) if((unsigned char)text[i]<32 || text[i]==127) return exr_fail(e,EXR_ARGUMENT,"Invalid PDF stamp name");
+    if(b) {
+      if(!b->pixels || b->channels!=4 || !b->width || !b->height || b->stride/4<b->width)
+        return exr_fail(e,EXR_ARGUMENT,"Invalid PDF stamp bitmap");
+      if(b->width>16384 || b->height>16384 || b->stride>EXR_MAX_TEXT/b->height)
+        return exr_fail(e,EXR_LIMIT,"PDF stamp bitmap exceeds 16384 pixels per side or 64 MiB");
+      return EXR_OK;
+    }
+  } else if(style->alignment>2) return exr_fail(e,EXR_ARGUMENT,"Invalid PDF FreeText alignment");
+  if((!style->font && style->font_index) || !isfinite(style->font_size) || style->font_size<0 || style->font_size>1e7)
+    return exr_fail(e,EXR_ARGUMENT,"Invalid PDF annotation text style");
+  return EXR_OK;
+}
+static exr_status validate(const exr_page_annotation *a,const exr_pdf_annotation_appearance *style,const exr_control *control,exr_error *e) {
   size_t i,j; unsigned seen=0; exr_status status;
-  if(!a || !a->kind || (strcmp(a->kind,"Text") && strcmp(a->kind,"Highlight") && !line_markup(a->kind)))
+  if(!a || !a->kind || (strcmp(a->kind,"Text") && strcmp(a->kind,"Highlight") && !line_markup(a->kind) && !(style && extended_markup(a->kind))))
     return exr_fail(e,EXR_ARGUMENT,"Unsupported PDF annotation subtype");
   status=text_valid(a->id,1,1,e); if(status!=EXR_OK) return status;
   for(i=0;i<4;i++) if(!isfinite(a->bounds[i]) || fabs(a->bounds[i])>1e7)
@@ -69,7 +118,7 @@ static exr_status validate(const exr_page_annotation *a,const exr_control *contr
   if(a->bounds[0]>=a->bounds[2] || a->bounds[1]>=a->bounds[3]) return exr_fail(e,EXR_ARGUMENT,"PDF annotation bounds require positive area");
   if(a->bounds[2]-a->bounds[0]>1e7 || a->bounds[3]-a->bounds[1]>1e7) return exr_fail(e,EXR_ARGUMENT,"PDF annotation dimensions exceed appearance bounds");
   if(a->quad_count>32768) return exr_fail(e,EXR_LIMIT,"PDF annotation exceeds 32768 quads");
-  if((a->quad_count && !a->quads) || (!strcmp(a->kind,"Text") ? a->quad_count!=0 : a->quad_count==0))
+  if((a->quad_count && !a->quads) || ((!strcmp(a->kind,"Text") || extended_markup(a->kind)) ? a->quad_count!=0 : a->quad_count==0))
     return exr_fail(e,EXR_ARGUMENT,"Invalid quads for PDF annotation subtype");
   for(i=0;i<a->quad_count;i++) {
     point hull[8],edges[4]; const double *q=a->quads+i*8;
@@ -88,6 +137,8 @@ static exr_status validate(const exr_page_annotation *a,const exr_control *contr
     if(j==5 || (seen&(1u<<j))) return exr_fail(e,EXR_ARGUMENT,"Unsupported or duplicate PDF annotation property");
     seen|=1u<<j; status=text_valid(a->properties[i].value,0,1,e); if(status!=EXR_OK) return status;
   }
+  if(!strcmp(a->kind,"Ink")) return validate_ink(a,style,control,e);
+  if(!strcmp(a->kind,"FreeText") || !strcmp(a->kind,"Stamp")) return validate_label(a,style,e);
   return EXR_OK;
 }
 static void add(pdf_writer *w,const char *s,size_t n) {
@@ -184,9 +235,64 @@ static void line_appearance(pdf_writer *w,const exr_page_annotation *a,size_t *s
   }
   literal(w,"f\n");
 }
-static void appearance(pdf_writer *w,uint32_t id,const exr_page_annotation *a,uint32_t color,double opacity) {
+static void form_pdf_name(pdf_writer *w,const char *s);
+static double annotation_text(pdf_writer *p,const exr_page_annotation *a,const exr_pdf_annotation_appearance *style,
+  double width,double height,int stamp);
+/* The edit geometry is in page space. The appearance uses the same subpaths
+   in local space with one stroke operation so crossings do not compound CA. */
+static void ink_paths(pdf_writer *w,const exr_page_annotation *a,const exr_pdf_annotation_appearance *style,int local) {
+  for(size_t i=0;i<style->stroke_count && w->status==EXR_OK;i++) {
+    const exr_pdf_ink_stroke *stroke=style->strokes+i;
+    if(!local) literal(w,"[");
+    for(size_t j=0;j<stroke->point_count && w->status==EXR_OK;j++) {
+      point p={stroke->points[j].x,stroke->points[j].y};
+      if(!(j&255)) w->status=exr_control_cancel(w->control,w->error);
+      if(local) {
+        path_point(w,p,a,!j);
+        if(stroke->point_count==1) path_point(w,p,a,0); /* Round-cap dot. */
+      } else {
+        if(j) literal(w," ");
+        number(w,p.x); literal(w," "); number(w,p.y);
+      }
+    }
+    literal(w,local ? "\n" : "]");
+  }
+}
+static exr_status stamp_images(const exr_bitmap *b,uint32_t *count,const exr_control *control,exr_error *e) {
+  *count=1;
+  for(uint32_t y=0;y<b->height;y++) {
+    const unsigned char *row=b->pixels+(size_t)y*b->stride;
+    exr_status status=exr_control_cancel(control,e); if(status!=EXR_OK) return status;
+    for(uint32_t x=0;x<b->width;x++) if(row[4*x+3]!=255) { *count=2; return EXR_OK; }
+  }
+  return EXR_OK;
+}
+static void stamp_image_objects(pdf_writer *w,uint32_t first,const exr_bitmap *b,uint32_t count) {
+  unsigned char *line=malloc((size_t)b->width*3);
+  if(!line) { w->status=exr_fail(w->error,EXR_MEMORY,"PDF stamp row allocation failed"); return; }
+  for(uint32_t mask=0;mask<count && w->status==EXR_OK;mask++) {
+    size_t stride=(size_t)b->width*(mask ? 1 : 3);
+    begin_object(w,first+mask,0);
+    format(w,"<< /Type /XObject /Subtype /Image /Width %" PRIu32 " /Height %" PRIu32,b->width,b->height);
+    literal(w," /BitsPerComponent 8 /ColorSpace "); literal(w,mask ? "/DeviceGray" : "/DeviceRGB");
+    if(!mask && count==2) format(w," /SMask %" PRIu32 " 0 R",first+1);
+    format(w," /Length %zu >>\nstream\n",stride*b->height);
+    for(uint32_t y=0;y<b->height && w->status==EXR_OK;y++) {
+      const unsigned char *row=b->pixels+(size_t)y*b->stride;
+      w->status=exr_control_cancel(w->control,w->error); if(w->status!=EXR_OK) break;
+      if(mask) for(uint32_t x=0;x<b->width;x++) line[x]=row[4*x+3];
+      else for(uint32_t x=0;x<b->width;x++) memcpy(line+3*x,row+4*x,3);
+      add(w,(const char *)line,stride);
+    }
+    literal(w,"\nendstream\nendobj\n");
+  }
+  free(line);
+}
+static void appearance(pdf_writer *w,uint32_t id,const exr_page_annotation *a,uint32_t color,double opacity,
+  const exr_pdf_annotation_appearance *style,uint32_t images,double *font_size) {
   exr_buffer content={0}; pdf_writer p={0}; double width=a->bounds[2]-a->bounds[0],height=a->bounds[3]-a->bounds[1];
   double rgb[3]={(double)((color>>16)&255)/255,(double)((color>>8)&255)/255,(double)(color&255)/255}; size_t i,j;
+  int stamp=!strcmp(a->kind,"Stamp"),free_text=!strcmp(a->kind,"FreeText");
   p.status=EXR_OK; p.error=w->error; p.control=w->control;
   literal(&p,"q /GS gs "); numbers(&p,rgb,3); literal(&p," rg\n");
   if(!strcmp(a->kind,"Highlight")) {
@@ -199,6 +305,18 @@ static void appearance(pdf_writer *w,uint32_t id,const exr_page_annotation *a,ui
     literal(&p,"f\n");
   } else if(line_markup(a->kind)) {
     size_t segments=0; line_appearance(&p,a,&segments);
+  } else if(!strcmp(a->kind,"Ink")) {
+    numbers(&p,rgb,3); literal(&p," RG "); number(&p,style->stroke_width); literal(&p," w 1 J 1 j\n");
+    ink_paths(&p,a,style,1); literal(&p,"S\n");
+  } else if(images) {
+    number(&p,width); literal(&p," 0 0 "); number(&p,height); literal(&p," 0 0 cm /Im Do\n");
+  } else if(stamp || free_text) {
+    if(stamp) {
+      double border=fmin(width,height)/20,rect[]={border,border,width-2*border,height-2*border};
+      numbers(&p,rgb,3); literal(&p," RG "); number(&p,border); literal(&p," w "); numbers(&p,rect,4); literal(&p," re S\n");
+      literal(&p,"1 0 0 1 "); number(&p,2*border); literal(&p," "); number(&p,2*border); literal(&p," cm\n");
+      *font_size=annotation_text(&p,a,style,width-4*border,height-4*border,1);
+    } else *font_size=annotation_text(&p,a,style,width,height,0);
   } else {
     literal(&p,"0.2 0.2 0.2 RG "); number(&p,fmin(width,height)/32); literal(&p," w 0 0 "); number(&p,width); literal(&p," "); number(&p,height); literal(&p," re B\n");
     number(&p,width*.65); literal(&p," "); number(&p,height); literal(&p," m "); number(&p,width*.65); literal(&p," "); number(&p,height*.65);
@@ -208,7 +326,11 @@ static void appearance(pdf_writer *w,uint32_t id,const exr_page_annotation *a,ui
   if(p.status!=EXR_OK) { w->status=p.status; free(content.data); return; }
   begin_object(w,id,0); literal(w,"<< /Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 "); number(w,width); literal(w," "); number(w,height);
   literal(w,"] /Resources << /ExtGState << /GS << /Type /ExtGState /ca "); number(w,opacity); literal(w," /CA "); number(w,opacity);
-  format(w," >> >> >> /Length %zu >>\nstream\n",content.size); add(w,content.data,content.size); literal(w,"endstream\nendobj\n"); free(content.data);
+  literal(w," >> >>");
+  if(images) format(w," /XObject << /Im %" PRIu32 " 0 R >>",id+1);
+  else if(free_text || stamp) literal(w," /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >>");
+  format(w," >> /Length %zu >>\nstream\n",content.size); add(w,content.data,content.size); literal(w,"endstream\nendobj\n"); free(content.data);
+  if(images && w->status==EXR_OK) stamp_image_objects(w,id+1,style->stamp_bitmap,images);
 }
 static exr_status slots(exr_pdf_file *file,uint32_t annotations,const char *id,const exr_control *control,
   annotation_slot **out,size_t *count,size_t *match,exr_error *e) {
@@ -245,13 +367,33 @@ static exr_status permission(exr_pdf_file *file,exr_error *e) {
   return !v || v->kind==EXR_PDF_NULL ? EXR_OK : exr_fail(e,EXR_FORMAT,"PDF catalog permission constraints are unsupported for writing");
 }
 static void annotation_object(pdf_writer *w,uint32_t object,uint32_t generation,uint32_t previous,uint32_t page,uint32_t page_generation,
-  uint32_t ap,const exr_page_annotation *a,uint32_t color,double opacity) {
-  static const char *const skip[]={"Type","Subtype","NM","Rect","QuadPoints","P","Contents","T","Subj","CreationDate","M","AP","C","CA","RC","AS"};
+  uint32_t ap,const exr_page_annotation *a,uint32_t color,double opacity,const exr_pdf_annotation_appearance *style,double font_size) {
+  static const char *const skip[]={"Type","Subtype","NM","Rect","QuadPoints","P","Contents","T","Subj","CreationDate","M","AP","C","CA","RC","AS",
+    "InkList","BS","Border","DA","DR","DS","Q","RD","CL","LE","IT","Name","Rotate","IC","BE"};
+  int replace_style=extended_markup(a->kind);
   double rgb[3]={(double)((color>>16)&255)/255,(double)((color>>8)&255)/255,(double)(color&255)/255}; size_t i,j;
-  begin_object(w,object,generation); dictionary(w,previous,skip,sizeof(skip)/sizeof(*skip));
+  if(w->status!=EXR_OK) return;
+  if(previous!=EXR_PDF_NONE && !replace_style) {
+    uint32_t subtype;
+    w->status=exr_pdf_resolve(w->file,exr_pdf_get(w->file,previous,"Subtype"),&subtype,w->error);
+    if(w->status!=EXR_OK) return;
+    replace_style=exr_pdf_name_is(w->file,subtype,"Ink") || exr_pdf_name_is(w->file,subtype,"FreeText") || exr_pdf_name_is(w->file,subtype,"Stamp");
+  }
+  /* Legacy-only updates keep the original treatment of optional icon, border
+     and vendor keys. Changing to or from a richer subtype replaces its style. */
+  begin_object(w,object,generation); dictionary(w,previous,skip,replace_style ? sizeof(skip)/sizeof(*skip) : 16);
   format(w," /Type /Annot /Subtype /%s /P %" PRIu32 " %" PRIu32 " R /NM ",a->kind,page,page_generation); string(w,a->id);
   literal(w," /Rect ["); numbers(w,a->bounds,4); literal(w,"]");
   if(previous==EXR_PDF_NONE) literal(w," /F 4");
+  if(!strcmp(a->kind,"Ink")) {
+    literal(w," /BS << /Type /Border /S /S /W "); number(w,style->stroke_width);
+    literal(w," >> /InkList ["); ink_paths(w,a,style,0); literal(w,"]");
+  } else if(!strcmp(a->kind,"FreeText")) {
+    literal(w," /DA (/Helv "); number(w,font_size); literal(w," Tf "); numbers(w,rgb,3);
+    format(w," rg) /Q %u /BS << /W 0 >> /Border [0 0 0]",style->alignment);
+  } else if(!strcmp(a->kind,"Stamp")) {
+    literal(w," /Name "); form_pdf_name(w,annotation_label(a,style));
+  }
   if(a->quad_count) {
     literal(w," /QuadPoints [");
     for(i=0;i<a->quad_count && w->status==EXR_OK;i++) {
@@ -306,7 +448,7 @@ static exr_status output(pdf_writer *w,const void *input,void **out,size_t *out_
   *out=copy; *out_size=size; return exr_fail(w->error,EXR_OK,"");
 }
 static exr_status edit(const void *data,size_t size,size_t page_index,const char *id,const exr_page_annotation *a,
-  uint32_t color,double opacity,const exr_control *control,void **out,size_t *out_size,exr_error *e) {
+  const exr_pdf_annotation_appearance *style,uint32_t color,double opacity,const exr_control *control,void **out,size_t *out_size,exr_error *e) {
   pdf_writer w={0}; exr_pdf_page_info *pages=NULL; annotation_slot *items=NULL; exr_pdf_revision_info revision;
   size_t page_count=0,n=0,match=SIZE_MAX,i; uint32_t page_object_id,page_generation,annotation=0,generation=0,ap=0; exr_status status;
   w.status=EXR_OK; w.error=e; w.control=control; w.input_size=size;
@@ -323,7 +465,7 @@ static exr_status edit(const void *data,size_t size,size_t page_index,const char
   status=exr_pdf_object_identity(w.file,pages[page_index].object,&page_object_id,&page_generation,e); if(status!=EXR_OK) goto done;
   exr_pdf_revision(w.file,&revision);
   if(a) {
-    size_t needed=2;
+    size_t needed=2; uint32_t images=0; double font_size=0;
     if(match!=SIZE_MAX) {
       const exr_pdf_value *raw=exr_pdf_value_at(w.file,items[match].raw);
       if(raw && raw->kind==EXR_PDF_REF) {
@@ -331,10 +473,14 @@ static exr_status edit(const void *data,size_t size,size_t page_index,const char
         if(annotation==page_object_id) { status=exr_fail(e,EXR_FORMAT,"PDF page and annotation share an object"); goto done; }
       }
     } else if(n==4096) { status=exr_fail(e,EXR_LIMIT,"PDF page exceeds 4096 annotations"); goto done; }
-    if(revision.size>EXR_PDF_MAX_VALUES-needed) { status=exr_fail(e,EXR_LIMIT,"PDF annotation object limit exceeded"); goto done; }
-    ap=(uint32_t)revision.size; if(needed==2) annotation=ap+1;
-    literal(&w,"\n"); appearance(&w,ap,a,color,opacity);
-    annotation_object(&w,annotation,generation,match==SIZE_MAX ? EXR_PDF_NONE : items[match].value,page_object_id,page_generation,ap,a,color,opacity);
+    if(!strcmp(a->kind,"Stamp") && style->stamp_bitmap) {
+      status=stamp_images(style->stamp_bitmap,&images,control,e); if(status!=EXR_OK) goto done;
+    }
+    if(revision.size>EXR_PDF_MAX_VALUES-needed-images) { status=exr_fail(e,EXR_LIMIT,"PDF annotation object limit exceeded"); goto done; }
+    ap=(uint32_t)revision.size; if(needed==2) annotation=ap+1+images;
+    needed+=images;
+    literal(&w,"\n"); appearance(&w,ap,a,color,opacity,style,images,&font_size);
+    annotation_object(&w,annotation,generation,match==SIZE_MAX ? EXR_PDF_NONE : items[match].value,page_object_id,page_generation,ap,a,color,opacity,style,font_size);
     page_object(&w,&pages[page_index],page_object_id,page_generation,items,n,match,annotation,generation,0);
     finish(&w,&revision,revision.size+needed,EXR_PDF_NONE,EXR_PDF_NONE);
   } else {
@@ -359,8 +505,11 @@ done:
 exr_pdf_annotation_write_options exr_pdf_annotation_write_defaults(void) {
   exr_pdf_annotation_write_options options={0}; options.struct_size=sizeof(options); options.color=0xffff00; options.opacity=.35; return options;
 }
-exr_status exr_pdf_annotation_write(const void *data,size_t size,size_t page,const exr_page_annotation *a,
-  const exr_pdf_annotation_write_options *options,void **out,size_t *out_size,exr_error *e) {
+exr_pdf_annotation_appearance exr_pdf_annotation_appearance_defaults(void) {
+  exr_pdf_annotation_appearance style={0}; style.struct_size=sizeof(style); style.stroke_width=1; return style;
+}
+static exr_status annotation_write(const void *data,size_t size,size_t page,const exr_page_annotation *a,
+  const exr_pdf_annotation_write_options *options,const exr_pdf_annotation_appearance *style,void **out,size_t *out_size,exr_error *e) {
   exr_pdf_annotation_write_options config=exr_pdf_annotation_write_defaults(); exr_status status; size_t i;
   if(out) *out=NULL;
   if(out_size) *out_size=0;
@@ -372,9 +521,22 @@ exr_status exr_pdf_annotation_write(const void *data,size_t size,size_t page,con
   }
   if(config.color>0xffffff || !isfinite(config.opacity) || config.opacity<0 || config.opacity>1)
     return exr_fail(e,EXR_ARGUMENT,"Invalid PDF annotation color or opacity");
+  if(style) {
+    if(style->struct_size<sizeof(*style) || style->struct_size>4096) return exr_fail(e,EXR_ARGUMENT,"Invalid PDF annotation appearance size");
+    for(i=sizeof(*style);i<style->struct_size;i++) if(((const unsigned char *)style)[i]) return exr_fail(e,EXR_ARGUMENT,"Unsupported PDF annotation appearance extension");
+  }
   status=exr_control_cancel(&config.control,e); if(status!=EXR_OK) return status;
-  status=validate(a,&config.control,e); if(status!=EXR_OK) return status;
-  return edit(data,size,page,a->id,a,config.color,config.opacity,&config.control,out,out_size,e);
+  status=validate(a,style,&config.control,e); if(status!=EXR_OK) return status;
+  return edit(data,size,page,a->id,a,style,config.color,config.opacity,&config.control,out,out_size,e);
+}
+exr_status exr_pdf_annotation_write(const void *data,size_t size,size_t page,const exr_page_annotation *a,
+  const exr_pdf_annotation_write_options *options,void **out,size_t *out_size,exr_error *e) {
+  return annotation_write(data,size,page,a,options,NULL,out,out_size,e);
+}
+exr_status exr_pdf_annotation_write_ex(const void *data,size_t size,size_t page,const exr_page_annotation *a,
+  const exr_pdf_annotation_write_options *options,const exr_pdf_annotation_appearance *style,void **out,size_t *out_size,exr_error *e) {
+  exr_pdf_annotation_appearance defaults=exr_pdf_annotation_appearance_defaults();
+  return annotation_write(data,size,page,a,options,style ? style : &defaults,out,out_size,e);
 }
 exr_status exr_pdf_annotation_remove(const void *data,size_t size,size_t page,const char *id,
   const exr_control *control,void **out,size_t *out_size,exr_error *e) {
@@ -384,7 +546,7 @@ exr_status exr_pdf_annotation_remove(const void *data,size_t size,size_t page,co
   if(!out || !out_size) return exr_fail(e,EXR_ARGUMENT,"Missing written PDF outputs");
   status=exr_control_cancel(control,e); if(status!=EXR_OK) return status;
   status=text_valid(id,1,0,e); if(status!=EXR_OK) return status;
-  return edit(data,size,page,id,NULL,0,0,control,out,out_size,e);
+  return edit(data,size,page,id,NULL,NULL,0,0,control,out,out_size,e);
 }
 typedef struct { unsigned part[6],precision,zone,hours,minutes; } metadata_date;
 static int date_digits(const char **at,const char *end,unsigned digits,unsigned *out) {
@@ -961,16 +1123,18 @@ static double form_measure(pdf_writer *p,const char *text,size_t n,const exr_pdf
   }
   return advance;
 }
-static void form_text_appearance(pdf_writer *p,const char *text,size_t n,double width,double height,uint32_t justification,
-  const exr_pdf_form_write_options *options,size_t *work) {
-  double size=fmin(12,height*.65),x=2,y=fmax(1,(height-size)*.5+size*.2);
+static void text_line(pdf_writer *p,const char *text,size_t n,double width,double height,uint32_t justification,
+  const exr_pdf_form_write_options *options,size_t *work,double requested) {
+  double margin=requested ? fmin(2,width*.1) : 2;
+  double size=requested ? requested : fmin(12,height*.65),x=margin,y=fmax(1,(height-size)*.5+size*.2);
   exr_shaped_glyph *glyphs=NULL;
   size_t i,count=0;
   double advance=form_measure(p,text,n,options,&glyphs,&count,NULL);
   if(p->status!=EXR_OK) { free(glyphs); return; }
-  if(advance>0) size=fmin(size,fmax(.01,(width-4)*1000/advance));
+  if(advance>0) size=fmin(size,fmax(requested ? 0 : .01,(width-2*margin)*1000/advance));
+  if(requested) y=(height-size)*.5+size*.2;
   if(justification==1) x=(width-advance*size/1000)*.5;
-  if(justification==2) x=width-2-advance*size/1000;
+  if(justification==2) x=width-margin-advance*size/1000;
   if(options->font) {
     for(i=0;i<count && p->status==EXR_OK;i++) {
       exr_path_segment *segments=NULL; size_t segment_count=0;
@@ -981,7 +1145,10 @@ static void form_text_appearance(pdf_writer *p,const char *text,size_t n,double 
         for(at=glyphs[i].start;at<glyphs[i].end;at++) if(text[at]!=' ') blank=0;
         if(!blank) p->status=exr_fail(p->error,EXR_UNSUPPORTED,"PDF form appearance requires visible glyph outlines");
       }
-      if(segment_count>1048576-*work) p->status=exr_fail(p->error,EXR_LIMIT,"PDF form appearance outline budget exceeded");
+      if(requested) {
+        if(!exr_pdf_annotation_charge_glyph(work,segment_count))
+          p->status=exr_fail(p->error,EXR_LIMIT,"PDF annotation appearance operation budget exceeded");
+      } else if(segment_count>1048576-*work) p->status=exr_fail(p->error,EXR_LIMIT,"PDF form appearance outline budget exceeded");
       else *work+=segment_count;
       literal(p,"q "); number(p,size/1000); literal(p," 0 0 "); number(p,size/1000); literal(p," "); number(p,x+glyphs[i].offset_x*size/100);
       literal(p," "); number(p,y+glyphs[i].offset_y*size/100); literal(p," cm\n"); form_outline(p,segments,segment_count); literal(p,"Q\n");
@@ -994,6 +1161,10 @@ static void form_text_appearance(pdf_writer *p,const char *text,size_t n,double 
     for(i=0;i<n;i++) { unsigned c=(unsigned char)text[i]; char code[2]={hex[c>>4],hex[c&15]}; add(p,code,2); }
     literal(p,"> Tj ET\n");
   }
+}
+static void form_text_appearance(pdf_writer *p,const char *text,size_t n,double width,double height,uint32_t justification,
+  const exr_pdf_form_write_options *options,size_t *work) {
+  text_line(p,text,n,width,height,justification,options,work,0);
 }
 typedef struct { size_t start,end; } form_row;
 static void form_add_row(pdf_writer *p,form_row *rows,size_t *count,size_t start,size_t end) {
@@ -1048,7 +1219,66 @@ static void form_wrap(pdf_writer *p,const char *text,size_t base,size_t n,double
 done:
   free(widths); free(breaks); free(glyphs);
 }
-/* Only split the appearance. Every widget retains the original UTF-8 /V. */
+/* Only split the appearance. Preserve the original /Contents or /V. */
+static size_t hard_lines(const char *text,size_t n) {
+  size_t hard=1;
+  for(size_t i=0;i<n;i++) if(text[i]=='\r' || (text[i]=='\n' && (!i || text[i-1]!='\r'))) hard++;
+  return hard;
+}
+static void wrap_lines(pdf_writer *p,const char *text,size_t n,double limit,const exr_pdf_form_write_options *options,
+  form_row *rows,size_t *items) {
+  size_t at=0;
+  while(p->status==EXR_OK) {
+    size_t start=at;
+    while(at<n && text[at]!='\n' && text[at]!='\r') at++;
+    form_wrap(p,text+start,start,at-start,limit,options,rows,items);
+    if(at==n) break;
+    if(text[at++]=='\r' && at<n && text[at]=='\n') at++;
+  }
+}
+static double annotation_text(pdf_writer *p,const exr_page_annotation *a,const exr_pdf_annotation_appearance *style,
+  double width,double height,int stamp) {
+  const char *text=annotation_label(a,style);
+  /* q gs rg ... Q surround both appearances. A stamp also emits RG w re S cm.
+     The Helvetica-only path cannot exceed 4096 rows of 8 operators each. */
+  size_t n=strlen(text),items=0,work=stamp ? 9 : 4;
+  exr_pdf_form_write_options options={0};
+  exr_font *built_in=NULL;
+  double size=fmin(style->font_size ? style->font_size : stamp ? height : 12,height*.65/hard_lines(text,n));
+  if(p->status!=EXR_OK) return 0;
+  if(size/1000==0) { p->status=exr_fail(p->error,EXR_ARGUMENT,"PDF annotation text scale underflows"); return 0; }
+  options.font=style->font; options.font_index=style->font_index; options.control=*p->control;
+  if(!options.font) {
+    for(size_t i=0;i<n;i++) if((unsigned char)text[i]>126 || (text[i]<32 && text[i]!='\n' && text[i]!='\r')) {
+      p->status=exr_fail(p->error,EXR_UNSUPPORTED,"Unicode annotation appearance requires an outline font");
+      return 0;
+    }
+    p->status=exr_pdf_annotation_default_font(&built_in,p->error);
+    if(p->status!=EXR_OK) return 0;
+    options.font=built_in;
+  }
+  if(stamp) {
+    text_line(p,text,n,width,height,1,&options,&work,size);
+  } else {
+    form_row *rows=malloc((n<4096 ? n+1 : 4096)*sizeof(*rows));
+    if(!rows) p->status=exr_fail(p->error,EXR_MEMORY,"PDF FreeText layout allocation failed");
+    double limit=(width-2*fmin(2,width*.1))*1000/fmax(.01,size);
+    wrap_lines(p,text,n,limit,&options,rows,&items);
+    if(items) size=fmin(size,height*.65/items);
+    /* Reserve each painted row's q cm Q before emitting any glyphs. */
+    for(size_t i=0;i<items;i++) if(rows[i].start!=rows[i].end) work+=3;
+    if(p->status==EXR_OK && size/1000==0) p->status=exr_fail(p->error,EXR_ARGUMENT,"PDF FreeText row scale underflows");
+    for(size_t i=0;i<items && p->status==EXR_OK;i++) {
+      double row=size/.65;
+      if(rows[i].start==rows[i].end) continue;
+      literal(p,"q 1 0 0 1 0 "); number(p,height-row*(i+1)); literal(p," cm\n");
+      text_line(p,text+rows[i].start,rows[i].end-rows[i].start,width,row,style->alignment,&options,&work,size);
+      literal(p,"Q\n");
+    }
+    free(rows);
+  }
+  exr_font_free(built_in); return size;
+}
 static void form_cells(pdf_writer *p,const exr_pdf_form_field *f,const char *text,
   double width,double height,uint32_t justification,const exr_pdf_form_write_options *options,size_t *work) {
   int comb=!!(f->flags&(1u<<24));
@@ -1064,17 +1294,9 @@ static void form_cells(pdf_writer *p,const exr_pdf_form_field *f,const char *tex
     }
     if(justification) offset=(f->max_length-items)/(justification==1 ? 2 : 1);
   } else {
-    size_t hard=1;
-    for(size_t i=0;i<n;i++) if(text[i]=='\r' || (text[i]=='\n' && (!i || text[i-1]!='\r'))) hard++;
-    double size=fmin(18,height/hard)*.65;
+    double size=fmin(18,height/hard_lines(text,n))*.65;
     double limit=fmax(0,width-4)*1000/fmax(.01,size);
-    while(p->status==EXR_OK) {
-      size_t start=at;
-      while(at<n && text[at]!='\n' && text[at]!='\r') at++;
-      form_wrap(p,text+start,start,at-start,limit,options,rows,&items);
-      if(at==n) break;
-      if(text[at++]=='\r' && at<n && text[at]=='\n') at++;
-    }
+    wrap_lines(p,text,n,limit,options,rows,&items);
   }
   for(size_t i=0;i<items && p->status==EXR_OK;i++) {
     double cell=comb ? width/f->max_length : width,row=comb ? height : fmin(18,height/items);

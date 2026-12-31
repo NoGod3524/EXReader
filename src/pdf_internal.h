@@ -323,6 +323,14 @@ const char *exr_pdf_encoding_glyph(const char *encoding,unsigned code);
 int exr_pdf_mac_roman_code(const char *name,unsigned *code);
 size_t exr_pdf_glyph_unicode(const char *name,int dingbats,char out[256]);
 int exr_pdf_standard_font(const char *name);
+/* Returns an owned font or NULL when built without the annotation fallback. */
+exr_status exr_pdf_annotation_default_font(exr_font **out,exr_error *error);
+/* A glyph also emits q, cm, f and Q. Count them against the Form reader's
+   operation limit, independently of the number of outline path segments. */
+static inline int exr_pdf_annotation_charge_glyph(size_t *used,size_t segments) {
+  if(*used>1048576-4 || segments>1048576-4-*used) return 0;
+  *used+=segments+4; return 1;
+}
 int exr_pdf_standard_width(const char *font,const char *glyph,double *width);
 typedef enum { EXR_PDF_DEVICE_GRAY=1,EXR_PDF_DEVICE_RGB=3,EXR_PDF_DEVICE_CMYK=4 } exr_pdf_color_space;
 typedef struct { exr_pdf_color_space space; double values[4],alpha; } exr_pdf_color;

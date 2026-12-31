@@ -32,6 +32,32 @@ EXR_API exr_pdf_annotation_write_options exr_pdf_annotation_write_defaults(void)
 EXR_API exr_status exr_pdf_annotation_write(const void *data,size_t size,size_t page,
   const exr_page_annotation *annotation,const exr_pdf_annotation_write_options *options,
   void **out,size_t *out_size,exr_error *error);
+typedef struct {
+  const exr_path_point *points; size_t point_count;
+} exr_pdf_ink_stroke;
+typedef struct {
+  size_t struct_size;
+  const exr_pdf_ink_stroke *strokes; size_t stroke_count;
+  double stroke_width; /* Ink width in page units. Defaults to 1. */
+  exr_font *font; size_t font_index; /* Borrowed, as for PDF form appearances. */
+  double font_size; /* Maximum size in page units. Zero selects automatic sizing. */
+  unsigned alignment; /* FreeText: 0 left, 1 centre, 2 right. */
+  const char *stamp_name; /* UTF-8 name without the opening slash. Defaults to Draft. */
+  const exr_bitmap *stamp_bitmap; /* Borrowed top-down straight RGBA, scaled to bounds. */
+} exr_pdf_annotation_appearance;
+EXR_API exr_pdf_annotation_appearance exr_pdf_annotation_appearance_defaults(void);
+/* Also supports Ink, FreeText and Stamp, all without quads. Ink accepts up to
+   4096 strokes and 65536 points in page coordinates inside the annotation.
+   FreeText wraps the UTF-8 description property. A named stamp draws its
+   name unless a straight RGBA bitmap is supplied (up to 16384 per side and
+   64 MiB including row padding). Printable ASCII uses built-in outlines or
+   Helvetica when the built-in font is disabled. Other visible text requires
+   a borrowed LTR outline font. Appearance input is
+   borrowed for this call. NULL appearance selects defaults. The ownership,
+   revision, metadata and permission rules above also apply here. */
+EXR_API exr_status exr_pdf_annotation_write_ex(const void *data,size_t size,size_t page,
+  const exr_page_annotation *annotation,const exr_pdf_annotation_write_options *options,
+  const exr_pdf_annotation_appearance *appearance,void **out,size_t *out_size,exr_error *error);
 /* Removes the matching annotation and its same-page Popup. A missing ID returns
    an independent byte-for-byte copy. Failures clear both outputs. */
 EXR_API exr_status exr_pdf_annotation_remove(const void *data,size_t size,size_t page,const char *id,

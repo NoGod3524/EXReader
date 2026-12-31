@@ -52,6 +52,6 @@
 | 40 ODT（OpenDocument Text） | 不支持 | 不支持 | 不支持 | 不支持 | 不支持 | 无 ODT reader/枚举；ZIP 容器支持不等于 ODT 语义支持。[document.h](../include/exr/document.h)、[formats.c](../src/formats.c) |
 | 41 DjVu | 不支持 | 不支持 | 不支持 | 不支持 | 不支持 | 无 DjVu 固定页 reader。[document.h](../include/exr/document.h)、[pdf_document.c](../src/pdf_document.c) |
 
-标注持久化由 [library.h](../include/exr/library.h) 提供；流式 TextQuote/CFI 不是向每一种原始文件写批注。PDF 原文件标注写回仅覆盖 Text、Highlight、Underline、StrikeOut、Squiggly，要求 PDF≥1.4、无加密及受支持的权限状态。音频书签须由宿主将原文件与稳定 track ID/时间线绑定，SDK 不会自动给所有音频文件建立书库关系。
+标注持久化由 [library.h](../include/exr/library.h) 提供；流式 TextQuote/CFI 不是向每一种原始文件写批注。原生 SDK 可增量写入 Text、Highlight、Underline、StrikeOut、Squiggly、Ink、FreeText 和 Stamp。要求 PDF 1.4 或更新版本、无加密及受支持的权限状态。中文自由文本请提供轮廓字体，详见 [写回参数](API.md#exr_pdf_annotation_write_ex)。音频书签须由宿主将原文件与稳定 track ID/时间线绑定，SDK 不会自动给所有音频文件建立书库关系。
 
 矩阵以当前实现为准；[FORMAT-COVERAGE.md](FORMAT-COVERAGE.md) 保留 2026-11-07 的真实文件失败记录，[DRM.md](DRM.md) 记录后续加入的 LCP Basic 实现。旧批次 LCP 失败不能覆盖新实现，同样，新的 Basic 合成/公开样本通过不能推导成商用 LCP、ADEPT 或所有 EPUB 兼容。
