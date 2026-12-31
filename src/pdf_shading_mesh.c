@@ -116,6 +116,12 @@ EXR_WEB_MINSIZE static int mesh_inside(mesh_point a,mesh_point b,mesh_point c,do
   double s=area<0 ? -1 : 1;
   return s*mesh_side(b,c,x,y)>=0 && s*mesh_side(c,a,x,y)>=0 && s*mesh_side(a,b,x,y)>=0;
 }
+/* Keep projected coordinates in [0,1024] and every vertex at least
+   1/1024 texel away from a scanline through texel centres. */
+EXR_WEB_MINSIZE static int mesh_interior(const exr_bitmap *bitmap,mesh_point v) {
+  return v.x>=0 && v.x<=bitmap->width && v.y>=0 && v.y<=bitmap->height &&
+         fabs(v.y-(int)v.y-.5)>=1./1024;
+}
 EXR_WEB_MINSIZE static void mesh_values(const mesh_vertex *a,const mesh_vertex *b,const mesh_vertex *c,
   mesh_point pa,mesh_point pb,mesh_point pc,double area,double x,double y,unsigned n,double out[4]) {
   double w0=mesh_side(pb,pc,x,y)/area,w1=mesh_side(pc,pa,x,y)/area,w2=mesh_side(pa,pb,x,y)/area;
@@ -136,6 +142,7 @@ static exr_status mesh_triangle(exr_bitmap *bitmap,
   y0=(int)fmax(0,floor(fmin(pa.y,fmin(pb.y,pc.y))));
   y1=(int)fmin(bitmap->height,ceil(fmax(pa.y,fmax(pb.y,pc.y))));
   if(x0>=x1 || y0>=y1) return EXR_OK;
+  int interior=fabs(area)>=1 && mesh_interior(bitmap,pa) && mesh_interior(bitmap,pb) && mesh_interior(bitmap,pc);
   /* Ill-conditioned triangles and extreme Decode values retain the
      direct evaluation at each sample instead of accumulating roundoff. */
   if(direct && !p->solid && fabs(area)<1e-7*(x1-x0)*(y1-y0)) direct=0;
@@ -150,10 +157,20 @@ static exr_status mesh_triangle(exr_bitmap *bitmap,
     if(!exr_vector_work(p->work,(size_t)(x1-x0)*p->cost))
       return exr_fail(p->error,EXR_LIMIT,"PDF mesh raster work budget exceeded");
     mesh_intersect(pa,pb,py,&lo,&hi);mesh_intersect(pb,pc,py,&lo,&hi);mesh_intersect(pc,pa,py,&lo,&hi);
-    first=lo>x0 ? (int)floor(lo) : x0;
-    last=hi<x1 ? (int)ceil(hi) : x1;
-    while(first<last && !mesh_inside(pa,pb,pc,first+.5,py,area)) first++;
-    while(first<last && !mesh_inside(pa,pb,pc,last-.5,py,area)) last--;
+    /* Away from half-texel ties the two intersections identify the
+       inclusive span. Each crossed edge has |dy| >= 2/1024, so a
+       1/1024 gap in x leaves |side| >= 2^-19. At each intersection
+       the third edge has |side| >= |area| * (1/1024) / 1024 by
+       similar triangles. Both margins exceed double roundoff for
+       coordinates <= 1024. Recheck ties and clipped or thin triangles
+       with the original three oriented sides and inclusive endpoints. */
+    if(interior) { first=(int)(lo+.5);last=(int)(hi+.5); }
+    if(!interior || fabs(lo-first)>.5-1./1024 || fabs(hi-last)>.5-1./1024) {
+      first=lo>x0 ? (int)floor(lo) : x0;
+      last=hi<x1 ? (int)ceil(hi) : x1;
+      while(first<last && !mesh_inside(pa,pb,pc,first+.5,py,area)) first++;
+      while(first<last && !mesh_inside(pa,pb,pc,last-.5,py,area)) last--;
+    }
     if(first>=last) continue;
     unsigned char *row=bitmap->pixels+(size_t)y*bitmap->stride;
     if(p->solid) { memset(row+first,255,(size_t)(last-first));continue; }
