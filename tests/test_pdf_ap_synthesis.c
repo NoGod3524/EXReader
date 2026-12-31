@@ -334,6 +334,131 @@ static void soft_masks(void) {
 }
 
 
+typedef struct { unsigned calls,stop,paint; } transfer_control;
+static transfer_control reference;
+static unsigned forwarded_paints;
+static int transfer_cancel(void *context) {
+  transfer_control *p=context;
+  p->calls++;
+  return p->stop && p->calls>=p->stop;
+}
+/* A public paint sink must receive the original pointwise filter.
+   Compare its canvas with the ordinary fixed-page render, including
+   the viewport clip installed before drawing page content. */
+static exr_status filtered_paint(void *ctx,const exr_paint_source *source,const double m[6],
+                                 double alpha,exr_error *e) {
+  forwarded_paints++;
+  if(!reference.paint) reference.paint=reference.calls;
+  return exr_canvas_paint(ctx,source,m,alpha,e);
+}
+/* Providers may copy a fixed-page sink and replace just its paint
+   callback. Keep all other native callbacks and the original context. */
+static exr_status forward_page(void *doc,size_t page,const double m[6],const exr_draw_sink *sink,
+                               const exr_control *control,exr_error *e) {
+  return exr_fixed_draw(doc,page,m,sink,control,e);
+}
+static exr_status forward_page_ex(void *doc,size_t page,const double m[6],const exr_draw_sink_ex *sink,
+                                  const exr_control *control,exr_error *e) {
+  exr_draw_sink_ex copy=*sink;
+  copy.paint=filtered_paint;
+  return exr_fixed_draw_ex(doc,page,m,&copy,control,e);
+}
+static void check_paint_provider(exr_fixed_document *doc,unsigned expected) {
+  exr_fixed_input input={0};exr_fixed_document *proxy=NULL;exr_bitmap b={0};
+  input.struct_size=sizeof(input);input.pages=exr_fixed_pages(doc,&input.page_count);
+  input.context=doc;input.draw=forward_page;input.draw_ex=forward_page_ex;
+  OK(exr_fixed_create(&input,&proxy,&error));
+  forwarded_paints=0;
+  OK(exr_fixed_render(proxy,0,1,NULL,&b,&error));
+  CHECK(forwarded_paints==expected);
+  exr_bitmap_free(&b);
+  exr_fixed_render_options opts={0};opts.work_budget=65536;
+  CHECK(exr_fixed_render_ex(proxy,0,1,&opts,&b,&error)==EXR_LIMIT && !b.pixels);
+  exr_fixed_free(proxy);
+}
+static unsigned compare_transfer(exr_fixed_document *doc,double scale,unsigned stop) {
+  const double w=200*scale,h=120*scale,m[6]={scale,0,0,-scale,0,h};
+  const exr_path_segment clip[5]={
+    {.verb=EXR_PATH_MOVE,.points={{0,0}}}, {.verb=EXR_PATH_LINE,.points={{w,0}}},
+    {.verb=EXR_PATH_LINE,.points={{w,h}}}, {.verb=EXR_PATH_LINE,.points={{0,h}}},
+    {.verb=EXR_PATH_CLOSE}
+  };
+  exr_canvas *canvas=NULL;exr_canvas_config config={0};exr_draw_sink_ex sink={0};
+  exr_bitmap actual={0};exr_fixed_render_options options={0};
+  transfer_control native={0,stop,0};
+  config.width=(unsigned)w;config.height=(unsigned)h;
+  config.background=options.background=0x274064ff;
+  config.channels=options.channels=4;
+  config.control.cancelled=options.control.cancelled=transfer_cancel;
+  reference=(transfer_control){0,stop,0};
+  config.control.context=&reference;options.control.context=&native;
+  exr_status expected=stop ? EXR_CANCELLED : EXR_OK;
+  CHECK(exr_fixed_pages(doc,NULL)!=NULL);
+  CHECK(exr_fixed_render(doc,0,scale,&options,&actual,&error)==expected);
+  /* The fixed render entry point checks cancellation before creating the canvas. */
+  CHECK(!transfer_cancel(&reference));
+  OK(exr_canvas_create(&config,&canvas,&error));
+  OK(exr_canvas_clip(canvas,clip,5,NULL,EXR_FILL_NONZERO,&error));
+  sink.struct_size=sizeof(sink);OK(exr_canvas_get_sink_ex(canvas,&sink,&error));
+  sink.paint=filtered_paint;
+  CHECK(exr_fixed_draw_ex(doc,0,m,&sink,&config.control,&error)==expected);
+  if(!stop) {
+    exr_bitmap ref={0};OK(exr_canvas_take(canvas,&ref,&error));
+    CHECK(ref.width==actual.width && ref.height==actual.height && reference.paint);
+    for(unsigned y=0;y<actual.height;y++)
+      CHECK(!memcmp(actual.pixels+y*actual.stride,ref.pixels+y*ref.stride,4*actual.width));
+    exr_bitmap_free(&ref);
+  } else CHECK(!actual.pixels && reference.paint && native.calls>=stop);
+  CHECK(native.calls==reference.calls);
+  exr_bitmap_free(&actual);exr_canvas_free(canvas);
+  return reference.paint;
+}
+static void transfer_rows(void) {
+  /* Mix horizontal, vertical and diagonal axes, including variable
+     scanline bounds and a nonextended gradient with transparent ends. */
+  page("","/M gs q 0 80 200 40 re W n /H sh Q q 0 40 50 40 re W n /V sh Q "
+       "q 50 40 70 40 re W n 0 1 -1 0 130 0 cm /V sh Q "
+       "q 120 40 80 40 re W n 1 .13 .15 1 -25 -20 cm /H sh Q "
+       "q 0 0 50 40 re 50 15 50 25 re W n -1 0 0 1 100 0 cm /H sh Q "
+       "q 100 0 m 200 0 l 178 40 l 100 40 l h W n /D sh Q",
+       "/ExtGState << /M << /TR << /FunctionType 2 /Domain [0 1] /N 2 >> >> >> "
+       "/Shading << /H << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [14 0 185 0] /Function 5 0 R /Extend [true true] >> "
+       "/V << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 44 0 78] /Function 5 0 R /Extend [true true] >> "
+       "/D << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [122 5 170 29] /Function 5 0 R >> >>","","");
+  object(5,"<< /FunctionType 2 /Domain [0 1] /C0 [.1 .85 .5] /C1 [.7 .1 .95] /N 1 >>");
+  exr_fixed_document *doc=open_pdf();
+  check_paint_provider(doc,6);
+  unsigned first=compare_transfer(doc,1,0);
+  compare_transfer(doc,1.5,0);
+  compare_transfer(doc,1,first+20);
+  exr_bitmap b={0};exr_fixed_render_options opts={0};opts.work_budget=65536;
+  CHECK(exr_fixed_render_ex(doc,0,1,&opts,&b,&error)==EXR_LIMIT && !b.pixels);
+  exr_fixed_free(doc);
+
+  /* Soft mask, blend and constant opacity depend on the destination.
+     The stencil tint is constant even where cell coverage varies. */
+  page("",".1 .4 .6 rg 0 0 200 60 re f /M gs "
+       "q /Half gs 0 0 40 120 re W n /H sh Q q /Mix gs 40 0 40 120 re W n /H sh Q "
+       "q /Mask gs 80 0 40 120 re W n /H sh Q "
+       "q /CS cs .5 .25 .75 /Stencil scn 120 0 40 120 re f Q "
+       "q /Pattern cs /Colour scn 160 0 40 120 re f Q",
+       "/ExtGState << /M << /TR 5 0 R >> /Half << /ca .4 >> /Mix << /BM /Multiply >> "
+       "/Mask << /SMask << /S /Luminosity /G 6 0 R >> >> >> "
+       "/ColorSpace << /CS [/Pattern /DeviceRGB] >> /Pattern << /Stencil 7 0 R /Colour 8 0 R >> "
+       "/Shading << /H << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 200 0] /Extend [true true] "
+       "/Function << /FunctionType 2 /Domain [0 1] /C0 [0 .5 1] /C1 [1 .5 0] /N 1 >> >> >>","","");
+  object(5,INVERT);
+  stream(6,"/BBox [0 0 200 120] " MASK_GROUP,".3 g 0 0 200 60 re f .8 g 0 60 200 60 re f");
+  stream(7,"/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 "
+           "/Resources << >>","0 0 8.5 7.5 re f");
+  stream(8,"/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 "
+           "/Resources << >>",".2 .3 .4 rg 0 0 7.5 6 re f");
+  doc=open_pdf();
+  check_paint_provider(doc,5);
+  compare_transfer(doc,1,0);
+  compare_transfer(doc,1.5,0);
+  exr_fixed_free(doc);
+}
 static void graphics_transfers(void) {
   /* Set the colour before gs. Identity and Default reset an existing
      map. TR2 takes precedence in either key order, even over invalid TR. */
@@ -774,7 +899,7 @@ int main(void) {
   tiles();shading_patterns();
   soft_masks();
   calibrated_masks();
-  graphics_transfers();
+  graphics_transfers(); transfer_rows();
   masked_tiles();
   printf("%u PDF synthesis and graphics checks passed\n",checks);
   return 0;

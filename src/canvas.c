@@ -1959,7 +1959,8 @@ static int flat_disk_row(const double *coords,const double *inv,double x0,double
   }
   return 1;
 }
-exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const double transform[6],double alpha,exr_error *e) {
+exr_status exr_canvas_paint_axis(exr_canvas *c,const exr_paint_source *input,const double transform[6],
+                                  double alpha,const exr_shading_paint_source *filtered,exr_error *e) {
   const double identity[6]={1,0,0,1,0,0},*m=transform ? transform : identity;double inv[6],det,scale=0;
   exr_paint_source source;exr_composite_state *state;size_t cost;unsigned components,space;exr_error local={0};exr_status status;
   unsigned axial_right=0;
@@ -1982,6 +1983,16 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
   inv[4]=-(inv[0]*m[4]+inv[2]*m[5]);inv[5]=-(inv[1]*m[4]+inv[3]*m[5]);
   for(unsigned k=0;k<6;k++) if(!isfinite(inv[k])) return finish(c,exr_fail(e,EXR_LIMIT,"Paint source inverse exceeds precision"),e);
   space=c->cmyk_groups ? EXR_GROUP_CMYK : EXR_GROUP_RGB;components=c->cmyk_groups ? 4 : 3;
+  /* A pointwise colour filter leaves a fully extended axis invariant
+     along its perpendicular. Require that direction to be parallel to
+     the device's columns. All compositing must be an opaque overwrite. */
+  int perpendicular=-1;
+  if(filtered && filtered->type==2 && filtered->axial_length>0 && filtered->extend0 && filtered->extend1 &&
+     !state && alpha==1 && c->bitmap.channels==4 && space==EXR_GROUP_RGB && c->blend==EXR_BLEND_NORMAL) {
+    if(!inv[1] && !inv[2] && filtered->coords[1]==filtered->coords[3]) perpendicular=1;
+    else if(!inv[0] && !inv[3] && filtered->coords[0]==filtered->coords[2]) perpendicular=0;
+  }
+  unsigned next_row=0,prior_first=0,prior_last=0;
   const exr_shading_paint_source *axial=source.sample==exr_axial_shading_sample ? source.context : NULL;
   const exr_tile_source *tile=source.sample==exr_tile_sample ? source.context : NULL;
   if(tile && (tile->nx!=1 || tile->ny!=1 || state || alpha!=1 || c->bitmap.channels!=4 ||
@@ -2031,6 +2042,27 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
       }
     }
     if(!exr_vector_work(&c->work,active*cost+(c->clip ? last-first : 0))) return finish(c,exr_fail(e,EXR_LIMIT,"Paint source work budget exceeded"),e);
+    if(perpendicular>=0 && !clip_row) {
+      /* Outside the original normalization range, the other coordinate
+         can change rounding even on an axis-aligned gradient. Reuse the
+         completed row only while both sample rows stay within range. */
+      double py=(double)y+c->offset_y+.25;
+      double step=inv[2+perpendicular],origin=inv[4+perpendicular];
+      /* The generic transform may fuse a different multiply-add. */
+      double bound=fabs(step)*fmax(fabs(py),fabs(py+.5))+fabs(origin);
+      double safe=filtered->axial_scale-(8*DBL_EPSILON*bound+DBL_MIN);
+      if(fabs(step*py+origin)<safe && fabs(step*(py+.5)+origin)<safe) {
+        int repeat=y==next_row && first==prior_first && last==prior_last;
+        next_row=y+1;prior_first=first;prior_last=last;
+        /* Keep the four original sample charges. A short budget must
+           fail at the same pixel through the ordinary sampler below. */
+        if(repeat && exr_vector_work(filtered->work,4*active)) {
+          unsigned char *row=c->bitmap.pixels+(size_t)y*c->bitmap.stride+4*first;
+          memcpy(row,row-c->bitmap.stride,4*active);
+          continue;
+        }
+      }
+    }
     if(axial) {
       if(axial->type==2 && axial->axial_length>0 && !(space==EXR_GROUP_CMYK && !axial->inks) &&
          ((!inv[1] && !axial->axial_ux) || (!inv[0] && !axial->axial_uy))) {
@@ -2291,6 +2323,9 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
   }
   return finish(c,EXR_OK,e);
 }
+exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const double transform[6],double alpha,exr_error *e) {
+  return exr_canvas_paint_axis(c,input,transform,alpha,NULL,e);
+}
 static exr_status sink_paint(void *context,const exr_paint_source *source,const double matrix[6],double alpha,exr_error *e) {
   return exr_canvas_paint(context,source,matrix,alpha,e);
 }
@@ -2428,6 +2463,9 @@ exr_status exr_canvas_get_sink_ex(exr_canvas *c,exr_draw_sink_ex *out,exr_error 
 }
 exr_canvas *exr_canvas_sink_target(const exr_draw_sink_ex *sink) {
   return sink->begin_group==sink_begin_group ? sink->base.context : NULL;
+}
+int exr_canvas_owns_paint(const exr_draw_sink_ex *sink) {
+  return sink->paint==sink_paint;
 }
 void exr_canvas_render_limits(exr_canvas *c,size_t layer_budget,size_t work_budget) {
   if(layer_budget) c->layer_limit=c->layer_budget=layer_budget;

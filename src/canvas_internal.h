@@ -68,6 +68,11 @@ exr_status exr_canvas_create_fixed(const exr_canvas_config *config,exr_buffer_po
 void exr_canvas_render_limits(exr_canvas *canvas,size_t layer_budget,size_t work_budget);
 /* Returns the canvas for the native sink, or NULL for external consumers. */
 exr_canvas *exr_canvas_sink_target(const exr_draw_sink_ex *sink);
+int exr_canvas_owns_paint(const exr_draw_sink_ex *sink);
+/* Internal pointwise filters preserve the original gradient's geometry.
+   Custom paint consumers must continue receiving the filtered sampler. */
+exr_status exr_canvas_paint_axis(exr_canvas *canvas,const exr_paint_source *source,
+  const double transform[6],double alpha,const exr_shading_paint_source *filtered,exr_error *error);
 /* Single-channel FreeType coverage for a solid display glyph. */
 exr_status exr_canvas_glyph_mask(exr_canvas *canvas,const exr_bitmap *mask,int x,int y,
                                  uint32_t color,const unsigned char coverage[256],exr_error *error);

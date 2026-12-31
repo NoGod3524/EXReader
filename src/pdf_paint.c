@@ -1205,7 +1205,26 @@ static exr_status source_event(void *context,const exr_paint_source *source,cons
     /* Apply nonlinear curves after evaluating gradients and pattern tints. */
     transfer_source mapped={source,paint->transfer};
     exr_paint_source adjusted={sizeof(adjusted),transfer_sample,&mapped};
-    status=r->sink.paint(r->sink.base.context,paint->transfer ? &adjusted : source,matrix,paint->fill.alpha,e);
+    /* The page scope forwards paint to its private fixed bitmap. Other
+       consumers must see the original, fully filtered sample source. */
+    exr_canvas *canvas=paint->transfer ? r->bitmap_canvas : NULL;
+    const exr_tile_source *tile=canvas && source->sample==exr_tile_sample ? source->context : NULL;
+    if(canvas && source->sample==exr_axial_shading_sample) {
+      status=exr_canvas_paint_axis(canvas,&adjusted,matrix,paint->fill.alpha,source->context,e);
+    } else if(tile && tile->tint && !canvas->cmyk_groups && !canvas->gray_groups) {
+      /* An uncoloured cell supplies shape only. In RGB, every nonempty
+         sample has the same tint. Map that tint once and keep the native
+         tile sampler, including its coverage and work accounting. */
+      double tint[3];
+      memcpy(tint,tile->tint,sizeof(tint));
+      transfer_components(paint->transfer,tint,EXR_GROUP_RGB);
+      exr_tile_source tinted=*tile;
+      tinted.tint=tint;
+      exr_paint_source cell={sizeof(cell),exr_tile_sample,&tinted};
+      status=exr_canvas_paint(canvas,&cell,matrix,paint->fill.alpha,e);
+    } else {
+      status=r->sink.paint(r->sink.base.context,paint->transfer ? &adjusted : source,matrix,paint->fill.alpha,e);
+    }
 #ifdef EXR_ENABLE_DIAG_BENCH
     diag_source_ms+=exr_pdf_diag_ms()-started;diag_sources++;
 #endif
