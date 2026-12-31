@@ -62,7 +62,7 @@ typedef struct {
   const char *payload;
   const char *unicode;
 } cid_stream_spec;
-static unsigned char *build_cid_encoding_pdf(const cid_stream_spec *specs,size_t count,size_t *out_size) {
+static unsigned char *build_maps(const cid_stream_spec *specs,size_t count,const char *const *dicts,size_t *out_size) {
   size_t i,total=3+count*3,size=0,capacity=8192,offset[64],xref;
   CHECK(total<=sizeof(offset)/sizeof(*offset));
   for(i=0;i<count;i++) {
@@ -91,7 +91,7 @@ static unsigned char *build_cid_encoding_pdf(const cid_stream_spec *specs,size_t
     if(plen) { memcpy(data+size,specs[i].payload,plen); size+=plen; }
     PRINT("\nendstream\nendobj\n");
     offset[uni_obj]=size;
-    PRINT("%zu 0 obj\n<< /Length %zu >>\nstream\n",uni_obj,ulen);
+    PRINT("%zu 0 obj\n<< %s/Length %zu >>\nstream\n",uni_obj,dicts && specs[i].unicode ? dicts[i] : "",ulen);
     CHECK(ulen<capacity-size);
     if(ulen) { memcpy(data+size,specs[i].unicode,ulen); size+=ulen; }
     PRINT("\nendstream\nendobj\n");
@@ -102,6 +102,138 @@ static unsigned char *build_cid_encoding_pdf(const cid_stream_spec *specs,size_t
 #undef PRINT
   *out_size=size;
   return data;
+}
+static unsigned char *build_cid_encoding_pdf(const cid_stream_spec *specs,size_t count,size_t *out_size) {
+  return build_maps(specs,count,NULL,out_size);
+}
+static void inherited_maps(void) {
+  static const char gb[]="begincmap /GBK2K-H usecmap /CMapType 1 def endcmap";
+  static const char local[]="begincmap /GBK2K-H usecmap 2 begincidchar <d6d0> 3795 <81308436> 4559 endcidchar endcmap";
+  static const char jp[]="begincmap /UniJIS-UTF8-V usecmap /WMode 1 def 1 begincidchar <e697a5> 3722 endcidchar endcmap";
+  static const char fixed[]="begincmap 1 begincodespacerange <0000> <ffff> endcodespacerange "
+    "2 begincidchar <11cf> 10 <0cd4> 20 endcidchar endcmap";
+  static const char base[]="begincmap /CMapName /Root def /CMapType 2 def "
+    "3 begincodespacerange <00><7f> <8140><fefe> <81308130><fe39fe39> endcodespacerange "
+    "1 beginbfrange <d6d0><d6d4><0041> endbfrange 1 beginbfchar <81308436><0046> endbfchar endcmap";
+  static const char child[]="begincmap /Root usecmap 3 beginbfchar <d6d1><fffd> <d6d2><> <d6d3><0059> endbfchar endcmap";
+  static const char leaf[]="begincmap /Child usecmap 1 beginbfchar <d6d3><005a> endbfchar endcmap";
+  static const char alias[]="begincmap /CMapType 2 def endcmap";
+  static const cid_stream_spec specs[]={
+    {"Root","",gb,base},{"Child","",gb,child},{"Leaf","/UseCMap /GBK2K-H ",local,leaf},
+    {"GB","",fixed,"begincmap /Adobe-GB1-UCS2 usecmap 1 beginbfchar <0cd4><0057> endbfchar endcmap"},
+    {"JP","",fixed,"begincmap /Adobe-Japan1-UCS2 usecmap endcmap"},
+    {"Dict","/UseCMap /GBK2K-V ", "begincmap endcmap",NULL},{"JIS","",jp,NULL},
+    {"Loop","",gb,alias},{"LoopA","",gb,alias},{"LoopB","",gb,alias},
+    {"Conflict","",gb,"begincmap /Wrong usecmap endcmap"},
+    {"WrongKind","",gb,alias},{"Unbound","",gb,"begincmap /NoMap usecmap endcmap"},
+    {"BadWidth","",gb,"begincmap 1 begincodespacerange <00><ff> endcodespacerange endcmap"},
+    {"BadName","",gb,"begincmap /CMapName /Other def endcmap"},
+    {"Repeat","",gb,"begincmap /Root usecmap /Root usecmap endcmap"},
+    {"Late","",gb,"begincmap 1 beginbfchar <41><0051> endbfchar /Root usecmap endcmap"},
+    {"Named","",fixed,alias},{"EncodingOnly","",local,NULL}
+  };
+  /* ToUnicode objects are 5, 8, 11, ... . A stream body can refer to the
+     base stream by name only when that dictionary link identifies it. */
+  static const char *const dicts[]={
+    "/CMapName /Root ","/UseCMap 5 0 R /CMapName /Child ","/UseCMap 8 0 R ",
+    "/UseCMap /Adobe-GB1-UCS2 ","","","",
+    "/UseCMap 26 0 R ","/UseCMap 32 0 R ","/UseCMap 29 0 R ",
+    "/UseCMap 5 0 R ","/UseCMap /GBK2K-H ","","/UseCMap 5 0 R ","/CMapName /Local /UseCMap 5 0 R ",
+    "/UseCMap 5 0 R ","/UseCMap 5 0 R ","/UseCMap /Adobe-Japan1-UCS2 ",""
+  };
+  size_t size=0;
+  CHECK(sizeof(specs)/sizeof(*specs)==sizeof(dicts)/sizeof(*dicts));
+  unsigned char *data=build_maps(specs,sizeof(specs)/sizeof(*specs),dicts,&size);
+  exr_pdf_file *file=NULL;
+  exr_pdf_font *font=NULL;
+  OK(exr_pdf_open(data,size,&file,&error));
+  for(unsigned pass=0;pass<2;pass++) {
+    OK(exr_pdf_font_open(file,font_id(file,"Leaf"),NULL,&font,&error));
+    exr_pdf_character ch=character(font,"\xd6\xd0",2);
+    CHECK(ch.cid==3795 && ch.fallback_scalar==0x6587 && ch.unicode_mapped && !strcmp(ch.text.utf8,"A"));
+    ch=character(font,"\xd6\xd1",2); CHECK(ch.unicode_mapped && !strcmp(ch.text.utf8,"\xef\xbf\xbd"));
+    ch=character(font,"\xd6\xd2",2); CHECK(ch.unicode_mapped && !ch.text.size);
+    CHECK(!strcmp(character(font,"\xd6\xd3",2).text.utf8,"Z"));
+    CHECK(!strcmp(character(font,"\xd6\xd4",2).text.utf8,"E"));
+    ch=character(font,"\xce\xc4",2); CHECK(!ch.unicode_mapped && !strcmp(ch.text.utf8,"文"));
+    ch=character(font,"\x81\x30\x84\x36",4); CHECK(ch.cid==4559 && !strcmp(ch.text.utf8,"F"));
+    size_t at=0;
+    CHECK(exr_pdf_font_next(font,(const unsigned char *)"\x81\x30\x84",3,&at,&ch,&error)==EXR_FORMAT && !at);
+    exr_pdf_font_close(font);
+    exr_pdf_operation_end(file);
+  }
+  OK(exr_pdf_font_open(file,font_id(file,"EncodingOnly"),NULL,&font,&error));
+  CHECK(!strcmp(character(font,"\xd6\xd0",2).text.utf8,"文"));
+  CHECK(!strcmp(character(font,"\x81\x30\x84\x36",4).text.utf8,"中"));
+  exr_pdf_font_close(font);
+  OK(exr_pdf_font_open(file,font_id(file,"Dict"),NULL,&font,&error));
+  CHECK(exr_pdf_font_description(font)->vertical && character(font,"\xa3\xa8",2).cid==580);
+  exr_pdf_font_close(font);
+  OK(exr_pdf_font_open(file,font_id(file,"JIS"),NULL,&font,&error));
+  exr_pdf_character ch=character(font,"日",3);
+  CHECK(ch.cid==3722 && !strcmp(ch.text.utf8,"本"));
+  CHECK(character(font,"\xf0\x9b\x84\xb2",4).cid==12270);
+  exr_pdf_font_close(font);
+  OK(exr_pdf_font_open(file,font_id(file,"GB"),NULL,&font,&error));
+  ch=character(font,"\x11\xcf",2);
+  CHECK(ch.cid==10 && ch.width==410 && ch.text.code==4559 && ch.unicode_mapped && !strcmp(ch.text.utf8,"中"));
+  CHECK(!strcmp(character(font,"\x0c\xd4",2).text.utf8,"W"));
+  exr_pdf_font_close(font);
+  for(unsigned i=0;i<2;i++) {
+    OK(exr_pdf_font_open(file,font_id(file,i ? "Named" : "JP"),NULL,&font,&error));
+    ch=character(font,"\x0c\xd4",2);
+    CHECK(ch.cid==20 && ch.width==620 && ch.text.code==3284 && !strcmp(ch.text.utf8,"日"));
+    exr_pdf_font_close(font);
+  }
+  for(size_t i=7;i<=16;i++)
+    CHECK(exr_pdf_font_open(file,font_id(file,specs[i].name),NULL,&font,&error)==EXR_FORMAT && !font);
+  exr_control ctl={0}; ctl.cancelled=count_cancel;
+  cancel_calls=0; cancel_limit=0;
+  OK(exr_pdf_font_open(file,font_id(file,"Leaf"),&ctl,&font,&error));
+  exr_pdf_font_close(font);
+  CHECK(cancel_calls>6);
+  cancel_limit=cancel_calls-2; cancel_calls=0;
+  CHECK(exr_pdf_font_open(file,font_id(file,"Leaf"),&ctl,&font,&error)==EXR_CANCELLED && !font);
+  exr_pdf_close(file); free(data);
+}
+static void inheritance_limits(void) {
+  static const char gb[]="begincmap /GBK2K-H usecmap endcmap";
+  static const char alias[]="begincmap endcmap";
+  static const char with_mode[]="begincmap /WMode 1 def 1 begincodespacerange <0000><ffff> endcodespacerange "
+    "1 beginnotdefrange <0000><001f> 1 endnotdefrange 1 begincidchar <0001> 10 endcidchar endcmap";
+  static const cid_stream_spec specs[]={
+    {"Deep","",gb,alias},{"OK","",gb,alias},{"L3","",gb,alias},{"L4","",gb,alias},
+    {"L5","",gb,alias},{"L6","",gb,alias},{"L7","",gb,alias},{"L8","",gb,alias},
+    {"L9","",gb,"begincmap /CMapType 2 def 1 begincodespacerange <00><7f> endcodespacerange "
+      "1 beginbfchar <41><0059> endbfchar endcmap"},
+    {"Limit","/UseCMap /GBK2K-H ","begincmap 1 begincidrange <8140><c140> 0 endcidrange endcmap",NULL},
+    {"Conflict","/UseCMap /GBK2K-V ",gb,NULL},{"Mode","/WMode 1 ",gb,NULL},
+    {"BadKey","/UseCMap /GBK2K-V ","begincmap 1 begincidchar <813084> 10 endcidchar endcmap",NULL},
+    {"Dup","/UseCMap /GBK2K-H ","begincmap 2 begincidchar <8140> 10 <8140> 20 endcidchar endcmap",NULL},
+    {"Unknown","","begincmap /Unregistered usecmap endcmap",NULL},
+    {"Cycle","/UseCMap 49 0 R ",alias,NULL},
+    {"Self","/CMapName /GBK2K-H ",gb,NULL},
+    {"BodyModeConflict","/WMode 0 ",with_mode,NULL},
+    {"BodyMode","",with_mode,NULL},{"SameMode","/WMode 1 ",with_mode,NULL}
+  };
+  static const char *const dicts[sizeof(specs)/sizeof(*specs)]={"/UseCMap 8 0 R ","/UseCMap 11 0 R ","/UseCMap 14 0 R ","/UseCMap 17 0 R ",
+    "/UseCMap 20 0 R ","/UseCMap 23 0 R ","/UseCMap 26 0 R ","/UseCMap 29 0 R ",""};
+  size_t size=0;
+  unsigned char *data=build_maps(specs,sizeof(specs)/sizeof(*specs),dicts,&size);
+  exr_pdf_file *file=NULL; exr_pdf_font *font=NULL;
+  OK(exr_pdf_open(data,size,&file,&error));
+  OK(exr_pdf_font_open(file,font_id(file,"OK"),NULL,&font,&error));
+  CHECK(!strcmp(character(font,"A",1).text.utf8,"Y")); exr_pdf_font_close(font);
+  CHECK(exr_pdf_font_open(file,font_id(file,"Deep"),NULL,&font,&error)==EXR_LIMIT && !font);
+  CHECK(exr_pdf_font_open(file,font_id(file,"Limit"),NULL,&font,&error)==EXR_LIMIT && !font);
+  for(unsigned i=0;i<2;i++) {
+    OK(exr_pdf_font_open(file,font_id(file,i ? "SameMode" : "BodyMode"),NULL,&font,&error));
+    CHECK(exr_pdf_font_description(font)->vertical && character(font,"\0\1",2).cid==10);
+    exr_pdf_font_close(font);
+  }
+  for(size_t i=10;i<sizeof(specs)/sizeof(*specs)-2;i++)
+    CHECK(exr_pdf_font_open(file,font_id(file,specs[i].name),NULL,&font,&error)==EXR_FORMAT && !font);
+  exr_pdf_close(file); free(data);
 }
 static void check_cid_map(const exr_pdf_font *font,const unsigned char code[2],uint32_t raw,uint32_t cid,double width) {
   exr_pdf_character out; size_t at=0;
@@ -331,6 +463,7 @@ int main(int argc,char **argv) {
   const char *simple[]={"unknown-encoding","flags","width-short","width-extra","first-char","differences","subtype","width-missing"};
   const char *composite[]={"encoding","descendants","w-overlap","w-truncated","w-range","w-type","w2-truncated","dw2","cid-map","program-type","program-duplicate"}; size_t i;
   CHECK(argc==2); encoding_facts(); basic(argv[1]); fallback_fonts(argv[1]); custom_cid_encoding();
+  inherited_maps(); inheritance_limits();
   for(i=0;i<sizeof(simple)/sizeof(*simple);i++) bad(argv[1],simple[i],"Simple");
   for(i=0;i<sizeof(composite)/sizeof(*composite);i++) bad(argv[1],composite[i],"Composite");
   { exr_pdf_font *font=(exr_pdf_font *)(uintptr_t)1; exr_pdf_file *file=NULL; exr_control control={0}; unsigned char *data; size_t size;

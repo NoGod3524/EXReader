@@ -7615,6 +7615,17 @@ static const cjk_collection collections[] = {
   {"Japan1",japan1_offsets,japan1_data,23059,{PAIRS(japan1_plane1),PAIRS(japan1_plane2),PAIRS(japan1_plane3)}},
   {"Korea1",korea1_offsets,korea1_data,18351,{{NULL,0},{NULL,0},{NULL,0}}},
 };
+/* Query the named CID-to-Unicode resource only. A missing CID is a
+   hole and must not replace an existing Encoding fallback. */
+int exr_pdf_cjk_ucs2(const char *ordering,uint32_t cid,exr_pdf_mapping *text) {
+#if defined(EXR_WEB_PACKED_TABLES) && !defined(__EMSCRIPTEN_PTHREADS__)
+  if(!cjk_tables_ready()) return -1;
+#endif
+  for(size_t i=0;i<COUNT(collections);i++)
+    if(!strcmp(ordering,collections[i].ordering))
+      return cid<=collections[i].last && cid_text(collections+i,cid,text);
+  return 0;
+}
 /* Adobe-Japan1-7/CMap/H at the pinned cmap-resources revision above. */
 static const cjk_pair jis_h[] = {
   {0x2121,33401},{0x217e,726},{0x2221,33495},{0x222e,740},{0x223a,33509},{0x2241,748},

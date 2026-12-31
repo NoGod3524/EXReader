@@ -5,9 +5,42 @@ struct exr_pdf_cmap {
   cmap_range *spaces,*mappings; size_t space_count,space_capacity,count,capacity;
   const uint32_t *reverse; /* Borrowed only while reading an Identity CIDFont. */
   int identity,bytewise;
+  exr_pdf_cmap *base;
+  const char *ordering;
+  exr_pdf_ucs2_fn lookup;
   exr_buffer strings;
 };
-typedef struct { exr_pdf_cmap *map; unsigned block,begun,ended,type,simple,ordered,next; size_t expected; } cmap_reader;
+/* A stream chain has one parse budget. It owns its layers only after
+   each one is validated, and never retains pointers into the lexer. */
+typedef struct {
+  exr_pdf_cmap *base;
+  exr_pdf_ucs2_fn lookup;
+  char inherited[128],name[128];
+  int as_base,bad_name;
+  size_t spaces,mappings,strings,operations;
+} cmap_chain;
+typedef struct {
+  exr_pdf_cmap *map;
+  cmap_chain *chain;
+  unsigned block,begun,ended,type,simple,ordered,next,used;
+  size_t expected;
+} cmap_reader;
+static int read_name(const exr_pdf_file *file,uint32_t id,char name[128]) {
+  const exr_pdf_value *v=exr_pdf_value_at(file,id);
+  size_t n;
+  const unsigned char *p=exr_pdf_bytes(file,id,&n);
+  if(!v || v->kind!=EXR_PDF_NAME || !p || !n || n>=128 || memchr(p,0,n)) return 0;
+  if(*name && (strlen(name)!=n || memcmp(name,p,n))) return 0;
+  memcpy(name,p,n); name[n]=0;
+  return 1;
+}
+static const char *ucs2_ordering(const char *name) {
+  if(!strcmp(name,"Adobe-GB1-UCS2")) return "GB1";
+  if(!strcmp(name,"Adobe-Japan1-UCS2")) return "Japan1";
+  if(!strcmp(name,"Adobe-CNS1-UCS2")) return "CNS1";
+  if(!strcmp(name,"Adobe-Korea1-UCS2")) return "Korea1";
+  return NULL;
+}
 static int compare_range(const void *a,const void *b) {
   const cmap_range *x=a,*y=b;
   if(x->bytes!=y->bytes) return x->bytes<y->bytes ? -1 : 1;
@@ -92,7 +125,8 @@ static int target_increment(const unsigned char *base,size_t size,uint32_t delta
   while(i && delta) { uint32_t value=out[--i]+(delta&255); out[i]=(unsigned char)value; delta=(delta>>8)+(value>>8); }
   return !delta;
 }
-static exr_status add_mapping(exr_pdf_cmap *map,cmap_range range,exr_pdf_file *arena,uint32_t target,exr_error *error) {
+static exr_status add_mapping(cmap_reader *reader,cmap_range range,exr_pdf_file *arena,uint32_t target,exr_error *error) {
+  exr_pdf_cmap *map=reader->map;
   const exr_pdf_value *v=exr_pdf_value_at(arena,target); size_t size,n; const unsigned char *data=exr_pdf_bytes(arena,target,&size);
   char text[256]; unsigned char last[128],pair[4];
   /* An isolated surrogate carries no valid text. Recover it only when
@@ -118,7 +152,9 @@ static exr_status add_mapping(exr_pdf_cmap *map,cmap_range range,exr_pdf_file *a
      (!exr_pdf_cmap_utf16(data,size,text,&n) ||
       !target_increment(data,size,range.last-range.first,last) || !exr_pdf_cmap_utf16(last,size,text,&n))))
     return exr_fail(error,EXR_FORMAT,"Invalid PDF ToUnicode UTF-16 target or range overflow");
-  if(map->count==262144 || size>(size_t)32*1024*1024-map->strings.size) return exr_fail(error,EXR_LIMIT,"PDF ToUnicode mapping budget exceeded");
+  if(reader->chain->mappings==262144 || size>(size_t)32*1024*1024-reader->chain->strings)
+    return exr_fail(error,EXR_LIMIT,"PDF ToUnicode mapping budget exceeded");
+  reader->chain->mappings++; reader->chain->strings+=size;
   range.offset=map->strings.size; range.length=size;
   if(!exr_append(&map->strings,data,size) || !exr_grow((void **)&map->mappings,&map->capacity,map->count+1,sizeof(*map->mappings)))
     return exr_fail(error,EXR_MEMORY,"PDF ToUnicode mapping allocation failed");
@@ -132,7 +168,13 @@ static int byte_table(const cmap_reader *r,int64_t count) {
 }
 static exr_status cmap_operation(void *context,exr_pdf_file *arena,const char *name,const uint32_t *values,size_t count,exr_error *error) {
   cmap_reader *r=context; exr_pdf_cmap *map=r->map; unsigned block=0; size_t i;
-  if(!strcmp(name,"usecmap")) return exr_fail(error,EXR_FORMAT,"Inherited PDF ToUnicode CMaps are not implemented yet");
+  if(++r->chain->operations>1048576) return exr_fail(error,EXR_LIMIT,"PDF ToUnicode operation budget exceeded");
+  if(!strcmp(name,"usecmap")) {
+    if(!r->begun || r->ended || r->block || r->used || map->count || map->space_count || count!=1 ||
+       (r->chain->base && !*r->chain->inherited) || !read_name(arena,values[0],r->chain->inherited))
+      goto invalid;
+    r->used=1; return EXR_OK;
+  }
   if(!strcmp(name,"begincmap")) { if(count || r->begun) goto invalid; r->begun=1; return EXR_OK; }
   if(!strcmp(name,"endcmap")) { if(count || !r->begun || r->ended || r->block) goto invalid; r->ended=1; return EXR_OK; }
   if(!strcmp(name,"begincodespacerange")) block=1;
@@ -175,7 +217,7 @@ static exr_status cmap_operation(void *context,exr_pdf_file *arena,const char *n
       if(r->ordered && (range.bytes!=1 || range.first!=r->next++)) goto invalid;
       if(block!=2 && (!source(arena,values[i+1],&range.last,&bytes) || bytes!=range.bytes || range.first>range.last)) goto invalid;
       if(block==1) {
-        if(map->space_count==256) return exr_fail(error,EXR_LIMIT,"PDF ToUnicode codespace budget exceeded");
+        if(r->chain->spaces++==256) return exr_fail(error,EXR_LIMIT,"PDF ToUnicode codespace budget exceeded");
         if(!exr_grow((void **)&map->spaces,&map->space_capacity,map->space_count+1,sizeof(*map->spaces))) return exr_fail(error,EXR_MEMORY,"PDF codespace allocation failed");
         map->spaces[map->space_count++]=range;
       } else {
@@ -186,11 +228,11 @@ static exr_status cmap_operation(void *context,exr_pdf_file *arena,const char *n
             uint32_t next=exr_pdf_value_at(arena,at)->next; cmap_range single=range;
             if(code>range.last) goto invalid;
             single.first=single.last=(uint32_t)code++;
-            status=add_mapping(map,single,arena,at,error); if(status!=EXR_OK) return status;
+            status=add_mapping(r,single,arena,at,error); if(status!=EXR_OK) return status;
             at=next;
           }
           if(code!=(uint64_t)range.last+1) goto invalid;
-        } else { status=add_mapping(map,range,arena,target,error); if(status!=EXR_OK) return status; }
+        } else { status=add_mapping(r,range,arena,target,error); if(status!=EXR_OK) return status; }
       }
     }
     if(*name) r->block=0;
@@ -199,6 +241,8 @@ static exr_status cmap_operation(void *context,exr_pdf_file *arena,const char *n
   if(r->block) goto invalid;
   if(!strcmp(name,"def") && count && exr_pdf_value_at(arena,values[0])->kind==EXR_PDF_NAME) {
     size_t n; const unsigned char *key=exr_pdf_bytes(arena,values[0],&n);
+    if(n==8 && !memcmp(key,"CMapName",8) && (count!=2 || !read_name(arena,values[1],r->chain->name)))
+      r->chain->bad_name=1;
     if(n==8 && !memcmp(key,"CMapType",8)) {
       const exr_pdf_value *v=count==2 ? exr_pdf_value_at(arena,values[1]) : NULL;
       if(!v || v->kind!=EXR_PDF_INT || v->u.integer!=2) goto invalid;
@@ -210,9 +254,18 @@ static exr_status cmap_operation(void *context,exr_pdf_file *arena,const char *n
 invalid:
   return exr_fail(error,EXR_FORMAT,"Invalid PDF ToUnicode CMap block or operands");
 }
-void exr_pdf_cmap_free(exr_pdf_cmap *map) { if(map) { free(map->spaces); free(map->mappings); free(map->strings.data); free(map); } }
+void exr_pdf_cmap_free(exr_pdf_cmap *map) {
+  while(map) {
+    exr_pdf_cmap *base=map->base;
+    free(map->spaces); free(map->mappings); free(map->strings.data); free(map);
+    map=base;
+  }
+}
 size_t exr_pdf_cmap_memory(const exr_pdf_cmap *map) {
-  return map ? sizeof(*map)+(map->space_capacity+map->capacity)*sizeof(cmap_range)+map->strings.capacity : 0;
+  size_t bytes=0;
+  for(;map;map=map->base)
+    bytes+=sizeof(*map)+(map->space_capacity+map->capacity)*sizeof(cmap_range)+map->strings.capacity;
+  return bytes;
 }
 static int placeholder(const exr_pdf_cmap *map,const cmap_range *range) {
   if(range->length!=2) return 0;
@@ -220,8 +273,12 @@ static int placeholder(const exr_pdf_cmap *map,const cmap_range *range) {
   if(s[0]==0xff && s[1]==0xfd) return 2;
   return s[0]>=0xe0 && s[0]<=0xf8;
 }
-static exr_status parse_map(const void *data,size_t size,unsigned code_bytes,int fixed,const uint32_t *reverse,const exr_control *control,exr_pdf_cmap **out,exr_error *error) {
+static exr_status parse_map(const void *data,size_t size,unsigned code_bytes,int fixed,const uint32_t *reverse,
+                            cmap_chain *chain,const exr_control *control,exr_pdf_cmap **out,exr_error *error) {
   cmap_reader r={0}; exr_pdf_cmap *map; size_t i,j; exr_status status;
+  cmap_chain single={0};
+  if(!chain) chain=&single;
+  r.chain=chain;
   if(!out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF ToUnicode CMap output");
   *out=NULL; map=calloc(1,sizeof(*map)); if(!map) return exr_fail(error,EXR_MEMORY,"PDF CMap allocation failed");
   map->identity=fixed && code_bytes==2;
@@ -230,7 +287,25 @@ static exr_status parse_map(const void *data,size_t size,unsigned code_bytes,int
   r.map=map; status=exr_pdf_cmap_ops(data,size,cmap_operation,&r,control,error);
   map->reverse=NULL;
   if(status!=EXR_OK) goto done;
-  if(!r.begun || !r.ended || r.block || !map->space_count) goto invalid;
+  if(!r.begun || !r.ended || r.block) goto invalid;
+  if(chain->bad_name && (chain->as_base || chain->base || *chain->inherited)) goto invalid;
+  if(*chain->inherited && !strcmp(chain->name,chain->inherited)) goto invalid;
+  if(!chain->base && *chain->inherited) {
+    map->ordering=ucs2_ordering(chain->inherited);
+    if(!map->ordering || !chain->lookup || code_bytes!=2) goto invalid;
+    map->lookup=chain->lookup;
+  }
+  if(!map->space_count && (chain->base || map->ordering)) {
+    size_t n=chain->base ? chain->base->space_count : 1;
+    if(n>256-chain->spaces) { status=exr_fail(error,EXR_LIMIT,"PDF ToUnicode codespace budget exceeded"); goto done; }
+    chain->spaces+=n;
+    map->spaces=malloc(n*sizeof(cmap_range));
+    if(!map->spaces) { status=exr_fail(error,EXR_MEMORY,"PDF codespace allocation failed"); goto done; }
+    map->space_count=map->space_capacity=n;
+    if(chain->base) memcpy(map->spaces,chain->base->spaces,n*sizeof(cmap_range));
+    else map->spaces[0]=(cmap_range){0,65535,2,0,0};
+  }
+  if(!map->space_count) goto invalid;
   /* Some CAD writers partition numeric values at 256 regardless of the
      font's actual byte width. Accept only the full partition, with uniform
      source widths independently confirmed by a simple or Identity font.
@@ -248,7 +323,7 @@ static exr_status parse_map(const void *data,size_t size,unsigned code_bytes,int
   /* A font's ToUnicode entry establishes the mapping type when a producer
      omits CMapType. Explicit wrong types are rejected in cmap_operation.
      Require a nonempty mapping with a matching font codespace. */
-  if(!r.type && (!code_bytes || !map->count || map->space_count!=1 ||
+  if(!r.type && !chain->base && !map->ordering && (!code_bytes || !map->count || map->space_count!=1 ||
                  map->spaces[0].bytes!=code_bytes)) goto invalid;
   /* Adobe simple-font ToUnicode streams sometimes declare the full two-byte
      codespace while spelling their byte codes with one or two hex bytes.
@@ -279,6 +354,17 @@ static exr_status parse_map(const void *data,size_t size,unsigned code_bytes,int
     }
     map->space_count=merged;
   }
+  /* An inherited map can omit or repeat the parent codespace. Never
+     reinterpret an inherited key under a conflicting byte width. */
+  if(chain->base) {
+    if(map->space_count!=chain->base->space_count) goto invalid;
+    for(i=0;i<map->space_count;i++) {
+      const cmap_range *a=map->spaces+i,*b=chain->base->spaces+i;
+      if(a->first!=b->first || a->last!=b->last || a->bytes!=b->bytes) goto invalid;
+    }
+  }
+  if(map->ordering && (map->space_count!=1 || map->spaces[0].bytes!=2 ||
+     map->spaces[0].first || map->spaces[0].last!=65535)) goto invalid;
   size_t kept=0;
   for(i=0;i<map->count;i++) {
     const cmap_range *range=&map->mappings[i];
@@ -312,30 +398,104 @@ static exr_status parse_map(const void *data,size_t size,unsigned code_bytes,int
     map->mappings[kept++]=*range;
   }
   map->count=kept;
+  map->base=chain->base;
   *out=map; return EXR_OK;
 invalid:
   status=exr_fail(error,EXR_FORMAT,"Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings");
 done:
   exr_pdf_cmap_free(map); return status;
 }
+/* Resolve the dictionary links first. IDs refer to terminal objects,
+   so aliases cannot hide cycles. No recursion or shared parent ownership. */
+exr_status exr_pdf_cmap_parse_stream(exr_pdf_file *file,uint32_t stream,unsigned width,int fixed,
+  exr_pdf_ucs2_fn lookup,const exr_control *control,exr_pdf_cmap **out,exr_error *error) {
+  uint32_t ids[8];
+  size_t depth=0,total=0;
+  cmap_chain chain={0};
+  exr_status status;
+  if(!file || !out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF ToUnicode stream input/output");
+  *out=NULL;
+  chain.lookup=lookup;
+  for(;;) {
+    uint32_t id;
+    status=exr_control_cancel(control,error);
+    if(status!=EXR_OK) return status;
+    status=exr_pdf_resolve(file,stream,&id,error);
+    if(status!=EXR_OK) return status;
+    const exr_pdf_value *v=exr_pdf_value_at(file,id);
+    if(depth && v && v->kind==EXR_PDF_NAME) {
+      if(!read_name(file,id,chain.inherited)) goto invalid;
+      break;
+    }
+    if(!v || v->kind!=EXR_PDF_STREAM) goto invalid;
+    for(size_t i=0;i<depth;i++) if(id==ids[i])
+      return exr_fail(error,EXR_FORMAT,"Cyclic PDF ToUnicode UseCMap");
+    if(depth==sizeof(ids)/sizeof(*ids)) return exr_fail(error,EXR_LIMIT,"PDF ToUnicode inheritance depth exceeded");
+    ids[depth++]=id;
+    stream=exr_pdf_get(file,id,"UseCMap");
+    if(stream==EXR_PDF_NONE) break;
+  }
+  while(depth) {
+    uint32_t id=ids[--depth],name=exr_pdf_get(file,id,"CMapName");
+    const unsigned char *data;
+    size_t size;
+    exr_pdf_cmap *layer=NULL;
+    chain.name[0]=0;
+    chain.as_base=depth!=0;
+    chain.bad_name=0;
+    if(name!=EXR_PDF_NONE && (depth || chain.base || *chain.inherited)) {
+      status=exr_pdf_resolve(file,name,&name,error);
+      if(status!=EXR_OK) goto done;
+      if(!read_name(file,name,chain.name)) goto invalid;
+    }
+    status=exr_control_cancel(control,error);
+    if(status!=EXR_OK) goto done;
+    status=exr_pdf_stream_data_retained(file,id,&data,&size,error);
+    if(status!=EXR_OK) goto done;
+    if(size>EXR_MAX_TEXT-total) { status=exr_fail(error,EXR_LIMIT,"PDF ToUnicode source budget exceeded"); goto done; }
+    total+=size;
+    status=parse_map(data,size,width,fixed,NULL,&chain,control,&layer,error);
+    if(status!=EXR_OK) goto done;
+    chain.base=layer;
+    memcpy(chain.inherited,chain.name,strlen(chain.name)+1);
+  }
+  *out=chain.base;
+  return EXR_OK;
+invalid:
+  status=exr_fail(error,EXR_FORMAT,"Invalid PDF ToUnicode base CMap or name");
+done:
+  exr_pdf_cmap_free(chain.base);
+  return status;
+}
 exr_status exr_pdf_cmap_parse_identity(const void *data,size_t size,const uint32_t *reverse,const exr_control *control,exr_pdf_cmap **out,exr_error *error) {
-  return parse_map(data,size,2,1,reverse,control,out,error);
+  return parse_map(data,size,2,1,reverse,NULL,control,out,error);
 }
 exr_status exr_pdf_cmap_parse_fixed(const void *data,size_t size,unsigned width,const exr_control *control,exr_pdf_cmap **out,exr_error *error) {
-  return parse_map(data,size,width,width==1 || width==2,NULL,control,out,error);
+  return parse_map(data,size,width,width==1 || width==2,NULL,NULL,control,out,error);
 }
 int exr_pdf_cmap_simple_gap(const exr_pdf_cmap *map,unsigned code) {
-  return map->count && map->spaces[0].bytes==1 && !find_range(map->spaces,map->space_count,code,1);
+  return (map->count || map->base) && map->spaces[0].bytes==1 && !find_range(map->spaces,map->space_count,code,1);
 }
 exr_status exr_pdf_cmap_parse_width(const void *data,size_t size,unsigned code_bytes,const exr_control *control,exr_pdf_cmap **out,exr_error *error) {
-  return parse_map(data,size,code_bytes,0,NULL,control,out,error);
+  return parse_map(data,size,code_bytes,0,NULL,NULL,control,out,error);
 }
 exr_status exr_pdf_cmap_parse(const void *data,size_t size,const exr_control *control,exr_pdf_cmap **out,exr_error *error) {
   return exr_pdf_cmap_parse_width(data,size,0,control,out,error);
 }
 static exr_status apply_target(const exr_pdf_cmap *map,exr_pdf_mapping *text,int *mapped,exr_error *error) {
-  const cmap_range *range=find_range(map->mappings,map->count,text->code,text->code_bytes);
+  const cmap_range *range=NULL;
   unsigned char target[128];
+  /* An explicit empty target and U+FFFD are both successful mappings. */
+  for(;map;map=map->base) {
+    range=find_range(map->mappings,map->count,text->code,text->code_bytes);
+    if(range) break;
+    if(map->ordering && text->code_bytes==2) {
+      int found=map->lookup(map->ordering,text->code,text);
+      if(found<0) return exr_fail(error,EXR_MEMORY,"Cannot unpack CMap tables");
+      if(mapped) *mapped=found;
+      return EXR_OK;
+    }
+  }
   if(mapped) *mapped=range!=NULL;
   if(range) {
     const unsigned char *base=range->length ? (const unsigned char *)map->strings.data+range->offset : NULL;

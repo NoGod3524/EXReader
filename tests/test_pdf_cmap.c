@@ -256,6 +256,9 @@ int main(void) {
     "1 begincodespacerange <00> <ff> endcodespacerange 101 beginbfchar endbfchar",
     "1 begincodespacerange <00> <ff> endcodespacerange -1 beginbfchar endbfchar",
     "1 begincodespacerange <00> <ff> endcodespacerange /Other usecmap",
+    "/Unbound usecmap 1 begincodespacerange <00><ff> endcodespacerange",
+    "/First usecmap /Second usecmap",
+    "(NotAName) usecmap 1 begincodespacerange <00><ff> endcodespacerange",
     "1 begincodespacerange <00> <ff> endcodespacerange /CMapType 1 def",
     "1 beginbfchar <41> <0041> endbfchar",
     "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidchar <41> 12 endcidchar"

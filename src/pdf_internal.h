@@ -243,6 +243,10 @@ exr_status exr_pdf_cmap_ops(const void *data,size_t size,exr_pdf_operator_fn ope
 typedef struct exr_pdf_cmap exr_pdf_cmap;
 exr_status exr_pdf_cmap_parse_fixed(const void *data,size_t size,unsigned width,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
 typedef struct { uint32_t code; unsigned code_bytes; char utf8[256]; size_t size; } exr_pdf_mapping;
+typedef int (*exr_pdf_ucs2_fn)(const char *ordering,uint32_t cid,exr_pdf_mapping *text);
+int exr_pdf_cjk_ucs2(const char *ordering,uint32_t cid,exr_pdf_mapping *text);
+exr_status exr_pdf_cmap_parse_stream(exr_pdf_file *file,uint32_t stream,unsigned width,int fixed,
+  exr_pdf_ucs2_fn lookup,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
 exr_status exr_pdf_cmap_parse(const void *data,size_t size,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
 exr_status exr_pdf_cmap_parse_width(const void *data,size_t size,unsigned code_bytes,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
 exr_status exr_pdf_cmap_parse_identity(const void *data,size_t size,const uint32_t *reverse,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
