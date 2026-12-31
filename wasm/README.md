@@ -37,12 +37,12 @@ Pass licensed font bytes as `{ fallback }` for unembedded fonts and for labels t
 
 | Artifact | `179838178` bytes | Current bytes |
 | --- | ---: | ---: |
-| `exreader.wasm` | 3,999,148 | 2,453,682 |
-| gzip level 9 | 1,752,362 | 1,239,135 |
-| Brotli, Node defaults | 1,400,982 | 1,045,627 |
+| `exreader.wasm` | 3,999,148 | 2,455,657 |
+| gzip level 9 | 1,752,362 | 1,239,923 |
+| Brotli, Node defaults | 1,400,982 | 1,046,541 |
 | `exreader.js` | 27,755 | 28,394 |
 
-The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node v24.19.0 compressed the binary alone. The loader and module come from [one verified build](https://github.com/NoGod3524/EXReader/actions/runs/53021155524). The WASM SHA-256 is `a17f57c57bbafd82b99979ea15bb4ace350baa531305b47a8274743a67a49496`. The [parity report](../PDFJS_PARITY_REPORT.md#web-artifacts) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
+The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node v24.19.0 compressed the binary alone. The loader and module come from [one verified build](https://github.com/NoGod3524/EXReader/actions/runs/53054470486). The WASM SHA-256 is `932a2bc297565b5c4e213dc8201ecf0d6383e215f99bfc25c000ba5d9c12ca4b`. The [parity report](../PDFJS_PARITY_REPORT.md#web-artifacts) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
 
 ## Font families and optional content
 
@@ -395,7 +395,7 @@ The following sizes are bytes. Code and data count section payloads, so the tota
 | `75258d97f` | 1,623,223 | 668,229 | 2,297,692 |
 | `d24f5427e` | 2,457,756 | 669,124 | 3,133,588 |
 | `179838178` | 2,567,439 | 1,424,926 | 3,999,148 |
-| Current | 1,680,427 | 764,779 | 2,453,682 |
+| Current | 1,682,368 | 764,779 | 2,455,657 |
 
 The first increase was mostly code. The second added 755,802 bytes of data, including the font and the CMaps. With a host font and the Release `-O3` defaults, the module measured 3,442,797 bytes with default Asyncify instrumentation, 2,672,989 with the targeted callbacks and 2,579,654 with Asyncify disabled for measurement. The last configuration cannot stream PDFs.
 
