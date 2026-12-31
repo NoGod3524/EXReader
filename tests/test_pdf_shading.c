@@ -1,7 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Work package 4: axial shading (type 2). The gradient is evaluated at pixel
-   centres, so these expectations are the analytic values of a red->blue ramp over
-   0..16; MuPDF samples at pixel corners and is half a pixel off (see COLOR_MATRIX). */
+/* PDF axial and radial shading, including subpixel coverage and colour. */
 #include "exreader.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -98,8 +96,44 @@ static void extents(void) {
     exr_canvas_free(c);exr_fixed_free(d);
   }
 }
+/* Forward samples through the public callback to force the generic
+   four-sample compositor, independent of the native gradient shortcuts. */
+static exr_status reference_sample(void *context,double x,double y,unsigned space,double color[4],
+                                   double *shape,double *opacity,exr_error *e) {
+  const exr_paint_source *s=context;
+  return s->sample(s->context,x,y,space,color,shape,opacity,e);
+}
+static exr_status reference_paint(void *context,const exr_paint_source *s,const double m[6],double alpha,exr_error *e) {
+  exr_paint_source copy=*s,ref={sizeof(ref),reference_sample,&copy};
+  return exr_canvas_paint(context,&ref,m,alpha,e);
+}
+static void radial_transforms(void) {
+  static const double transforms[][6]={
+    {16,0,0,-16,0,256}, {17,3,-2,-15,0,238.25}, {16,0,0,16,0,0}
+  };
+  char path[4096];exr_fixed_document *doc=NULL;exr_canvas_config config={0};
+  snprintf(path,sizeof(path),"%s/pdf-color/shading-radial.pdf",directory);
+  OK(exr_fixed_open(path,NULL,&doc,&error));
+  config.width=config.height=256;
+  for(size_t i=0;i<sizeof(transforms)/sizeof(transforms[0]);i++) {
+    exr_canvas *c[2]={0};
+    for(unsigned j=0;j<2;j++) {
+      exr_draw_sink_ex sink={0};sink.struct_size=sizeof(sink);
+      OK(exr_canvas_create(&config,&c[j],&error));
+      OK(exr_canvas_get_sink_ex(c[j],&sink,&error));
+      if(j) sink.paint=reference_paint;
+      OK(exr_fixed_draw_ex(doc,0,transforms[i],&sink,NULL,&error));
+    }
+    const exr_bitmap *a=exr_canvas_bitmap(c[0]),*b=exr_canvas_bitmap(c[1]);
+    CHECK(a->pixels[128*a->stride+128*4+3]==255);
+    for(unsigned y=0;y<config.height;y++)
+      CHECK(!memcmp(a->pixels+y*a->stride,b->pixels+y*b->stride,4*config.width));
+    exr_canvas_free(c[0]);exr_canvas_free(c[1]);
+  }
+  exr_fixed_free(doc);
+}
 int main(int argc,char **argv) {
-  exr_bitmap page; const unsigned char *p;
+  exr_bitmap page;
   CHECK(argc==2); directory=argv[1];domains();geometry();functions();extents();
   page=render("shading-axial.pdf");
   near(&page,0,8,247,0,8,3,"axial left");
@@ -112,7 +146,7 @@ int main(int argc,char **argv) {
   near(&page,15,8,255,255,255,0,"noextend right outside");
   near(&page,8,8,112,0,144,3,"noextend middle");
   exr_bitmap_free(&page);
-  /* Radial type 3, sampled per texel at pixel centres. */
+  radial_transforms();
   page=render("shading-radial.pdf");
   near(&page,8,8,231,0,24,4,"radial centre");
   near(&page,8,2,79,0,176,4,"radial outer");

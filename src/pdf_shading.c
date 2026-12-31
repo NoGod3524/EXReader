@@ -215,14 +215,22 @@ static void gradient_setup(void *context,const double inv[6],double mx,double my
   const exr_shading_paint_source *s=context;
   const radial_context *radial=s->radial_context;
   double scale=radial ? radial->cone.scale : s->axial_scale;
-  /* Bound the terms individually, including translations that cancel. */
-  if(!s->unit_rgb || !(scale>1e-100 && scale<1e100 &&
-       mx*fabs(inv[0])+my*fabs(inv[2])+fabs(inv[4])<4*scale &&
-       mx*fabs(inv[1])+my*fabs(inv[3])+fabs(inv[5])<4*scale)) return;
+  if(!s->unit_rgb || !(scale>1e-100 && scale<1e100)) return;
+  double tx=inv[4],ty=inv[5],limit=4*scale;
+  if(radial) {
+    if(!(radial->cone.a<-.05 && radial->cone.dr>0)) return;
+    /* The cone uses offsets from its first centre. Bound the polynomial
+       terms in that frame, so a page flip does not count the whole height
+       twice. Four units for the transform plus one for the centre give
+       the same five-unit bound on offsets. Since |centre| <= scale,
+       each unshifted translation remains below six scale units. */
+    tx-=s->coords[0];ty-=s->coords[1];limit+=scale;
+  }
+  if(!(mx*fabs(inv[0])+my*fabs(inv[2])+fabs(tx)<limit &&
+       mx*fabs(inv[1])+my*fabs(inv[3])+fabs(ty)<limit)) return;
   q->xx=inv[0]/scale;q->xy=inv[2]/scale;
   q->yx=inv[1]/scale;q->yy=inv[3]/scale;
   if(radial) {
-    if(!(radial->cone.a<-.05 && radial->cone.dr>0)) return;
     q->x[0]=inv[4]/scale-radial->cone.x;
     q->y[0]=inv[5]/scale-radial->cone.y;
   } else {
