@@ -49,7 +49,7 @@ typedef struct {
   unsigned last;
   cjk_ranges supplementary[3];
 } cjk_collection;
-typedef enum { CJK_UNI,CJK_GBK,CJK_GBK2K,CJK_GB,CJK_B5PC,CJK_ETEN,CJK_RKSJ90,CJK_RKSJ83,CJK_UHC,CJK_JIS,CJK_EUC_JP } cjk_space;
+typedef enum { CJK_UNI,CJK_UTF8,CJK_GBK,CJK_GBK2K,CJK_GB,CJK_B5PC,CJK_ETEN,CJK_RKSJ90,CJK_RKSJ83,CJK_UHC,CJK_JIS,CJK_EUC_JP } cjk_space;
 typedef struct {
   const char *name;
   cjk_space space;
@@ -143,8 +143,11 @@ static void invert(exr_pdf_cjk *map) {
     for(unsigned k=a->first;k<end;k++) map->bmp[k]=(uint16_t)((a->cid&0x7fff)+k-a->first);
   }
 }
+static int is_unicode(const cjk_profile *p) {
+  return p && (p->space==CJK_UNI || p->space==CJK_UTF8);
+}
 static size_t allocation_size(const cjk_profile *p) {
-  return sizeof(exr_pdf_cjk)+(p && p->space==CJK_UNI ? 65536*sizeof(uint16_t) : 0);
+  return sizeof(exr_pdf_cjk)+(is_unicode(p) ? 65536*sizeof(uint16_t) : 0);
 }
 size_t exr_pdf_cjk_memory(const exr_pdf_cjk *map) {
   return map ? allocation_size(map->profile) : 0;
@@ -267,15 +270,20 @@ exr_status exr_pdf_cjk_decode(const exr_pdf_cjk *map,const unsigned char *data,s
                               exr_pdf_mapping *text,uint32_t *cid,exr_error *error) {
   const cjk_profile *p;
   unsigned n=2,base,vertical=0;
-  uint32_t code;
+  uint32_t code=0,cp=0;
   if(!map || !data || !text || !cid) return exr_fail(error,EXR_ARGUMENT,"Missing PDF composite character input/output");
   if(!size) goto invalid;
   p=map->profile;
-  if(p && p->space!=CJK_UNI) n=legacy_bytes(p->space,data,size);
+  if(p && p->space==CJK_UTF8) {
+    size_t at=0;
+    if(!exr_next((const char *)data,size,&at,&cp)) goto invalid;
+    n=(unsigned)at;
+  } else if(p && p->space!=CJK_UNI) n=legacy_bytes(p->space,data,size);
   if(!n || n>size) goto invalid;
-  code=n==1 ? data[0] : ((uint32_t)data[0]<<8)|data[1];
+  /* The encoded bytes index ToUnicode even when the CID uses a scalar. */
+  for(unsigned i=0;i<n;i++) code=(code<<8)|data[i];
   if(p && p->space==CJK_UNI) {
-    uint32_t cp=code;
+    cp=code;
     /* Accept a well-formed pair in older UCS2 resources as well. Keep
        the original four-byte code for an explicit ToUnicode lookup. */
     if(code>=0xd800 && code<=0xdbff) {
@@ -286,16 +294,16 @@ exr_status exr_pdf_cjk_decode(const exr_pdf_cjk *map,const unsigned char *data,s
       cp=0x10000+((code-0xd800)<<10)+low-0xdc00;
       code=(code<<16)|low; n=4;
     } else if(code>=0xdc00 && code<=0xdfff) goto invalid;
+  }
+  if(is_unicode(p)) {
     text->size=exr_pdf_encode_scalar(cp,text->utf8);
     base=cp<=0xffff ? map->bmp[cp] :
       cp<0x40000 ? lookup(map->collection->supplementary[(cp>>16)-1],cp&0xffff) : 0;
     if(map->vertical && cp<0x20000) vertical=lookup(cp<0x10000 ? p->vertical : p->vertical_plane1,cp&0xffff);
   } else {
     uint32_t extra=0;
-    if(p && p->space==CJK_GBK2K) {
-      if(n==4) code=(code<<16)|((uint32_t)data[2]<<8)|data[3];
-      base=gbk2k_cid(map,data,code,&extra);
-    } else base=p ? lookup(p->horizontal,code) : code;
+    if(p && p->space==CJK_GBK2K) base=gbk2k_cid(map,data,code,&extra);
+    else base=p ? lookup(p->horizontal,code) : code;
     if(p && map->vertical && n<=2) vertical=lookup(p->vertical,code);
     /* Vertical presentation forms change the CID, not the semantic text.
        Preserve ASCII (including the plain space) in mixed legacy strings. */
@@ -8131,6 +8139,8 @@ static const cjk_profile profiles[] = {
   {"UniCNS-UCS2",CJK_UNI,1,18845,PAIRS(cm_unicns_ucs2),PAIRS(cm_unicns_utf16_v),{NULL,0}},
   {"ETen-B5",CJK_ETEN,1,0,PAIRS(cm_eten_b5),PAIRS(cm_eten_b5_v),{NULL,0}},
   {"B5pc",CJK_B5PC,1,0,PAIRS(cm_b5pc),PAIRS(cm_b5pc_v),{NULL,0}},
+  /* UniJIS-UTF8 and UniJIS-UTF16 have identical scalar-to-CID maps. */
+  {"UniJIS-UTF8",CJK_UTF8,2,23058,PAIRS(cm_unijis_utf16),PAIRS(cm_unijis_utf16_v),PAIRS(cm_unijis_utf16_v1)},
   {"UniJIS-UTF16",CJK_UNI,2,23058,PAIRS(cm_unijis_utf16),PAIRS(cm_unijis_utf16_v),PAIRS(cm_unijis_utf16_v1)},
   {"UniJIS-UCS2",CJK_UNI,2,15442,PAIRS(cm_unijis_ucs2),PAIRS(cm_unijis_ucs2_v),{NULL,0}},
   {"UniJIS-UCS2-HW",CJK_UNI,2,15442,PAIRS(cm_unijis_ucs2_hw),PAIRS(cm_unijis_ucs2_v),{NULL,0}},
@@ -8172,7 +8182,7 @@ exr_status exr_pdf_cjk_open(const char *encoding,const char *ordering,unsigned *
   map=calloc(1,allocation_size(profile));
   if(!map) return exr_fail(error,EXR_MEMORY,"PDF composite CMap allocation failed");
   map->collection=collection; map->profile=profile; map->vertical=*vertical;
-  if(profile && profile->space==CJK_UNI) { map->bmp=(uint16_t *)(map+1); invert(map); }
+  if(is_unicode(profile)) { map->bmp=(uint16_t *)(map+1); invert(map); }
   *out=map;
   return EXR_OK;
 unsupported:

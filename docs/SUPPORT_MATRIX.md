@@ -79,7 +79,7 @@ WP6已验收，冻结 SDK 候选的 WP16 五项登记出口已闭合，同源四
 | 能力 | 状态 | 边界 | 回归 |
 | --- | --- | --- | --- |
 | 对象与流解码 | 支持 | 交叉引用/对象流/压缩流，嵌套与长度上限 | `native-pdf-objects` |
-| 字体 | 支持 | Type1/TrueType/Type0/Type3、CID、编码表和字形名。GBK2K-H/V 支持单字节、双字节和四字节编码。竖排字形使用对应 CID，提取保留原文，并优先使用显式 ToUnicode | `native-pdf-font`、`native-pdf-cjk-fonts`、`native-pdf-cmap`、`native-pdf-type3` |
+| 字体 | 支持 | Type1/TrueType/Type0/Type3、CID、编码表和字形名。GBK2K-H/V 支持单字节、双字节和四字节编码。UniJIS-UTF8-H/V 逐字符解码并保留 ToUnicode 所需的原始字节。竖排字形使用对应 CID，提取保留原文，并优先使用显式 ToUnicode | `native-pdf-font`、`native-pdf-cjk-fonts`、`native-pdf-cmap`、`native-pdf-type3` |
 | 路径/图像/内联图 | 部分 | 常见图像过滤器、平铺与渐变图案。支持范围受颜色空间、绘制预算和图案类型限制 | `native-pdf-graphics`、`native-pdf-image`、`native-pdf-inline`、[图案复测](../tests/check_pdf_gradients.py) |
 | 渐变与网格 | 部分 | 二维函数/轴向/径向及Domain映射、网格类型 **4/5/6/7**（Gouraud 三角/晶格、Coons、张量积），32 位坐标与最多 4 个颜色分量；采样计入共享工作预算。支持临时BBox裁剪和径向有效最大根；各分量函数数组共用1MiB/16层/1024节点限界；原生轴向/径向按实际裁剪区四点采样，使用512项色表并支持完整Extend；旧宿主未提供paint时仍走有限位图外推；Type1使用512×512采样，自适应采样待实现；sh按规范忽略Background | `native-pdf-shading`、`native-pdf-shading-mesh`、`native-pdf-shading-mesh7`、`native-pdf-raster` |
 | 文字几何/搜索/选择 | 支持 | 文字位置、搜索、选择、命中。可选词序支持横排最多八栏、跨栏标题和同一行中的双向文字。保留原始 UTF-8 偏移。复杂表格和缺字见[文字复测](../tools/hell_corpus/wild/unicode/compose.md) | `native-pdf-text`、`native-reader-layer`、`native-bidi` |

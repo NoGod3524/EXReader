@@ -258,6 +258,54 @@ static void gbk2k(void) {
   CHECK(!strcmp(one(&d,"\xd6\xd0",2).text.utf8,"中"));
   release(&d);
 }
+static void unijis_utf8(void) {
+  static const uint32_t checksum[]={0x711c5336u,0xe7c0b504u};
+  for(unsigned v=0;v<2;v++) {
+    document d=composite(v ? "UniJIS-UTF8-V" : "UniJIS-UTF8-H",
+                         "/DW 980 /W [7899 [615]] /W2 [7899 [-970 290 850]]");
+    OK(open_font(&d));
+    CHECK(exr_pdf_font_description(d.font)->vertical==v);
+    const unsigned char mixed[]="A¥日本（\xf0\x9b\x84\xb2";
+    const unsigned cids[]={34,61,3284,3722,v ? 7899u : 674u,v ? 12270u : 12269u};
+    const unsigned ends[]={1,3,6,9,12,16};
+    size_t at=0;
+    for(size_t i=0;i<COUNT(cids);i++) {
+      exr_pdf_character ch;
+      OK(exr_pdf_font_next(d.font,mixed,sizeof(mixed)-1,&at,&ch,&error));
+      CHECK(at==ends[i] && ch.cid==cids[i] && ch.glyph==ch.cid);
+      if(i==4 && v) CHECK(ch.width==615 && ch.vertical_advance==-970 && ch.vertical_x==290 && ch.vertical_y==850);
+    }
+    invalid(&d,"\x80",1); invalid(&d,"\xc2",1); invalid(&d,"\xe6\x97",2); invalid(&d,"\xf0\x9b\x84",3);
+    invalid(&d,"\xc2\x41",2); invalid(&d,"\xe6\x97\x41",3); invalid(&d,"\xf0\x9b\x84\x41",4);
+    invalid(&d,"\xc0\x80",2); invalid(&d,"\xe0\x9f\xbf",3); invalid(&d,"\xf0\x8f\xbf\xbf",4);
+    invalid(&d,"\xed\xa0\x80",3); invalid(&d,"\xf4\x90\x80\x80",4); invalid(&d,"\xf5\x80\x80\x80",4);
+    /* Hash the raw UTF-8 keys and CIDs from Adobe's UniJIS-UTF8-H/V.
+       Unassigned scalars still preserve their Unicode text with CID 0. */
+    uint32_t h=2166136261u;
+    for(uint32_t cp=0;cp<=0x10ffff;cp++) {
+      if(cp>=0xd800 && cp<=0xdfff) continue;
+      char raw[256];
+      size_t n=exr_pdf_encode_scalar(cp,raw);
+      exr_pdf_character ch=one(&d,raw,n);
+      uint32_t code=0;
+      for(size_t j=0;j<n;j++) code=(code<<8)|(unsigned char)raw[j];
+      CHECK(ch.text.code==code && ch.text.size==n && !memcmp(ch.text.utf8,raw,n));
+      if(ch.cid) h=mix(mix(h,code),ch.cid);
+    }
+    CHECK(h==checksum[v]);
+    release(&d);
+  }
+  document d=page("/Subtype /Type0 /Encoding /UniJIS-UTF8-V /ToUnicode 7 0 R "
+                  "/DescendantFonts [<< /Subtype /CIDFontType0 >>]","",NULL,0,
+                  "begincmap /CMapType 2 def 4 begincodespacerange <00><7f> <c080><dfbf> "
+                  "<e08080><efbfbf> <f0808080><f7bfbfbf> endcodespacerange "
+                  "2 beginbfchar <e697a5> <0058> <f09b84b2> <0059> endbfchar endcmap",NULL,0);
+  OK(open_font(&d));
+  exr_pdf_character ch=one(&d,"日",3); CHECK(ch.cid==3284 && !strcmp(ch.text.utf8,"X"));
+  ch=one(&d,"\xf0\x9b\x84\xb2",4); CHECK(ch.cid==12270 && !strcmp(ch.text.utf8,"Y"));
+  CHECK(!strcmp(one(&d,"本",3).text.utf8,"本"));
+  release(&d);
+}
 static void collections(void) {
   static const struct { const char *ordering; unsigned cid; const char *expected; uint32_t hash; } rows[]={
     {"GB1",4559,"中",0x6522a68fu},{"CNS1",2615,"國",0xf9858dfau},
@@ -1754,19 +1802,19 @@ static void vertical_languages(const char *dir) {
   unsigned char *fallback=fixture(dir,"fallback.ttf",&size);
   exr_font_input source={fallback,size,0};
   static const struct { const char *encoding; const char *code; const char *text; } rows[]={
-    {"GBK2K-V","\xbc\xd7","甲"},
-    {"UniGB-UTF16-V","\x75\x32","甲"},
-    {"UniCNS-UTF16-V","\x76\x7c","發"},
-    {"UniJIS-UTF16-V","\x30\x02","。"},
-    {"UniKS-UTF16-V","\xd5\x5c","한"},
-    {"UniKS-UCS2-V","\xd5\x5c","한"}
+    {"GBK2K-V","bcd7","甲"},
+    {"UniGB-UTF16-V","7532","甲"},
+    {"UniCNS-UTF16-V","767c","發"},
+    {"UniJIS-UTF16-V","3002","。"},
+    {"UniJIS-UTF8-V","e38082","。"},
+    {"UniKS-UTF16-V","d55c","한"},
+    {"UniKS-UCS2-V","d55c","한"}
   };
   for(size_t i=0;i<COUNT(rows);i++) {
     char dict[300],content[160];
     snprintf(dict,sizeof(dict),"/Subtype /Type0 /Encoding /%s /DescendantFonts [<< /Subtype /CIDFontType2 "
       "/DW 1000 /W2 [3296 [-1000 500 850]] >>]",rows[i].encoding);
-    snprintf(content,sizeof(content),"BT /F 20 Tf 60 90 Td <%02x%02x> Tj ET",
-      (unsigned char)rows[i].code[0],(unsigned char)rows[i].code[1]);
+    snprintf(content,sizeof(content),"BT /F 20 Tf 60 90 Td <%s> Tj ET",rows[i].code);
     document d=page(dict,content,NULL,0,NULL,NULL,0);
     exr_fixed_document *pdf=public_pdf(&d,&source);
     exr_fixed_text *text=NULL; size_t n=0;
@@ -1791,7 +1839,7 @@ int main(int argc,char **argv) {
 #ifdef EXR_SMALL_GLYPH_GRID
   small_glyph_grids(library);
 #endif
-  predefined(); gbk2k(); collections(); overrides(); oversized_cid_cells(); adjusted_cjk_cells();
+  predefined(); gbk2k(); unijis_utf8(); collections(); overrides(); oversized_cid_cells(); adjusted_cjk_cells();
   type1_cells(argv[1]);
   numeric_cells(argv[1]);
   public_cjk(library,argv[1]); substitute_cids(library,argv[1]); punctuation(library,argv[1]); embedded(library,argv[1]);
