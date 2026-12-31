@@ -107,10 +107,10 @@ static exr_status reference_paint(void *context,const exr_paint_source *s,const 
   exr_paint_source copy=*s,ref={sizeof(ref),reference_sample,&copy};
   return exr_canvas_paint(context,&ref,m,alpha,e);
 }
-static void radial_compare(exr_fixed_document *doc,const double transform[6],int partial) {
+static void compare_rows(exr_fixed_document *doc,const double transform[6],unsigned side,unsigned center_alpha,int partial) {
   exr_canvas_config config={0};
   exr_canvas *c[2]={0};
-  config.width=config.height=256;
+  config.width=config.height=side;
   for(unsigned j=0;j<2;j++) {
     exr_draw_sink_ex sink={0};sink.struct_size=sizeof(sink);
     OK(exr_canvas_create(&config,&c[j],&error));
@@ -119,7 +119,7 @@ static void radial_compare(exr_fixed_document *doc,const double transform[6],int
     OK(exr_fixed_draw_ex(doc,0,transform,&sink,NULL,&error));
   }
   const exr_bitmap *a=exr_canvas_bitmap(c[0]),*b=exr_canvas_bitmap(c[1]);
-  CHECK(a->pixels[128*a->stride+128*4+3]==255);
+  CHECK(a->pixels[(side/2)*a->stride+(side/2)*4+3]==center_alpha);
   unsigned edges=0;
   for(unsigned y=0;y<config.height;y++) {
     CHECK(!memcmp(a->pixels+y*a->stride,b->pixels+y*b->stride,4*config.width));
@@ -130,6 +130,9 @@ static void radial_compare(exr_fixed_document *doc,const double transform[6],int
   }
   if(partial) CHECK(edges>0);
   exr_canvas_free(c[0]);exr_canvas_free(c[1]);
+}
+static void radial_compare(exr_fixed_document *doc,const double transform[6],int partial) {
+  compare_rows(doc,transform,256,255,partial);
 }
 static int cancel_radial(void *ctx) { return ++*(unsigned *)ctx>=64; }
 static void radial_limits(exr_fixed_document *doc,const double transform[6]) {
@@ -145,6 +148,30 @@ static void radial_limits(exr_fixed_document *doc,const double transform[6]) {
   OK(exr_canvas_get_sink_ex(c,&sink,&error));
   CHECK(exr_fixed_draw_ex(doc,0,transform,&sink,NULL,&error)==EXR_CANCELLED && calls>=64);
   exr_canvas_free(c);
+}
+static void exterior_rows(void) {
+  static const double page[6]={20,0,0,-20,0,320},zoom[6]={40,0,0,-40,0,640};
+  static const struct { unsigned id,alpha; } cases[]={
+    {0,0},{3,255},{5,255},{8,255},{12,0},{14,255},{17,255},{18,0},{29,255},{34,255}
+  };
+  for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++) {
+    char path[4096];exr_fixed_document *doc=NULL;
+    unsigned id=cases[i].id;
+    snprintf(path,sizeof(path),"%s/pdf-color/shading-extent-%u.pdf",directory,id);
+    OK(exr_fixed_open(path,NULL,&doc,&error));
+    compare_rows(doc,page,320,cases[i].alpha,0);
+    if(id==0 || id==12) {
+      /* A completely empty row at 320 pixels gains a partial edge at 640. */
+      compare_rows(doc,zoom,640,0,1);
+      radial_limits(doc,page);
+    }
+    if(id==12) {
+      /* Both ends of the row miss the disk but its interior intersects. */
+      const double centered[6]={400,0,0,-400,160,6560};
+      compare_rows(doc,centered,320,255,1);
+    }
+    exr_fixed_free(doc);
+  }
 }
 static void radial_transforms(void) {
   static const double transforms[][6]={
@@ -180,6 +207,7 @@ static void radial_transforms(void) {
 int main(int argc,char **argv) {
   exr_bitmap page;
   CHECK(argc==2); directory=argv[1];domains();geometry();functions();extents();
+  exterior_rows();
   page=render("shading-axial.pdf");
   near(&page,0,8,247,0,8,3,"axial left");
   near(&page,8,8,120,0,135,3,"axial middle");

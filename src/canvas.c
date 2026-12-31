@@ -1851,6 +1851,39 @@ static double gradient_threshold(unsigned x,unsigned y) {
   unsigned rank=((a&1)<<5)|((x&1)<<4)|((a&2)<<2)|((x&2)<<1)|((a&4)>>1)|((x&4)>>2);
   return (rank+.5)/64;
 }
+/* Prove that every quarter-pixel tap is beyond the same endpoint.
+   For horizontal or vertical axes test only the varying coordinate.
+   For concentric circles one separating coordinate puts the entire
+   footprint outside both disks, including the segment between corners. */
+static int gradient_exterior(const exr_shading_paint_source *s,const double inv[6],
+                             double x0,double x1,double y0) {
+  const double *p=s->coords;
+  double r;
+  if(s->type==2) {
+    if(s->axial_scale>1e54 || (p[0]!=p[2] && p[1]!=p[3])) return 0;
+    r=fabs(p[2]-p[0])+fabs(p[3]-p[1]);
+  } else if(s->type==3 && p[0]==p[3] && p[1]==p[4]) {
+    r=fmax(p[2],p[5]);
+    if(fabs(p[5]-p[2])<.25*r) return 0;
+  } else return 0;
+  if(!(r>=1e-50 && r<=1e50)) return 0;
+  /* Bound both coordinates even when only one separates. The affine
+     sums and normalized differences each round fewer than 16 operations
+     on terms bounded by 4097*r in source units (error below 1e-10*r).
+     Outside the larger disk the discriminant adds like-signed terms,
+     and the radius change is at least r/4. Leave 1e-6*r for both the
+     projection and the stable root tests, including fused rounding. */
+  int outside=0;
+  for(unsigned k=0;k<2;k++) {
+    double a=inv[k]*x0,b=inv[k]*x1,c=inv[k+2]*y0,d=inv[k+2]*(y0+.5);
+    if(fmax(fabs(a),fabs(b))+fmax(fabs(c),fabs(d))+fabs(inv[k+4])+fabs(p[k])>4096*r) return 0;
+    if(s->type==2 && p[k]==p[k+2]) continue;
+    double lo=fmin(a,b)+fmin(c,d)+inv[k+4]-p[k];
+    double hi=fmax(a,b)+fmax(c,d)+inv[k+4]-p[k];
+    if(lo>1.000001*r || hi< -1.000001*r) outside=1;
+  }
+  return outside;
+}
 static uint32_t paint_rgb(const double colors[4],double threshold) {
   uint32_t color=0;
   for(unsigned k=0;k<3;k++) color|=(uint32_t)fmin(255,floor(colors[k]*255+threshold))<<(24-8*k);
@@ -2312,6 +2345,18 @@ exr_status exr_canvas_paint_axis(exr_canvas *c,const exr_paint_source *input,con
           } else if(hits) {
             double a=hits*.25;
             exr_pixel_object(&c->bitmap,(int)x,(int)y,paint_rgb(colors,threshold[x&phase_mask]),a,a,c->blend,NULL);
+          }
+          /* The first pixel has used the ordinary sampler and rounding.
+             The fast-path budget check covered the entire span. */
+          if(x==first && last-first>=8 && !clip_row && !phase_mask && !steps.enabled &&
+             (hits==0 || hits==4) && gradient_exterior(axial,inv,(double)x+c->offset_x+.25,
+               (double)last+c->offset_x-.25,(double)y+c->offset_y+.25)) {
+            if(hits) {
+              unsigned char *p=c->bitmap.pixels+(size_t)y*c->bitmap.stride+4*x;
+              for(unsigned i=1;i<last-first;i++) memcpy(p+4*i,p,4);
+            }
+            axial->work->used+=(size_t)(last-first-1)*sample_cost;
+            break;
           }
           continue;
         }
