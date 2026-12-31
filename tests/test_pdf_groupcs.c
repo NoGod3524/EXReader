@@ -183,11 +183,19 @@ static void cmyk_soft_masks(void) {
     snprintf(row,sizeof(row),"trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n",xref);APPEND(row);
 #undef APPEND
     OK(exr_fixed_open_memory(EXR_PDF,pdf,used,NULL,&document,&error));options.channels=4;
-    if(scenario==4 || scenario==5 || scenario==7) CHECK(exr_fixed_render(document,0,1,&options,&bitmap,&error)==(scenario==4 ? EXR_UNSUPPORTED : EXR_FORMAT) && !bitmap.pixels);
+    if(scenario==5 || scenario==7) CHECK(exr_fixed_render(document,0,1,&options,&bitmap,&error)==EXR_FORMAT && !bitmap.pixels);
     else {
       const unsigned char *p;
       OK(exr_fixed_render(document,0,1,&options,&bitmap,&error));p=bitmap.pixels+8*bitmap.stride+8*4;
-      if(scenario) {
+      if(scenario==4) {
+        /* CMYK paint in a CalRGB mask converts before display RGB compositing. */
+        unsigned cyan[3],magenta[3];
+        const double weight[3]={.3,.59,.11};
+        cmyk_reference((const double[4]){1,0,0,0},cyan);
+        cmyk_reference((const double[4]){0,1,0,0},magenta);
+        expected=0;
+        for(k=0;k<3;k++) expected+=weight[k]*(cyan[k]*a*(1-a)+magenta[k]*a)/255;
+      } else if(scenario) {
         const double source[4]={scenario==8 ? 0 : a*(1-a)/total,scenario==8 ? 1 : a/total,0,0};
         const double back[4]={scenario==3 ? 1 : 0,0,0,(scenario==1 || scenario>=6) ? 1 : 0};
         double inks[4];

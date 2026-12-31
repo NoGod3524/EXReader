@@ -601,7 +601,7 @@ static int line_parameter(content_reader *r,const char *name,double value) {
   }
   return 1;
 }
-static exr_status group_space(exr_pdf_file *file,uint32_t group,int page,unsigned parent_space,int *present,exr_error *e) {
+static exr_status group_space(exr_pdf_file *file,uint32_t group,int page,unsigned parent_space,int *present,double *backdrop,exr_error *e) {
   uint32_t id;const exr_pdf_value *v;int isolated=0,knockout=0;exr_status status;const char *keys[]={"I","K"};size_t i;
   *present=0;status=resolved(file,group,&group,e);if(status!=EXR_OK) return status;
   v=exr_pdf_value_at(file,group);if(!v || v->kind==EXR_PDF_NULL) return EXR_OK;
@@ -623,13 +623,18 @@ static exr_status group_space(exr_pdf_file *file,uint32_t group,int page,unsigne
      v && v->kind==EXR_PDF_ARRAY) {
     uint32_t family;
     if(resolved(file,v->first,&family,e)!=EXR_OK) return e->code;
-    if(name_is(file,family,"ICCBased")) {
+    int calibrated=page==EXR_PDF_GROUP_MASK_CONTEXT && name_is(file,family,"CalRGB");
+    if(calibrated || name_is(file,family,"ICCBased")) {
       exr_pdf_colorspace *model=NULL;
       if(exr_pdf_colorspace_open(file,id,file,EXR_PDF_NONE,NULL,&model,e)!=EXR_OK) return e->code;
       unsigned components=exr_pdf_colorspace_components(model);
+      /* The mask painter already converts its sources to display RGB. Only
+         BC is specified directly in the group's calibrated coordinates. */
+      if(calibrated && backdrop) status=exr_pdf_colorspace_rgb(model,backdrop,backdrop,e);
       exr_pdf_colorspace_free(model);
+      if(status!=EXR_OK) return status;
       if(components==3) {
-        *present=(inherit_rgb ? EXR_PDF_GROUP_NONISOLATED : EXR_PDF_GROUP_ISOLATED)|
+        *present=(inherit_rgb || (calibrated && !isolated) ? EXR_PDF_GROUP_NONISOLATED : EXR_PDF_GROUP_ISOLATED)|
           EXR_PDF_GROUP_RGB|(knockout ? EXR_PDF_GROUP_KNOCKOUT : 0);
         return EXR_OK;
       }
@@ -676,7 +681,10 @@ static exr_status group_space(exr_pdf_file *file,uint32_t group,int page,unsigne
   return EXR_OK;
 }
 exr_status exr_pdf_group_rgb(exr_pdf_file *file,uint32_t group,int page,int *present,exr_error *e) {
-  return group_space(file,group,page,0,present,e);
+  return group_space(file,group,page,0,present,NULL,e);
+}
+exr_status exr_pdf_mask_group(exr_pdf_file *file,uint32_t group,int *flags,double *backdrop,exr_error *e) {
+  return group_space(file,group,EXR_PDF_GROUP_MASK_CONTEXT,0,flags,backdrop,e);
 }
 static int blend_name(exr_pdf_file *file,uint32_t id,exr_blend_mode *mode) {
   static const char *names[]={"Normal","Multiply","Screen","Overlay","Darken","Lighten","ColorDodge","ColorBurn",
@@ -783,8 +791,8 @@ static exr_status apply_ext_state(content_reader *r,uint32_t dictionary,exr_erro
   if(id!=EXR_PDF_NONE && exr_pdf_value_at(r->file,id)->kind!=EXR_PDF_NULL) {
     if(name_is(r->file,id,"None")) r->state.paint.smask=EXR_PDF_NONE;
     else {
-      int kind;
-      if(exr_pdf_soft_mask_kind(r->file,id,&kind,error)!=EXR_OK) return error->code;
+      exr_pdf_soft_mask mask;
+      if(exr_pdf_soft_mask_parse(r->file,id,&mask,error)!=EXR_OK) return error->code;
       r->state.paint.smask=id;memcpy(r->state.paint.smask_matrix,r->state.ctm,sizeof(r->state.paint.smask_matrix));
     }
   }
@@ -1286,7 +1294,7 @@ static exr_status form(content_reader *r,uint32_t id,exr_error *error) {
   if(r->graphics) {
     if(resolved(r->file,exr_pdf_get(r->file,id,"Group"),&value,error)!=EXR_OK) return error->code;
     if(group_space(r->file,value,0,r->callbacks.image_space ?
-       r->callbacks.image_space(r->context) : 0,&layer,error)!=EXR_OK) return error->code;
+       r->callbacks.image_space(r->context) : 0,&layer,NULL,error)!=EXR_OK) return error->code;
   }
   if(resolved(r->file,exr_pdf_get(r->file,id,"Resources"),&value,error)!=EXR_OK) return error->code;
   if(value!=EXR_PDF_NONE && exr_pdf_value_at(r->file,value)->kind!=EXR_PDF_NULL) {

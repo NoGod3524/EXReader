@@ -374,7 +374,14 @@ typedef struct {
   const int *image_cover; /* Borrowed device pixel rectangle, for native image callbacks only. */
   double page[2]; /* Translation of matrix on the whole page. Tracked only for callbacks.page. */
 } exr_pdf_paint_state;
-exr_status exr_pdf_soft_mask_kind(exr_pdf_file *file,uint32_t mask,int *kind,exr_error *error);
+typedef struct {
+  uint32_t form;
+  int kind,group; /* Alpha (0) or Luminosity (1), and validated group flags. */
+  unsigned count;
+  double backdrop[4];
+} exr_pdf_soft_mask;
+exr_status exr_pdf_soft_mask_parse(exr_pdf_file *file,uint32_t mask,exr_pdf_soft_mask *out,exr_error *error);
+exr_status exr_pdf_mask_group(exr_pdf_file *file,uint32_t group,int *flags,double *backdrop,exr_error *error);
 exr_status exr_pdf_soft_mask_build(exr_pdf_file *file,uint32_t mask,const double set_matrix[6],
   unsigned width,unsigned height,unsigned char **out,exr_raster_work *work,size_t layer_budget,size_t *active_mask_bytes,const exr_control *control,exr_error *error);
 typedef struct {

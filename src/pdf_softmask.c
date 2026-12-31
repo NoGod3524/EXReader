@@ -541,14 +541,14 @@ static exr_status build_mask(exr_pdf_file *file, uint32_t mask, const double set
                                    unsigned width, unsigned height, unsigned char **out,
                                    exr_raster_work *work,size_t layer_budget,size_t *active_mask_bytes, const exr_control *control, exr_error *e) {
   uint32_t form, id, resources = EXR_PDF_NONE; const unsigned char *data = NULL; size_t size = 0, i; exr_raster_work local_work={0};
-  double matrix[6], local[6], box[4], bc[4] = {0, 0, 0, 0},bc_cmyk[4]; unsigned char *pixels = NULL, *result = NULL;
-  const exr_pdf_value *v; int kind = 0, count = 0; exr_bitmap bitmap = {0}; exr_pdf_raster_config config = {0}; exr_status status;
+  double matrix[6], local[6], box[4], bc[4] = {0, 0, 0, 0}; unsigned char *pixels = NULL, *result = NULL;
+  const exr_pdf_value *v; exr_pdf_soft_mask info; int kind; exr_bitmap bitmap = {0}; exr_pdf_raster_config config = {0}; exr_status status;
   exr_pdf_function *function=NULL;size_t sample_cost;int group;
   *out = NULL;
   if(!work) work=&local_work;
-  status = exr_pdf_soft_mask_kind(file, mask, &kind, e); if (status != EXR_OK) return status;
+  status = exr_pdf_soft_mask_parse(file, mask, &info, e); if (status != EXR_OK) return status;
+  kind = info.kind; group = info.group; form = info.form;
   if (exr_pdf_resolve(file, mask, &mask, e) != EXR_OK) return e->code;
-  if (exr_pdf_resolve(file, exr_pdf_get(file, mask, "G"), &form, e) != EXR_OK) return e->code;
   if (exr_pdf_stream_data(file, form, &data, &size, e) != EXR_OK) return e->code;
   if (exr_pdf_resolve(file, exr_pdf_get(file, form, "BBox"), &id, e) != EXR_OK) return e->code;
   if (!numbers(file, id, box, 4)) return fail(e, EXR_FORMAT, "Invalid PDF soft mask bounding box");
@@ -560,24 +560,14 @@ static exr_status build_mask(exr_pdf_file *file, uint32_t mask, const double set
   multiply(set_matrix, local, matrix);
   if (exr_pdf_resolve(file, exr_pdf_get(file, form, "Resources"), &resources, e) != EXR_OK) return e->code;
   if (resources == EXR_PDF_NONE || exr_pdf_value_at(file, resources)->kind == EXR_PDF_NULL) resources = EXR_PDF_NONE;
-  if(exr_pdf_resolve(file,exr_pdf_get(file,form,"Group"),&id,e)!=EXR_OK) return e->code;
-  status=exr_pdf_group_rgb(file,id,EXR_PDF_GROUP_MASK_CONTEXT,&group,e);if(status!=EXR_OK) return status;
   config.group_present=1;
   config.group_flags=exr_pdf_group_flags(group);
   if (kind) {
-    double tmp[4]={0};
-    /* ISO 32000-1 table 144: BC defaults to the space's initial black. */
-    if(group&EXR_PDF_GROUP_CMYK) { count=4;tmp[3]=1; }
-    if (exr_pdf_resolve(file, exr_pdf_get(file, mask, "BC"), &id, e) != EXR_OK) return e->code;
-    if (id != EXR_PDF_NONE && exr_pdf_value_at(file, id)->kind != EXR_PDF_NULL) {
-      count=0;
-      v = exr_pdf_value_at(file, id);
-      { uint32_t at = v->first; while (at != EXR_PDF_NONE && count < 4) { uint32_t value; if (exr_pdf_resolve(file, at, &value, e) != EXR_OK || !number(file, value, &tmp[count])) return fail(e, EXR_FORMAT, "Invalid PDF soft mask backdrop"); count++; at = exr_pdf_value_at(file, at)->next; } }
-    }
-    for (int k=0;k<count;k++) tmp[k]=fmax(0,fmin(1,tmp[k]));
+    double *tmp=info.backdrop;
+    unsigned count=info.count;
     if (count == 1) { bc[0] = bc[1] = bc[2] = tmp[0]; }
     else if (count == 3) { bc[0] = tmp[0]; bc[1] = tmp[1]; bc[2] = tmp[2]; }
-    else if (count == 4 && (group&EXR_PDF_GROUP_CMYK)) { memcpy(bc_cmyk,tmp,sizeof(bc_cmyk));config.background_cmyk=bc_cmyk; }
+    else if (count == 4 && (group&EXR_PDF_GROUP_CMYK)) { config.background_cmyk=tmp; }
     else if (count == 4) { exr_icc *profile=NULL;status=exr_icc_default_cmyk(control,&profile,e);if(status!=EXR_OK) return status;exr_device_cmyk_rgb(profile,tmp,bc,1);status=exr_icc_deferred_status(profile,e);exr_icc_free(profile);if(status!=EXR_OK) return status; }
   }
   config.width = width; config.height = height; config.channels = 4; config.background = 0;

@@ -334,6 +334,50 @@ static void soft_masks(void) {
 }
 
 
+static void calibrated_masks(void) {
+  /* Device paints in a calibrated group are already in display RGB. */
+  page("","/M gs 1 0 0 rg 0 0 200 120 re f",MASK_RES,"","");
+  object(5,"<< /S /Luminosity /G 6 0 R >>");
+  stream(6,"/BBox [0 0 200 120] /Group << /S /Transparency /I true "
+           "/CS [/CalRGB << /WhitePoint [.95047 1 1.08883] >>] >>",
+         "1 1 1 rg 0 0 60 120 re f 0 0 0 rg 60 0 60 120 re f 0 1 0 rg 120 0 80 120 re f");
+  exr_bitmap b=render_page(1,1);
+  near_color(&b,30,60,0xff0000,0);
+  near_color(&b,90,60,0xffffff,0);
+  near_color(&b,150,60,0xff6969,1);
+  exr_bitmap_free(&b);
+
+  /* The sRGB primary matrix and Gamma [2 1 1] give linear grey .25 for
+     [.5 .25 .25]. Its sRGB value is 137/255. Exercise both the backdrop
+     and calibrated paint, followed by the mask's own inversion. */
+  page("",MASK_PAINT,MASK_RES,"","");
+  object(5,"<< /S /Luminosity /G 6 0 R /BC [.5 .25 .25] /TR " INVERT " >>");
+  stream(6,"/BBox [0 0 120 120] /Group << /S /Transparency /CS 7 0 R >> "
+           "/Resources << /ColorSpace << /C 7 0 R >> >>",
+         "/C cs .5 .25 .25 sc 0 0 60 120 re f .25 g 60 0 60 120 re f");
+  object(7,"[/CalRGB << /WhitePoint [.95047 1 1.08883] /Gamma [2 1 1] "
+           "/Matrix [.4124564 .2126729 .0193339 .3575761 .7151522 .1191920 .1804375 .0721750 .9503041] >>]");
+  b=render_page(1,1);
+  near_color(&b,30,60,0x898989,1);
+  near_color(&b,90,60,0x404040,1);
+  near_color(&b,150,60,0x898989,1);
+  exr_bitmap_free(&b);
+
+  static const char *invalid[]={
+    "[/CalRGB << /WhitePoint [1 0 1] >>]",
+    "[/CalRGB << /WhitePoint [1 1 1] /Gamma [1 0 1] >>]",
+    "[/CalRGB << /WhitePoint [1 1 1] /Matrix [1 0 0] >>]",
+    "[/CalRGB << /WhitePoint [1 1 1] >>]"
+  };
+  for(unsigned i=0;i<sizeof(invalid)/sizeof(*invalid);i++) {
+    page("",MASK_PAINT,MASK_RES,"","");
+    object(5,i==3 ? "<< /S /Luminosity /G 6 0 R /BC [.5] >>" : "<< /S /Luminosity /G 6 0 R >>");
+    stream(6,MASK_FORM "/Group << /S /Transparency /I true /CS 7 0 R >>","");
+    object(7,invalid[i]);
+    reject(EXR_FORMAT);
+  }
+}
+
 #define TILES "/Pattern << /P 5 0 R >>"
 #define COLORED "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 "
 #define FILL_PATTERN "/Pattern cs /P scn 0 0 200 120 re f"
@@ -633,6 +677,7 @@ int main(void) {
   shading_geometry();
   tiles();shading_patterns();
   soft_masks();
+  calibrated_masks();
   masked_tiles();
   printf("%u PDF synthesis and graphics checks passed\n",checks);
   return 0;
