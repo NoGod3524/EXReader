@@ -303,6 +303,95 @@ impl Outline {
         self.negative_control = false;
     }
 
+    /// Loads TrueType 26.6 points and flags directly without an f32 path
+    /// round-trip or midpoint expansion/compaction.
+    pub(super) fn load_glyf(
+        &mut self,
+        points: &[skrifa::raw::types::Point<skrifa::raw::types::F26Dot6>],
+        flags: &[PointFlags],
+        contours: &[u16],
+    ) -> bool {
+        self.clear();
+        if flags.len() != points.len()
+            || contours.last().map_or(0, |&end| usize::from(end) + 1) != points.len()
+            || contours.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return false;
+        }
+        self.nodes.reserve(points.len());
+        self.contours.reserve(contours.len());
+        let mut base = 0usize;
+        for &end in contours {
+            let end = usize::from(end);
+            let start = self.nodes.len();
+            for (pt, &flag) in points[base..=end].iter().zip(&flags[base..=end]) {
+                let kind = Kind::from(flag);
+                let x = i64::from(pt.x.to_bits());
+                let y = i64::from(pt.y.to_bits());
+                if kind == Kind::Conic {
+                    self.conics = true;
+                    self.negative_control |= x < 0 || y < 0;
+                }
+                self.nodes.push(Node { at: [x, y], kind });
+            }
+            self.contours.push(start..self.nodes.len());
+            base = end + 1;
+        }
+        self.start = self.nodes.len();
+        true
+    }
+
+    /// Compares finalized contour geometry node-by-node in 26.6 coordinates.
+    pub(super) fn same_geometry(&self, other: &Self) -> bool {
+        self.contours == other.contours
+            && self.nodes.len() == other.nodes.len()
+            && self
+                .nodes
+                .iter()
+                .zip(&other.nodes)
+                .all(|(a, b)| a.at == b.at && a.kind == b.kind)
+    }
+
+    /// An intervening serif needs three nearby edges. Fitting may put two
+    /// or even all three on the same grid line. Keep coincident runs and
+    /// leave overlap and segment ownership to the original hint plan.
+    pub(super) fn has_close_runs(&self) -> bool {
+        const LIMIT: usize = 64;
+        const FLAT_TOL: i64 = 16;
+        // FreeType checks a 1.5 px gap before fitting. Allow another pixel
+        // for the two endpoints rounding in opposite directions.
+        const SPAN: i64 = 96 + 64;
+        for axis in 0..2 {
+            let mut runs = [0; LIMIT];
+            let mut count = 0;
+            for range in &self.contours {
+                let pts = &self.nodes[range.clone()];
+                if pts.len() < 2 {
+                    continue;
+                }
+                let mut a = pts[pts.len() - 1].at;
+                for node in pts {
+                    let b = node.at;
+                    if (a[axis] - b[axis]).abs() <= FLAT_TOL && a[1 - axis] != b[1 - axis] {
+                        if count == LIMIT {
+                            return true;
+                        }
+                        runs[count] = a[axis].midpoint(b[axis]);
+                        count += 1;
+                    }
+                    a = b;
+                }
+            }
+            if count >= 3 {
+                runs[..count].sort_unstable();
+                if runs[..count].windows(3).any(|r| r[2] - r[0] <= SPAN) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     #[inline]
     fn push(&mut self, kind: Kind, x: f32, y: f32) {
         if kind == Kind::Conic {
@@ -826,6 +915,28 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../bindings/assets/NotoSans-Regular.ttf");
         FontSet::open(path).unwrap()
+    }
+
+    #[test]
+    fn coincident_runs_reach_the_serif_check() {
+        let mut outline = Outline::default();
+        // The two horizontal edges coinciding after grid fitting can still
+        // be distinct in the auto-hinter's unrounded edge list.
+        outline.move_to(0., 0.);
+        outline.line_to(6., 0.);
+        outline.line_to(6., 1.);
+        outline.line_to(3., 1.);
+        outline.line_to(1., 1.);
+        outline.close();
+        assert!(outline.has_close_runs());
+
+        outline.clear();
+        outline.move_to(0., 0.);
+        outline.line_to(6., 0.);
+        outline.line_to(6., 4.);
+        outline.line_to(0., 4.);
+        outline.close();
+        assert!(!outline.has_close_runs());
     }
 
     #[test]

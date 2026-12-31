@@ -114,6 +114,21 @@ impl Doc {
     fn draw(&self, matrix: *const f64, sink: &exr_draw_sink_ex) -> Result<(), Failure> {
         self.draw_controlled(matrix, sink, null())
     }
+    fn replay(&self, w: u32, h: u32, scale: f64, background: u32) -> Pixels {
+        let canvas = Canvas::new(w, h, background);
+        let mut view = exr_viewport::default();
+        let (mut n, mut e) = (0, exr_error::default());
+        // SAFETY: the page list lives as long as the document.
+        unsafe {
+            let pages = exr_fixed_pages(self.0, &mut n);
+            assert!(n > 0 && !pages.is_null());
+            let code = exr_viewport_create(&(*pages).geometry, scale, &mut view, &mut e);
+            result(code, &e).unwrap();
+        }
+        let sink = canvas.sink(size_of::<exr_draw_sink_ex>());
+        self.draw(view.matrix.as_ptr(), &sink).unwrap();
+        canvas.take().unwrap()
+    }
     fn draw_controlled(
         &self,
         matrix: *const f64,
@@ -465,18 +480,7 @@ fn blend_references_match_and_replay_through_a_canvas() {
                 let p = if background == 0 { premultiplied(p) } else { p };
                 near(p, want, 3, &format!("{name} {label} {x},{y}"));
             }
-            let canvas = Canvas::new(w, h, background);
-            let mut view = exr_viewport::default();
-            let (mut n, mut e) = (0, exr_error::default());
-            // SAFETY: the page list lives as long as the document.
-            unsafe {
-                let pages = exr_fixed_pages(doc.0, &mut n);
-                let code = exr_viewport_create(&(*pages).geometry, 1., &mut view, &mut e);
-                result(code, &e).unwrap();
-            }
-            let sink = canvas.sink(size_of::<exr_draw_sink_ex>());
-            doc.draw(view.matrix.as_ptr(), &sink).unwrap();
-            let replay = canvas.take().unwrap();
+            let replay = doc.replay(w, h, 1., background);
             assert_eq!(replay.0.stride, page.0.stride);
             let worst = replay
                 .bytes()
@@ -490,6 +494,27 @@ fn blend_references_match_and_replay_through_a_canvas() {
         }
     }
     assert!(differences.is_empty(), "{differences:?}");
+}
+
+#[test]
+fn compound_preview_replay_preserves_fractional_edges_under_clear_strokes() {
+    let doc = Doc::open("pdf-blend/compound.pdf");
+    for background in [WHITE, 0] {
+        let options = exr_fixed_render_options {
+            channels: 4,
+            background,
+            ..Default::default()
+        };
+        let page = doc.render_with(0, 0.75, options).unwrap();
+        assert_eq!((page.0.width, page.0.height), (192, 36));
+        let replay = doc.replay(192, 36, 0.75, background);
+        assert_eq!(replay.0.stride, page.0.stride);
+        for y in 0..36 {
+            for x in 0..192 {
+                assert_eq!(replay.at(x, y), page.at(x, y), "{background:#x} ({x},{y})");
+            }
+        }
+    }
 }
 
 #[test]

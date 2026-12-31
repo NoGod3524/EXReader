@@ -234,16 +234,39 @@ entropy data and a known number of missing bits. The decoder rejects
 restart sequences on this path, polls for cancellation and preserves
 the input and bitmap budgets.
 
+### Compound fill and stroke
+
+The RGBA renderer blends fill and stroke against the same backdrop. The
+stroke replaces the covered portion of the fill. The clip and soft mask
+apply once to the combined result. A transparent component leaves the other
+visible. In a knockout group a fully transparent pair retains its shape.
+
+The `blend_rounding` tests check the reference RGBA frames at 0.75 scale
+for `pdf-blend/compound.pdf` and `pdf-blend/primitives.pdf`. Separate
+pixel checks identify changes at stroke corners and glyph edges. The
+`pdf_draw_abi` tests replay the drawing commands on a canvas and compare
+the result with direct rendering. Both white and transparent backgrounds
+are covered at full size and at 0.75 scale for the compound path.
+
+For a substitute font, a vector canvas preserves fractional edges using
+ordinary path coverage. Raster output can use the glyph scan converter
+when the fast text mask is unavailable. The `times_substitute` regression
+checks coverage at two edges and compares the tile with the same crop
+of the full page.
+
 ### Windows x64 release comparison
 
-Against native `exreader.dll` (`09b150a17e30`), Rust `exreader_abi.dll`
-(`80e2aa977217`) passed `compare_pdf.py` across all 1,058 repository PDF
-fixtures with zero hard mismatches:
+The Windows x64 release DLLs were built with ICC support. The SHA-256
+prefixes were `0a82a8e044bc` for native `exreader.dll` and `4c57a8e025d2`
+for Rust `exreader_abi.dll`. In `compare_pdf.py` the engines agreed on all
+1,058 fixtures, including the 192-pixel previews of `pdf-blend/compound.pdf`
+and `pdf-blend/primitives.pdf`.
 
-- `extent=1024` (first page): `825/825` bit-exact (`0` pixel diffs), `233`
-  `agreed_non_renderable`.
-- `extent=1024 --all-pages`: `1,184/1,184` bit-exact across `1,430` page cases
-  (`0` pixel diffs), `246` `agreed_non_renderable`.
-- `extent=192` (first page): `823/825` bit-exact (`824` `peak<=1`, `2` tiny
-  blend differences on `pdf-blend/compound.pdf` peak `1` and
-  `pdf-blend/primitives.pdf` peak `2`), `233` `agreed_non_renderable`.
+| Selection | Cases | Identical RGBA images | Matching rejections | Changed pixels |
+| --- | ---: | ---: | ---: | ---: |
+| First page, extent 192 | 1,058 | 825 | 233 | 0 |
+| First page, extent 1024 | 1,058 | 825 | 233 | 0 |
+| All pages, extent 1024 | 1,430 | 1,184 | 246 | 0 |
+
+Each row is a separate run. A matching rejection means the two engines
+returned the same status at the same stage of opening or rendering.

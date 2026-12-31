@@ -23,7 +23,9 @@ This note documents the behavior and verification results for the text segmentat
     - Validates `GDEF` `ItemVariationStore`, `GSUB`/`GPOS` `FeatureVariations`, and GPOS `VariationIndex` references (`EXR_FONT` on malformed offsets, out-of-range axes/indices, or inverted ranges).
     - Compacts out `FeatureVariationRecord` entries containing unknown `Condition` formats (`!= 1`) so later matching records take effect per OpenType specification, and bakes matched `FeatureTableSubstitution` records when all variation coordinates are at default (`0`) so `NULL` ConditionSets apply unconditionally.
   - The interpreter prepares TrueType control values at full 16.16 scale before grid fitting. Its bounded correction applies only to entries whose 26.6 result would differ after truncating the scale. The size probe and the outline renderer use the same preparation. Tests cover the Noto Sans dash at 17.5 px and variable-font control values.
-  - A TrueType variable face can carry more precision after `fvar` and `avar` mapping than the scaler's 2.14 location represents. For eligible shared peaks the renderer compares glyph points at both precisions, including the four phantom points. A corrected hinted draw requires agreement with the full 16.16 input before the program runs. Layout and the program's own axis coordinates remain unchanged. Glyphs whose points already agree skip the extra interpreter.
+  - For a variable TrueType face with one non-default axis, the renderer can supply 16.16 shared-tuple weights directly to the outline loader. This preserves the precision of the `fvar` and `avar` mapping. Layout and the program's own 2.14 coordinates stay unchanged. A glyph that cannot take the direct path can still use the regular scaler.
+  - Diagonal projection and freedom vectors use the FreeType 2.15 movement calculation. The renderer inspects font programs and individual glyphs, including components. The interpreter shares setup by face and size. Each glyph gets a work limit covering instructions, skipped code and operations across many points.
+  - Automatic fitting checks nearby serif edges against intervening edges. The correction applies only when replaying the original hint plan reproduces the drawn outline. `compare_glyphs.py --font-dir` selects affected glyphs by Unicode, including Cyrillic К in Haettenschweiler and Latin M in SimSun ExtG.
   - The default feature cache and edit pager are exercised separately. The layout tests also cover reuse across edits to a line containing reordered marks.
   - **Cache statistics (`exr_font_cache_stats_get`)**: Preserves `struct_size` when validating and rejecting null font handles so subsequent calls with the same struct succeed.
 
@@ -85,11 +87,14 @@ The timing tool discards one warm-up, then alternates the library order. With `-
 
 ### Windows x64 release comparison
 
-The native SDK at `f535a8022` and its Rust port used the same font files.
-The SHA-256 prefixes of the two DLLs were `09b150a17e30` and `80e2aa977217`.
-All 164 unmodified C clients built with MSVC. All 249 scenarios passed against
-Rust, including `test_wp7_scripts`, `test_shaping`, `test_font_color_v1` and the
-hyphenation and vertical layout clients.
+The native SDK built at `a371a019e` and the Rust port used the same font files.
+The SHA-256 prefixes of the two DLLs were `0a82a8e044bc` and `4c57a8e025d2`.
+MSVC built all 164 unmodified C clients and all 249 scenarios passed,
+including `test_wp7_scripts`, `test_shaping`, `test_font_color_v1`,
+hyphenation and vertical layout. On a loaded machine an earlier run
+exceeded the incremental reflow time limit. With less CPU contention,
+the slowest edit across the 200- and 1,000-paragraph cases took 3.96%
+of a full layout, below the 10% limit.
 
 | Check | Matches | Matching rejections |
 | --- | ---: | ---: |
@@ -97,7 +102,7 @@ hyphenation and vertical layout clients.
 | Shaping with bundled and Windows fonts | 32,168 | 0 |
 | Second shaping run with 1,500 samples | 76,718 | 0 |
 | Positioned glyphs with bundled fonts | 3,346 | 322 |
-| Positioned glyphs with bundled and Windows fonts | 16,783 | 322 |
+| Positioned glyphs with bundled and Windows fonts | 17,083 | 322 |
 
 Read each row independently. The Windows runs include the bundled cases.
 Neither local shaping run skipped a font. For the second run add
@@ -111,24 +116,47 @@ monochrome or COLR v0 outlines inside color faces such as `seguiemj.ttf`),
 matching native `src/raster.c`, while CSS reflow layout continues to mask those
 flags against the chosen face's native style via `synthetic_style`.
 
-On a broader audit of 351 locally installed Windows `.ttf`/`.otf`/`.ttc` faces:
+An additional Windows sweep sampled 385 faces from 362 local font files.
+Both engines rejected the same ten faces at setup. For each remaining face
+the sweep selected glyphs from 15 short shaping samples, then compared
+five size, style and placement combinations. All 20,620 glyph images
+matched. The previous Rust build had 32 differing images in this sample.
+A separate sweep with extra sizes and styles for the ten affected faces
+went from 179 differences to zero in 3,317 comparisons.
 
-- **Preserved Rust-only successes**: `monbaiti.ttf` (Mongolian Baiti) shapes
-  and renders cleanly in Rust where native `exreader.dll` returns `EXR_FONT`
-  (`Invalid or unsupported OpenType data`).
-- **Remaining upstream TrueType hinting differences**: 31 older installed
-  Windows TrueType faces (including `BERNHC.TTF` gid 36, `HATTEN.TTF` gid 580,
-  and `LFAXI.TTF` gid 68) show small pixel differences on hinted outlines due
-  to upstream `skrifa 0.50` vs FreeType 2.15.0 bytecode hinting on diagonal
-  vector instructions (`SDPVTL`/`SFVTL`/`SPVTL`), plus 1 glyph in
-  `SimsunExtG.ttf` autohinting at 14 px. Stripping `fpgm`/`prep` makes the
-  bytecode-hinted glyphs pixel-identical.
+The same sweep produced 5,547 matching shaping results and four matching
+errors. Rust retained 74 additional successes or improvements. In 59
+cases it recovered characters missing in the native output, including
+`Ȳ`, `ἄ` and `Ą`. In the other 15 cases Rust shaped the Mongolian Baiti
+samples for which the native engine returned `EXR_FONT`.
 
 On a first paint without callbacks the desktop renderer can prepare independent
 TrueType outlines in advance. It inspects up to 128 glyphs first. If at least
 three quarters of those glyphs are distinct, it can look ahead up to 768
-glyphs in that run. A separate cap limits the plans to 65,536 points. The
-painter still applies styling, clipping and coverage in the original order.
+glyphs in that run. A separate cap limits the plans to 65,536 points. Glyphs
+with diagonal vector programs, including those in components, stay on the
+serial path. The painter applies styling, clipping and coverage in the
+original order.
+
+### First and repeated paints
+
+With `--runs 11 --repeats 5`, the previous Rust DLL at `a371a019e`
+(`afa0223a2977`) and this build produced identical frames on all 24 text
+samples and 39 variable-font samples. Times are medians in milliseconds
+from one paired run on Windows x64. Each row uses a fresh layout.
+
+| Sample | Previous first | New first | Previous repeat | New repeat |
+| --- | ---: | ---: | ---: | ---: |
+| Sitka, weight 559, 64 distinct characters | 1.044 | 0.627 | 0.318 | 0.315 |
+| Sitka, weight 559, one character | 0.333 | 0.339 | 0.321 | 0.320 |
+| Latin, regular | 1.810 | 2.678 | 0.517 | 0.512 |
+
+In a separate comparison with native, the median Rust/native first-paint
+ratio was 0.88 across the 24 text samples and 1.08 across the 39 variable
+font samples. The corresponding repeat-paint ratios were 0.89 and 0.99.
+For regular Latin the Rust and native first-paint medians were 2.64 and
+1.30 ms respectively. For the 64-character Sitka case they were 0.64 and
+0.69 ms. Concurrent builds can substantially increase first-paint times.
 
 ## Layout regression coverage
 

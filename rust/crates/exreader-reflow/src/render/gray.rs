@@ -4,7 +4,7 @@
 //! hinted outlines for a single-channel surface.
 use super::coverage::{Outline, Tags};
 use skrifa::{
-    DrawMemory, GlyphId, HintEngine, ScalerFont,
+    DrawMemory, FontRef, GlyphId, HintEngine, ScalerFont,
     raw::{
         TableProvider,
         model::glyph::outline::DrawnMetrics,
@@ -17,7 +17,10 @@ use skrifa::{
         types::{F2Dot14, Fixed, MajorMinor, Point},
     },
 };
-use std::{cell::OnceCell, sync::Arc};
+use std::{
+    cell::{OnceCell, RefCell},
+    sync::Arc,
+};
 
 struct HintedPath {
     key: (usize, u32, u16),
@@ -34,6 +37,7 @@ struct Adjustment {
     exact: Fixed,
     other: Vec<F2Dot14>,
     scalars: Vec<Fixed>,
+    deltas: RefCell<Vec<Point<Fixed>>>,
     scaler: OnceCell<Option<ScalerFont>>,
 }
 
@@ -49,6 +53,32 @@ impl Adjustment {
         {
             return None;
         }
+        let (axis, exact, scalars) = Self::location(font, index, coords, &base.font().tables())?;
+        let original = coords[axis];
+        let mut other = coords.to_vec();
+        let step = if exact < original.to_fixed() { -1 } else { 1 };
+        other[axis] = F2Dot14::from_bits(original.to_bits().checked_add(step)?);
+        if other[axis] == F2Dot14::ZERO {
+            return None;
+        }
+        Some(Self {
+            axis,
+            exact,
+            other,
+            scalars,
+            deltas: RefCell::new(Vec::new()),
+            scaler: OnceCell::new(),
+        })
+    }
+
+    // The direct interpreter and the fallback scaler must agree on the
+    // exact location. Neither needs another scaler just to read the tables.
+    fn location<'a>(
+        font: &crate::text::FontSet,
+        index: usize,
+        coords: &[F2Dot14],
+        tables: &impl TableProvider<'a>,
+    ) -> Option<(usize, Fixed, Vec<Fixed>)> {
         let axes = font.axes(index).ok()?;
         let mut varied = axes
             .iter()
@@ -62,7 +92,6 @@ impl Adjustment {
         {
             return None;
         }
-        let tables = base.font().tables();
         if tables.varc().is_ok() || tables.gvar_extended().is_ok() {
             return None;
         }
@@ -89,12 +118,6 @@ impl Adjustment {
         {
             return None;
         }
-        let mut other = coords.to_vec();
-        let step = if exact < original.to_fixed() { -1 } else { 1 };
-        other[axis] = F2Dot14::from_bits(original.to_bits().checked_add(step)?);
-        if other[axis] == F2Dot14::ZERO {
-            return None;
-        }
         let gvar = tables.gvar().ok()?;
         let count = usize::from(gvar.shared_tuple_count());
         if count == 0 || count > 64 || usize::from(gvar.axis_count()) != axes.len() {
@@ -111,13 +134,7 @@ impl Adjustment {
                 *scalar = exact.abs();
             }
         }
-        Some(Self {
-            axis,
-            exact,
-            other,
-            scalars,
-            scaler: OnceCell::new(),
-        })
+        Some((axis, exact, scalars))
     }
 
     // A simple glyph's base coordinates, including the four metric
@@ -195,7 +212,9 @@ impl Adjustment {
             // Sparse interpolation must be checked by the full loader.
             return native.then_some(tables);
         }
-        let mut deltas = vec![Point::<Fixed>::default(); simple.num_points() + 4];
+        let mut deltas = self.deltas.borrow_mut();
+        deltas.clear();
+        deltas.resize(simple.num_points() + 4, Point::<Fixed>::default());
         tuple
             .accumulate_dense_deltas(&mut deltas, Fixed::ONE)
             .ok()?;
@@ -297,6 +316,10 @@ struct Instance {
     key: (usize, u32),
     scaler: Option<Arc<ScalerFont>>,
     adjustment: Option<Box<Adjustment>>,
+    interpreter: Option<Arc<super::tt_hint::TtInstance>>,
+    tt_scalars: Vec<Fixed>,
+    tt_always: bool,
+    coords: Vec<F2Dot14>,
 }
 
 #[derive(Default)]
@@ -305,6 +328,7 @@ pub(super) struct Gray {
     pen: Outline,
     tags: Tags,
     pending: Vec<HintedPath>,
+    tt_runner: super::tt_hint::TtRunner,
 }
 
 impl Gray {
@@ -317,7 +341,31 @@ impl Gray {
         {
             return pos;
         }
-        let scaler = font.scaler(index, size);
+        let coords: Vec<F2Dot14> = font
+            .normalized_coords(index)
+            .filter(|c| c.iter().any(|&v| v != 0))
+            .map(|c| c.iter().copied().map(F2Dot14::from_bits).collect())
+            .unwrap_or_default();
+        let mut tt_scalars = Vec::new();
+        let mut tt_instance = None;
+        if let Some(diagonal) = font.bytecode_vectors(index) {
+            if !coords.is_empty()
+                && let Ok(input) = font.source(index)
+                && let Ok(face) = FontRef::from_index(&input.data, input.collection_index())
+                && let Some((_, _, scalars)) = Adjustment::location(font, index, &coords, &face)
+            {
+                tt_scalars = scalars;
+            }
+            if diagonal || !tt_scalars.is_empty() {
+                tt_instance = font.tt_instance(index, size);
+            }
+        }
+        let tt_always = tt_instance.is_some();
+        let scaler = if tt_always {
+            None
+        } else {
+            font.scaler(index, size)
+        };
         let adjustment = scaler
             .as_ref()
             .and_then(|base| Adjustment::new(font, index, base))
@@ -328,6 +376,10 @@ impl Gray {
             key,
             scaler,
             adjustment,
+            interpreter: tt_instance,
+            tt_scalars,
+            tt_always,
+            coords,
         };
         while self.instances.iter().map(slots).sum::<usize>() + slots(&instance) > 4 {
             self.instances.remove(0);
@@ -351,10 +403,12 @@ impl Gray {
         use skrifa::raw::model::glyph::outline::OutlineGlyph;
 
         // Starting another thread costs more than fitting a short run.
-        // Count distinct programs, so repeated combining marks and other
-        // small alphabets stay on the ordinary cache path.
-        const PER_THREAD: usize = 16;
+        // Count distinct programs and outline points so small alphabets stay
+        // on the main thread while dense CJK pages amortize worker threads.
+        const PER_THREAD: usize = 32;
         const MIN_PROGRAMS: usize = 2 * PER_THREAD;
+        const POINTS_PER_THREAD: usize = 4_096;
+        const MIN_POINTS: usize = 2 * POINTS_PER_THREAD;
         const INITIAL: usize = 128;
         const LOOKAHEAD: usize = 768;
         let mut visible = glyphs.take(LOOKAHEAD).filter(|g| {
@@ -404,7 +458,7 @@ impl Gray {
             return;
         }
         let pos = self.instance(font, index, size);
-        if self.instances[pos].adjustment.is_some() {
+        if self.instances[pos].adjustment.is_some() || self.instances[pos].tt_always {
             return;
         }
         let Some(instance) = self.instances[pos].scaler.clone() else {
@@ -417,6 +471,7 @@ impl Gray {
         // paths retained until painting, independent of the surface budget.
         let outlines = instance.font().outline_glyphs();
         let mut remaining = 65_536;
+        let mut total_points = 0usize;
         ids.retain(|&id| {
             let Some(OutlineGlyph::Glyf(outline)) = outlines.get(GlyphId::from(id)) else {
                 return false;
@@ -425,14 +480,32 @@ impl Gray {
             if !plan.has_hinting || plan.num_points > remaining.min(256) {
                 return false;
             }
+            if let Some(Glyph::Simple(simple)) = &plan.glyph_data
+                && super::tt_hint::has_diagonal_vector_ops(simple.instructions())
+            {
+                return false;
+            }
+            // A component may use diagonal vectors even if the parent
+            // program does not. Keep it on the same path as serial paint.
+            if let Some(Glyph::Composite(_)) = &plan.glyph_data
+                && let Ok(input) = font.source(index)
+                && let Ok(face) = FontRef::from_index(&input.data, input.collection_index())
+                && super::tt_hint::TtRunner::glyph_uses_diagonal_vectors(&face, GlyphId::from(id))
+            {
+                return false;
+            }
             remaining -= plan.num_points;
+            total_points += plan.num_points as usize;
             true
         });
-        if ids.len() < MIN_PROGRAMS {
+        if ids.len() < MIN_PROGRAMS || total_points < MIN_POINTS {
             return;
         }
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        let workers = threads.min(ids.len() / PER_THREAD).min(4);
+        let workers = threads
+            .min(ids.len() / PER_THREAD)
+            .min(total_points / POINTS_PER_THREAD)
+            .min(4);
         if workers > 1 {
             self.prepare_paths(&instance, index, size, &ids, workers);
         }
@@ -502,9 +575,32 @@ impl Gray {
     ) -> Option<(&mut Outline, bool)> {
         let scale = size.to_bits();
         let pos = self.instance(font, index, size);
-        let entry = &mut self.instances[pos];
-        let instance = entry.scaler.as_ref()?;
         let glyph = GlyphId::from(gid);
+        let entry = &mut self.instances[pos];
+        if entry.tt_always {
+            if let Some(tt_inst) = entry.interpreter.as_ref()
+                && let Ok(input) = font.source(index)
+                && let Ok(face) = FontRef::from_index(&input.data, input.collection_index())
+                && let Some(overlap) = self.tt_runner.draw_direct(
+                    tt_inst,
+                    &face,
+                    &entry.coords,
+                    &entry.tt_scalars,
+                    glyph,
+                    &mut self.pen,
+                )
+            {
+                return Some((&mut self.pen, overlap));
+            }
+            // Unsupported programs fall back per glyph. Keep using the
+            // direct path for the rest of this face, even after a failure.
+            if entry.scaler.is_none() {
+                let base = font.scaler(index, size)?;
+                entry.adjustment = Adjustment::new(font, index, &base).map(Box::new);
+                entry.scaler = Some(base);
+            }
+        }
+        let instance = entry.scaler.as_ref()?;
         let overlap = if let Some(i) = self
             .pending
             .iter()
@@ -514,16 +610,73 @@ impl Gray {
             self.pen.use_path(path);
             overlap
         } else {
-            self.pen.clear();
-            let metrics = instance
-                .outline(glyph)?
-                .draw(DrawMemory::Scratch, &mut self.pen)
-                .ok()?;
-            if let Some(adjustment) = &entry.adjustment
-                && let Some(pen) = adjustment.adjusted(font, index, instance, glyph, metrics)
+            if !entry.tt_always
+                && entry.adjustment.is_none()
+                && instance.hint_engine() == Some(HintEngine::TrueType)
+                && instance.is_hinted()
+                && let Ok(input) = font.source(index)
+                && let Ok(face) = FontRef::from_index(&input.data, input.collection_index())
+                && super::tt_hint::TtRunner::glyph_uses_diagonal_vectors(&face, glyph)
             {
-                self.pen.use_path(pen);
+                if entry.interpreter.is_none() {
+                    entry.interpreter = font.tt_instance(index, size);
+                }
+                if let Some(tt_inst) = entry.interpreter.as_ref()
+                    && let Some(overlap) = self.tt_runner.draw_direct(
+                        tt_inst,
+                        &face,
+                        &entry.coords,
+                        &[],
+                        glyph,
+                        &mut self.pen,
+                    )
+                {
+                    return Some((&mut self.pen, overlap));
+                }
             }
+            self.pen.clear();
+            let metrics = if let Some(adjustment) = &entry.adjustment
+                && instance.hint_engine() == Some(HintEngine::Auto)
+                && adjustment.context(instance, glyph).is_some()
+                && let Some(other_scaler) = adjustment
+                    .scaler
+                    .get_or_init(|| {
+                        let other = instance
+                            .font()
+                            .instance_builder()
+                            .normalized_coords(adjustment.other.iter().copied())
+                            .build();
+                        Some(ScalerFont::hinted(
+                            other,
+                            instance.ppem()?,
+                            instance.hint_options()?,
+                        ))
+                    })
+                    .as_ref()
+                && other_scaler.hint_engine() == instance.hint_engine()
+                && other_scaler.is_hinted()
+            {
+                let m = other_scaler
+                    .outline(glyph)?
+                    .draw(DrawMemory::Scratch, &mut self.pen)
+                    .ok()?;
+                super::auto_serif::fix_false_serif(font, index, other_scaler, glyph, &mut self.pen);
+                m
+            } else {
+                let metrics = instance
+                    .outline(glyph)?
+                    .draw(DrawMemory::Scratch, &mut self.pen)
+                    .ok()?;
+                if let Some(adjustment) = &entry.adjustment
+                    && instance.hint_engine() != Some(HintEngine::Auto)
+                    && let Some(pen) = adjustment.adjusted(font, index, instance, glyph, metrics)
+                {
+                    self.pen.use_path(pen);
+                } else {
+                    super::auto_serif::fix_false_serif(font, index, instance, glyph, &mut self.pen);
+                }
+                metrics
+            };
             metrics.has_overlaps
         };
         self.pen
@@ -577,9 +730,7 @@ mod tests {
         assert!(!Adjustment::needed(&deltas, subpixel, false));
     }
 
-    #[test]
-    fn matching_sparse_points_leave_the_native_scaler_uninitialized() {
-        use skrifa::DrawnMetrics;
+    fn variable_with_prep() -> FontSet {
         let mut bytes = std::fs::read(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../../tests/fixtures/fonts/variable.ttf"),
@@ -606,7 +757,37 @@ mod tests {
             // 24575 / 65536, distinct from the 2.14 location (3/8).
             value: 556.25,
         };
-        let font = FontSet::create_variable(&[FontInput::from_vec(bytes, 0)], &[weight]).unwrap();
+        FontSet::create_variable(&[FontInput::from_vec(bytes, 0)], &[weight]).unwrap()
+    }
+
+    #[test]
+    fn exact_tuple_weights_do_not_require_a_second_scaler_on_first_paint() {
+        let font = variable_with_prep();
+        let mut gray = Gray::default();
+        let id = font.nominal_glyph(0, u32::from('A')) as u16;
+        let paint = |gray: &mut Gray| {
+            let (path, overlap) = gray.outline(&font, 0, 24., id, false).unwrap();
+            let (mask, pos) = path.coverage(overlap, 24.).unwrap();
+            assert!(mask.iter().any(|&v| v != 0));
+            (mask, pos.left, pos.top, pos.width, pos.height)
+        };
+        let first = paint(&mut gray);
+        let entry = &gray.instances[0];
+        assert!(entry.tt_always);
+        assert!(entry.scaler.is_none());
+        assert!(entry.tt_scalars.contains(&Fixed::from_bits(24_575)));
+
+        // A missing glyph can fail both loaders. The next valid glyph
+        // must still use the same 16.16 location and the same origin.
+        let _ = gray.outline(&font, 0, 24., u16::MAX, false);
+        assert!(gray.instances[0].scaler.is_some());
+        assert_eq!(first, paint(&mut gray));
+    }
+
+    #[test]
+    fn matching_sparse_points_leave_the_native_scaler_uninitialized() {
+        use skrifa::DrawnMetrics;
+        let font = variable_with_prep();
         let base = font.scaler(0, 24.).unwrap();
         let id = GlyphId::new(font.nominal_glyph(0, u32::from('A')));
         assert_eq!(base.hint_engine(), Some(skrifa::HintEngine::TrueType));

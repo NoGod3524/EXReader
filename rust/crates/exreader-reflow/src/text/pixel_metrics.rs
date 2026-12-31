@@ -23,11 +23,7 @@ use skrifa::{
         types::Fixed,
     },
 };
-use std::{
-    collections::{HashMap, HashSet},
-    ops::Range,
-    sync::Arc,
-};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 /// Components read for one glyph, including nested composites.
 const MAX_BITMAP_PARTS: u32 = 256;
@@ -88,12 +84,14 @@ const MAX_SCALERS: usize = 4;
 #[derive(Default)]
 pub(super) struct Widths {
     scalers: Vec<(ScalerKey, Option<Arc<ScalerFont>>)>,
+    tt_instances: Vec<(ScalerKey, Option<Arc<crate::render::tt_hint::TtInstance>>)>,
+    diag_faces: HashMap<usize, bool>,
     // One immutable location per face. Cache unsuccessful encodings too.
     native_gvar: HashMap<usize, Option<Arc<Vec<u8>>>>,
     /// Faces which share their automatic rules between all sizes.
     automatic: HashMap<usize, Font>,
     /// Scripts of the mapped glyphs of such a face, and the rules of a script.
-    styles: HashMap<usize, (GlyphStyles, HashSet<GlyphId>)>,
+    styles: HashMap<usize, MappedStyles>,
     scripts: HashMap<(usize, usize), UnscaledStyleMetrics>,
     advances: HashMap<(usize, u32, u32, bool), f32>,
     columns: HashMap<(usize, u32, u32), Option<ColumnGlyph>>,
@@ -109,7 +107,43 @@ pub(crate) struct ColumnGlyph {
     pub ink: [f32; 2],
 }
 
+struct MappedStyles {
+    styles: GlyphStyles,
+    // A glyph may be shared by multiple scripts. Keep both mapping
+    // presence (line metrics) and non-CJK coverage (Latin auto-hinting).
+    non_cjk: HashMap<GlyphId, bool>,
+}
+
+impl MappedStyles {
+    fn new(font: &FontRef<'_>) -> Self {
+        let mut non_cjk = HashMap::new();
+        for (ch, gid) in font.charmap().mappings() {
+            *non_cjk.entry(gid).or_insert(false) |= !is_cjk_codepoint(ch);
+        }
+        Self {
+            styles: GlyphStyles::new(&font.outline_glyphs()),
+            non_cjk,
+        }
+    }
+
+    fn get(&self, gid: GlyphId, non_cjk_only: bool) -> Option<GlyphStyle> {
+        if *self.non_cjk.get(&gid)? || !non_cjk_only {
+            self.styles.get(gid)
+        } else {
+            None
+        }
+    }
+}
+
 impl Widths {
+    fn diagonal(&mut self, index: usize, font: &FontRef<'_>) -> bool {
+        *self.diag_faces.entry(index).or_insert_with(|| {
+            use crate::render::tt_hint::has_diagonal_vector_ops;
+            has_diagonal_vector_ops(font.fpgm().unwrap_or_default())
+                || has_diagonal_vector_ops(font.prep().unwrap_or_default())
+        })
+    }
+
     fn scaler(&mut self, index: usize, face: &Face<'_>, size: f32) -> Option<Arc<ScalerFont>> {
         let key = (index, size.to_bits());
         if let Some(at) = self.scalers.iter().position(|(own, _)| *own == key) {
@@ -121,6 +155,27 @@ impl Widths {
         }
         self.scalers.push((key, scaler.clone()));
         scaler
+    }
+
+    fn tt_instance(
+        &mut self,
+        index: usize,
+        face: &Face<'_>,
+        size: f32,
+    ) -> Option<Arc<crate::render::tt_hint::TtInstance>> {
+        let key = (index, size.to_bits());
+        if let Some(at) = self.tt_instances.iter().position(|(own, _)| *own == key) {
+            return self.tt_instances[at].1.clone();
+        }
+        let ppem = scaled_size(&face.font, size);
+        let inst =
+            crate::render::tt_hint::TtInstance::from_font_ref(&face.font, &face.coords, ppem)
+                .map(Arc::new);
+        if self.tt_instances.len() >= MAX_SCALERS {
+            self.tt_instances.remove(0);
+        }
+        self.tt_instances.push((key, inst.clone()));
+        inst
     }
 
     /// Grid fitting used to paint a face at one character size.
@@ -161,12 +216,11 @@ impl Widths {
         ppem: f32,
         factor: i64,
     ) -> i64 {
-        let (styles, mapped) = self.styles.entry(index).or_insert_with(|| {
-            let mapped = face.font.charmap().mappings().map(|(_, gid)| gid);
-            let styles = GlyphStyles::new(&face.font.outline_glyphs());
-            (styles, mapped.collect())
-        });
-        let style = styles.get(gid).filter(|_| mapped.contains(&gid));
+        let style = self
+            .styles
+            .entry(index)
+            .or_insert_with(|| MappedStyles::new(&face.font))
+            .get(gid, false);
         let Some(class) = style.and_then(GlyphStyle::style_class) else {
             return factor;
         };
@@ -696,7 +750,6 @@ fn scaled_cvt_program(face: &Face<'_>, ppem: f32) -> Option<Vec<u8>> {
     // Limit work done in addition to the interpreter. An oversized table
     // stays with the original program, including its normal execution limits.
     const MAX_TABLE_BYTES: usize = 64 * 1024;
-    const MAX_DELTAS: usize = 65_536;
     let font = &face.font;
     let scale = factor(font, ppem);
     let cvt = font.cvt().ok()?;
@@ -706,27 +759,9 @@ fn scaled_cvt_program(face: &Face<'_>, ppem: f32) -> Option<Vec<u8>> {
         return None;
     }
     let mut deltas = Vec::<i32>::new();
-    if !face.coords.is_empty()
-        && let Ok(cvar) = font.cvar()
-    {
-        if length(font, *b"cvar") > MAX_TABLE_BYTES {
-            return None;
-        }
-        // Count the expanded runs, including positions skipped by the
-        // decoder for sparse tuples. Invalid indices keep the original prep.
-        let data = cvar.variation_data(font.fvar().ok()?.axis_count())?;
-        let mut remaining = MAX_DELTAS;
+    if !face.coords.is_empty() && font.cvar().is_ok() {
         deltas.resize(cvt.len(), 0);
-        for (tuple, scalar) in data.active_tuples_at(&face.coords) {
-            let mut next = 0;
-            for delta in tuple.deltas() {
-                let index = usize::from(delta.position);
-                remaining = remaining.checked_sub(index.checked_sub(next)? + 1)?;
-                next = index + 1;
-                let slot = deltas.get_mut(index)?;
-                *slot = slot.checked_add(delta.apply_scalar(scalar).to_bits())?;
-            }
-        }
+        crate::render::tt_hint::cvt_deltas(font, &face.coords, &mut deltas)?;
     } else if scale.trailing_zeros() >= 6 {
         return None;
     }
@@ -831,6 +866,86 @@ fn scale_units(units: i64, factor: i64) -> i64 {
     ((units.abs() * factor + 0x8000) >> 16) * units.signum()
 }
 
+fn is_cjk_codepoint(ch: u32) -> bool {
+    matches!(ch, 0x2E80..=0xD7AF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF)
+}
+
+/// Checks whether `gid` is mapped from any non-CJK Unicode codepoint by
+/// scanning `cmap` Format 12 / Format 4 ranges directly without allocating or
+/// iterating CJK ideograph blocks.
+fn is_non_cjk_mapped(font: &FontRef<'_>, gid: GlyphId) -> bool {
+    use skrifa::raw::tables::cmap::CmapSubtable;
+    let target = gid.to_u32();
+    let Ok(cmap) = font.cmap() else {
+        return false;
+    };
+    let best = cmap.best_subtable();
+    match best.map(|(_, _, sub)| sub) {
+        Some(CmapSubtable::Format12(sub)) => {
+            for group in sub.groups() {
+                let start = group.start_char_code();
+                let end = group.end_char_code();
+                if (start >= 0x2E80 && end <= 0xD7AF)
+                    || (start >= 0xF900 && end <= 0xFAFF)
+                    || (start >= 0x20000 && end <= 0x3FFFF)
+                {
+                    continue;
+                }
+                let sg = group.start_glyph_id();
+                let span = end.saturating_sub(start);
+                if target >= sg && target <= sg.saturating_add(span) {
+                    let ch = start + (target - sg);
+                    if !is_cjk_codepoint(ch) {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        Some(CmapSubtable::Format4(sub)) => {
+            let starts = sub.start_code();
+            let ends = sub.end_code();
+            let deltas = sub.id_delta();
+            let offsets = sub.id_range_offsets();
+            let count = starts
+                .len()
+                .min(ends.len())
+                .min(deltas.len())
+                .min(offsets.len());
+            for i in 0..count {
+                let start = u32::from(starts[i].get());
+                let end = u32::from(ends[i].get());
+                if start == 0xFFFF && end == 0xFFFF {
+                    break;
+                }
+                if (start >= 0x2E80 && end <= 0xD7AF) || (start >= 0xF900 && end <= 0xFAFF) {
+                    continue;
+                }
+                if offsets[i].get() == 0 {
+                    let Ok(id) = u16::try_from(target) else {
+                        return false;
+                    };
+                    let ch = u32::from(id.wrapping_sub_signed(deltas[i].get()));
+                    if ch >= start && ch <= end && !is_cjk_codepoint(ch) {
+                        return true;
+                    }
+                } else {
+                    for ch in start..=end {
+                        if !is_cjk_codepoint(ch) && sub.map_codepoint(ch) == Some(gid) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        }
+        _ => font
+            .charmap()
+            .mappings()
+            .any(|(ch, g)| g == gid && !is_cjk_codepoint(ch)),
+    }
+}
+
 /// The highest point of a glyph as its header declares it.
 fn header_top(font: &FontRef<'_>, gid: GlyphId) -> Option<i32> {
     let glyph = (font.loca(None).ok()?).get_glyf(gid, &font.glyf().ok()?);
@@ -877,6 +992,55 @@ impl FontSet {
         let face = self.pixel_font(index)?;
         let mut caches = self.caches.lock().ok()?;
         caches.line_widths.scaler(index, &face, size)
+    }
+
+    /// For bytecode faces, whether fpgm or prep uses diagonal vectors.
+    /// Glyph programs are checked separately while painting.
+    pub(crate) fn bytecode_vectors(&self, index: usize) -> Option<bool> {
+        let face = self.pixel_font(index)?;
+        if program(&face.font) != Program::Bytecode {
+            return None;
+        }
+        Some(
+            self.caches
+                .lock()
+                .ok()?
+                .line_widths
+                .diagonal(index, &face.font),
+        )
+    }
+
+    /// Cached FreeType 2.15.0-precision TrueType interpreter state for one
+    /// `(face, size)`, built directly from `FontRef` without constructing a
+    /// duplicate `skrifa::ScalerFont`.
+    pub(crate) fn tt_instance(
+        &self,
+        index: usize,
+        size: f32,
+    ) -> Option<Arc<crate::render::tt_hint::TtInstance>> {
+        let face = self.pixel_font(index)?;
+        if program(&face.font) != Program::Bytecode {
+            return None;
+        }
+        let mut caches = self.caches.lock().ok()?;
+        caches.line_widths.tt_instance(index, &face, size)
+    }
+
+    /// Autohinting style of a mapped non-CJK glyph, avoiding `GlyphStyles`
+    /// construction and full CJK `cmap` scans when only CJK glyphs are painted.
+    pub(crate) fn auto_glyph_style(&self, index: usize, gid: GlyphId) -> Option<GlyphStyle> {
+        let face = self.pixel_font(index)?;
+        let mut caches = self.caches.lock().ok()?;
+        let styles = match caches.line_widths.styles.entry(index) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                if !is_non_cjk_mapped(&face.font, gid) {
+                    return None;
+                }
+                entry.insert(MappedStyles::new(&face.font))
+            }
+        };
+        styles.get(gid, true)
     }
 
     /// Preserve all interpreter inputs except the unit peak's multiplier.
@@ -1373,7 +1537,17 @@ impl<'a> Painted<'a> {
 
     fn fit(&self, cache: Option<&mut Widths>, glyph: GlyphId) -> Option<f32> {
         let mut local = Widths::default();
-        let scaler = (cache.unwrap_or(&mut local)).scaler(self.index, self.face, self.size)?;
+        let widths = cache.unwrap_or(&mut local);
+        if self.kind == Program::Bytecode
+            && widths.diagonal(self.index, &self.face.font)
+            && let Some(inst) = widths.tt_instance(self.index, self.face, self.size)
+            && let Some(advance) = crate::render::tt_hint::TtRunner::default()
+                .hinted_advance(&inst, &self.face.font, &self.face.coords, glyph)
+                .filter(|v| v.is_finite() && *v >= 0.)
+        {
+            return Some(advance);
+        }
+        let scaler = widths.scaler(self.index, self.face, self.size)?;
         if self.kind == Program::Automatic && scaler.font().is_hint_reliant() {
             return None;
         }

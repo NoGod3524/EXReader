@@ -288,6 +288,80 @@ pub fn blend_over_background(fg: [u8; 4], bg_rgba: u32) -> [u8; 4] {
     ]
 }
 
+/// Straight RGBA source-over. Keep the integer denominator until the final
+/// division so an exact half-byte cannot round down.
+#[doc(hidden)]
+#[inline]
+pub fn rgba_source_over(fg: [u8; 4], bg: [u8; 4]) -> [u8; 4] {
+    let a = u32::from(fg[3]);
+    if a == 0 {
+        return bg;
+    }
+    let source = a * 255;
+    let retained = u32::from(bg[3]) * (255 - a);
+    let total = source + retained;
+    let channel = |i: usize| {
+        let sum = u32::from(fg[i]) * source + u32::from(bg[i]) * retained;
+        ((sum + total / 2) / total) as u8
+    };
+    [
+        channel(0),
+        channel(1),
+        channel(2),
+        ((total + 127) / 255) as u8,
+    ]
+}
+
+/// Composite a fill and stroke as one element on a straight RGBA surface
+/// without a separate shape plane. Both paints blend with the original
+/// backdrop before the clip and soft mask weight the combined element.
+#[doc(hidden)]
+#[inline]
+pub fn compound_rgba(
+    dst: [u8; 4],
+    [fill, stroke]: [[u8; 4]; 2],
+    [fill_mask, stroke_mask]: [u8; 2],
+    clip: u8,
+    opacity: u8,
+    over: impl Fn([u8; 4]) -> [u8; 4],
+) -> [u8; 4] {
+    let fill_mask = if fill[3] == 0 { 0 } else { fill_mask };
+    let stroke_mask = if stroke[3] == 0 { 0 } else { stroke_mask };
+    if fill_mask | stroke_mask == 0 || clip == 0 || opacity == 0 {
+        return dst;
+    }
+    if clip == 255 && opacity == 255 {
+        if stroke_mask == 255 {
+            return over(stroke);
+        }
+        if fill_mask == 255 && stroke_mask == 0 {
+            return over(fill);
+        }
+    }
+    let unit = |v: u8| f64::from(v) / 255.0;
+    let fw = unit(fill_mask) * (1.0 - unit(stroke_mask)) * unit(clip);
+    let sw = unit(stroke_mask) * unit(clip);
+    let bw = 1.0 - fw - sw;
+    let fp = if fw > 0.0 { over(fill) } else { dst };
+    let sp = if sw > 0.0 { over(stroke) } else { dst };
+    let (fa, sa, ba) = (unit(fp[3]), unit(sp[3]), unit(dst[3]));
+    let mask = unit(opacity);
+    let retained = (mask * bw + (1.0 - mask)) * ba;
+    let alpha = mask * (fw * fa + sw * sa) + retained;
+    let mut mixed = [0u8; 4];
+    if alpha > 0.0 {
+        for ch in 0..3 {
+            let v = (mask * fw * fa * f64::from(fp[ch])
+                + mask * sw * sa * f64::from(sp[ch])
+                + retained * f64::from(dst[ch]))
+                / alpha;
+            mixed[ch] = (v + 0.5).clamp(0.0, 255.0) as u8;
+        }
+    }
+    mixed[3] = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    mixed
+}
+
 fn validate_dimensions(width: u32, height: u32, channels: u32) -> Result<()> {
     if width == 0
         || height == 0

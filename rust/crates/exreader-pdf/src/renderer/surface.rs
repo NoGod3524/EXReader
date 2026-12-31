@@ -2351,22 +2351,18 @@ impl PdfDevice for PdfCanvas<'_> {
         inks: Option<([f64; 4], [f64; 4])>,
         simple: bool,
     ) -> Result<()> {
-        if style.flags != DRAW_FILL
+        let [a, b, c, d, ..] = matrix;
+        if b != 0.
+            || c != 0.
+            || !(0.001..=0.016).contains(&a)
+            || !(0.001..=0.016).contains(&-d)
+            || style.flags != DRAW_FILL
             || style.fill & 255 != 255
             || inks.is_some()
             || self.state.blend != PdfBlendMode::Normal
+            || !self.allows_text_mask()
         {
-            return self.path(path, matrix, style, inks);
-        }
-        if !self.allows_text_mask() {
             return self.glyph_outline(path, matrix, style, inks);
-        }
-        let [a, b, c, d, ..] = matrix;
-        if b != 0. || c != 0. || !(0.001..=0.016).contains(&a) || !(0.001..=0.016).contains(&-d) {
-            self.glyph_outline = true;
-            let result = self.path(path, matrix, style, inks);
-            self.glyph_outline = false;
-            return result;
         }
         if simple {
             for pos in &mut matrix[4..] {
@@ -2398,7 +2394,7 @@ impl PdfDevice for PdfCanvas<'_> {
             || self.state.blend != PdfBlendMode::Normal
             || !self.allows_text_mask()
         {
-            return self.path(path, matrix, style, inks);
+            return self.glyph_outline(path, matrix, style, inks);
         }
         if simple && a <= 0.016 && -d <= 0.016 {
             for pos in &mut matrix[4..] {
@@ -2426,10 +2422,17 @@ impl PdfDevice for PdfCanvas<'_> {
             && style.fill & 255 == 255
             && inks.is_none()
             && self.state.blend == PdfBlendMode::Normal;
-        let result = self.path(path, matrix, style, inks);
+        // A vector canvas keeps the fractional edges of the original path.
+        // Only raster output needs the glyph scan converter as a fallback.
+        let result = if self.display_text || !self.raster_text() {
+            self.path(path, matrix, style, inks)
+        } else {
+            self.glyph_outline(path, matrix, style, inks)
+        };
         self.display_text = false;
         result
     }
+
     fn glyph_outline(
         &mut self,
         path: &BezPath,
@@ -2443,6 +2446,7 @@ impl PdfDevice for PdfCanvas<'_> {
         self.glyph_outline = false;
         result
     }
+
     fn extent(&self) -> Result<Option<(u32, u32)>> {
         Ok(Some((self.width(), self.height())))
     }
@@ -2952,14 +2956,13 @@ impl PdfDevice for PdfCanvas<'_> {
                 .transpose()?;
             let colors = [style.fill, style.stroke].map(u32::to_be_bytes);
             if inks.is_none() {
-                let single = match (&fill, &stroke) {
-                    (Some(mask), None) => Some((mask, colors[0], true)),
-                    (None, Some(mask)) => Some((mask, colors[1], false)),
-                    _ => None,
+                let painted = match (&fill, &stroke) {
+                    (Some(mask), None) => c.packed_path(r, mask, colors[0], true)?,
+                    (None, Some(mask)) => c.packed_path(r, mask, colors[1], false)?,
+                    (Some(fill), Some(stroke)) => c.packed_compound(r, fill, stroke, colors)?,
+                    (None, None) => false,
                 };
-                if let Some((mask, color, is_fill)) = single
-                    && c.packed_path(r, mask, color, is_fill)?
-                {
+                if painted {
                     return Ok(());
                 }
             }
@@ -3023,8 +3026,19 @@ impl PdfDevice for PdfCanvas<'_> {
                 return Ok(());
             }
             let ais = c.state.alpha_source & ALPHA_CONSTANT_SHAPE != 0;
+            let compound = fill.is_some() && stroke.is_some();
+            let keep_zero_shape =
+                colors[0][3] == 0 && colors[1][3] == 0 && c.layers.iter().any(|l| l.knockout);
             let source_pixel = |pair: [u8; 2]| {
-                let [f, s] = pair.map(unit);
+                let [mut f, mut s] = pair.map(unit);
+                if compound && !keep_zero_shape {
+                    if colors[0][3] == 0 {
+                        f = 0.0;
+                    }
+                    if colors[1][3] == 0 {
+                        s = 0.0;
+                    }
+                }
                 let a = Element {
                     color: fc,
                     alpha: f * fa,
@@ -3037,12 +3051,6 @@ impl PdfDevice for PdfCanvas<'_> {
                 };
                 b.over(a, true)
             };
-            if inks.is_none()
-                && let (Some(fill), Some(stroke)) = (&fill, &stroke)
-                && c.packed_compound(r, fill, stroke, source_pixel)?
-            {
-                return Ok(());
-            }
             let packed = match (&fill, &stroke) {
                 (Some(mask), None) if c.byte_backed() => Some((mask, colors[0][3])),
                 (None, Some(mask)) if c.byte_backed() => Some((mask, colors[1][3])),

@@ -2283,16 +2283,6 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
         } else {
             EvaluatedColor::from_rgb([0.0; 3])
         };
-        // A compound mark omits a zero-opacity component if the other
-        // paints. Keep both shapes when both are transparent for knockout.
-        if eff_flags == DRAW_FILL | DRAW_STROKE {
-            match (byte(self.state.fill_alpha), byte(self.state.stroke_alpha)) {
-                (0, 0) => {}
-                (0, _) => eff_flags = DRAW_STROKE,
-                (_, 0) => eff_flags = DRAW_FILL,
-                _ => {}
-            }
-        }
         if eff_flags == 0 {
             return Ok(None);
         }
@@ -3741,7 +3731,7 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
                             .embedded_glyph(outline, m, style, inks, simple)?;
                     }
                 } else {
-                    self.device.path(outline, m, style, inks)?;
+                    self.device.glyph_outline(outline, m, style, inks)?;
                 }
             }
             if clip_flag {

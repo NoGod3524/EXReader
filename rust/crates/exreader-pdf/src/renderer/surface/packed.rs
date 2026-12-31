@@ -7,6 +7,8 @@
 use super::{
     Bounds, Buffer, Element, GROUP_RGB, Layer, PdfBlendMode, PdfCanvas, State, byte, rgb, unit,
 };
+use exreader_core::bitmap::compound_rgba;
+pub(super) use exreader_core::bitmap::rgba_source_over as translucent;
 use exreader_core::error::{Result, check_cancelled};
 
 mod image;
@@ -66,27 +68,6 @@ fn opaque(fg: Pixel, bg: Pixel, display: bool) -> Pixel {
         }
     };
     [channel(0), channel(1), channel(2), 255]
-}
-
-/// Straight RGBA source-over on a partially transparent destination.
-/// Keep the full denominator until the final division. Dividing both
-/// opacities by 255 first can make an exact half-byte round down.
-#[inline]
-pub(super) fn translucent(fg: Pixel, bg: Pixel) -> Pixel {
-    let a = u32::from(fg[3]);
-    let source = a * 255;
-    let retained = u32::from(bg[3]) * (255 - a);
-    let total = source + retained;
-    let channel = |i: usize| {
-        let sum = u32::from(fg[i]) * source + u32::from(bg[i]) * retained;
-        ((sum + total / 2) / total) as u8
-    };
-    [
-        channel(0),
-        channel(1),
-        channel(2),
-        ((total + 127) / 255) as u8,
-    ]
 }
 
 #[derive(Clone, Copy)]
@@ -378,20 +359,30 @@ impl PdfCanvas<'_> {
         Ok(true)
     }
 
-    /// A combined fill and stroke is a single paint operation. Preserve
-    /// the unrounded source until both masks have been combined. Reuse
-    /// the result only for an identical backdrop and all three coverages.
+    /// A combined fill and stroke is a single transparency element (ISO
+    /// 32000-1 11.6.2): each visible subobject blends against the original
+    /// backdrop, visible stroke shape replaces fill, and a zero-opacity
+    /// subobject does not obscure the other. The clip and soft mask apply
+    /// once to the combined result.
     pub(super) fn packed_compound(
         &mut self,
         r: Bounds,
         fill: &[u8],
         stroke: &[u8],
-        source: impl Fn([u8; 2]) -> Element,
+        colors: [Pixel; 2],
     ) -> Result<bool> {
         let control = self.control;
-        let Some(mut target) = Target::new(self) else {
+        if self.state.alpha_source & super::ALPHA_CONSTANT_SHAPE != 0 {
+            return Ok(false);
+        }
+        let Some(mut target) = Target::rgba(self) else {
             return Ok(false);
         };
+        if colors[0][3] == 0 && colors[1][3] == 0 {
+            return Ok(true);
+        }
+        let soft = target.state.soft.as_deref();
+        let stride = target.width as usize;
         let paint = Paint {
             mode: target.state.blend,
             isolated: target.isolated,
@@ -404,39 +395,32 @@ impl PdfCanvas<'_> {
             let Some((dest, clip)) = target.row(r, y) else {
                 continue;
             };
+            let opacity = soft.map(|plane| {
+                let at = y as usize * stride + r.l as usize;
+                &plane[at..at + width]
+            });
             let start = r.index(r.l, y);
             let rows = fill[start..start + width]
                 .iter()
                 .zip(&stroke[start..start + width]);
             for (x, (dst, (&f, &s))) in dest.iter_mut().zip(rows).enumerate() {
                 let mask = clip.map_or(255, |row| row[x]);
-                if f | s == 0 || mask == 0 {
+                let alpha = opacity.map_or(255, |row| row[x]);
+                if f | s == 0 || mask == 0 || alpha == 0 {
                     continue;
                 }
-                let key = (*dst, f, s, mask);
+                let key = (*dst, f, s, mask, alpha);
                 if let Some((prev, out)) = last
                     && key == prev
                 {
                     *dst = out;
                     continue;
                 }
-                let mut pixel = source([f, s]);
-                if pixel.shape <= 0.0 {
-                    continue;
-                }
-                pixel.alpha *= unit(mask);
-                // A clipped root paint truncates its alpha, whereas an
-                // isolated group retains full precision until commit.
-                if !paint.isolated {
-                    if mask != 255 {
-                        pixel.alpha = (pixel.alpha * 255.0).floor() / 255.0;
-                    }
-                    if pixel.alpha <= 0.0 {
-                        continue;
-                    }
-                }
-                *dst = paint.composite(*dst, pixel);
-                last = Some((key, *dst));
+                let out = compound_rgba(*dst, colors, [f, s], mask, alpha, |fg| {
+                    paint.over(*dst, fg, || rgb(fg))
+                });
+                *dst = out;
+                last = Some((key, out));
             }
         }
         Ok(true)

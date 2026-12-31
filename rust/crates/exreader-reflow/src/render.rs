@@ -9,10 +9,12 @@
 //! whitespace-only, and box/image-only pages still render normally, while
 //! visible text glyphs return [`Status::Font`] instead of producing a blank image.
 
+mod auto_serif;
 pub(crate) mod colr;
 mod coverage;
 mod gray;
 mod svg;
+pub(crate) mod tt_hint;
 
 /// One unit at the precision used by the SDK's character-size cache.
 const MIN_GLYPH_SIZE: f32 = 1. / 64.;

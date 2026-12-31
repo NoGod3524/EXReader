@@ -7,6 +7,7 @@ use super::raster::{
     validate_layer,
 };
 use super::*;
+use exreader_core::bitmap::{compound_rgba, rgba_source_over};
 use std::sync::Arc;
 
 /// Internal hint: keep the parent's full buffer instead of cropping to the clip.
@@ -164,6 +165,22 @@ impl Element {
             color,
             alpha,
             shape: self.shape + old.shape * (1. - self.shape),
+        }
+    }
+    fn mix(&mut self, d: Self, mode: BlendMode, space: u32, packed: bool) {
+        // Only an opaque byte-backed canvas uses the symmetric 8-bit
+        // Exclusion product. Group buffers keep the floating-point result.
+        let b = if mode == BlendMode::Exclusion && d.alpha >= 1.0 && self.alpha >= 1.0 && packed {
+            std::array::from_fn(|k| {
+                let a = u32::from(byte(d.color[k]));
+                let b = u32::from(byte(self.color[k]));
+                unit((a + b - 2 * (a * b).div_ceil(256)) as u8)
+            })
+        } else {
+            blend(d.color, self.color, mode, space)
+        };
+        for (v, mixed) in self.color.iter_mut().zip(b) {
+            *v += d.alpha * (mixed - *v);
         }
     }
     fn rgba(self, space: u32) -> [u8; 4] {
@@ -1004,25 +1021,10 @@ impl<'a> Canvas<'a> {
             } else {
                 old.over(base, false)
             };
-            // Only an opaque byte-backed canvas uses the symmetric 8-bit
-            // Exclusion product. Group buffers keep the floating-point result.
-            let b = if mode == BlendMode::Exclusion
-                && d.alpha >= 1.0
-                && p.alpha >= 1.0
-                && self.layers.last().map_or(self.bitmap.channels == 4, |l| {
-                    matches!(l.data, Buffer::Isolated(_))
-                }) {
-                std::array::from_fn(|k| {
-                    let a = u32::from(byte(d.color[k]));
-                    let b = u32::from(byte(p.color[k]));
-                    unit((a + b - 2 * (a * b).div_ceil(256)) as u8)
-                })
-            } else {
-                blend(d.color, p.color, mode, space)
-            };
-            for (v, mixed) in p.color.iter_mut().zip(b) {
-                *v += d.alpha * (mixed - *v);
-            }
+            let packed = self.layers.last().map_or(self.bitmap.channels == 4, |l| {
+                matches!(l.data, Buffer::Isolated(_))
+            });
+            p.mix(d, mode, space, packed);
         }
         let out = p.over(old, knockout);
         if let Some(layer) = self.layers.last_mut() {
@@ -1300,6 +1302,37 @@ impl<'a> Canvas<'a> {
     ) -> Result<()> {
         self.path_inner(segments, matrix, style, Some([fill, stroke]))
     }
+    // Byte-backed canvas replay uses the same per-paint rounding as PDF
+    // page rendering. Knockout and ink groups retain independent shape.
+    fn packed_compound(&mut self, x: u32, y: u32, colors: [[u8; 4]; 2], coverage: [u8; 2]) {
+        let clip = self.clip_value(x, y);
+        let opacity = self.state.soft.as_ref().map_or(255, |m| m.at(x, y));
+        let mode = self.state.blend;
+        let isolated = !self.layers.is_empty();
+        let i = self.region().index(x, y);
+        let target = self
+            .layers
+            .last_mut()
+            .map_or(&mut self.bitmap, |l| &mut l.preview);
+        let pixel = &mut target.pixels.as_chunks_mut::<4>().0[i];
+        let dst = *pixel;
+        *pixel = compound_rgba(dst, colors, coverage, clip, opacity, |fg| {
+            if mode == BlendMode::Normal {
+                return rgba_source_over(fg, dst);
+            }
+            let old = Element::pixel(dst);
+            let visible = |p: Element| {
+                if isolated {
+                    p.over(Element::default(), false)
+                } else {
+                    p
+                }
+            };
+            let mut src = Element::pixel(fg);
+            src.mix(visible(old), mode, GROUP_RGB, true);
+            visible(src.over(old, false)).rgba(GROUP_RGB)
+        });
+    }
     fn path_inner(
         &mut self,
         segments: &[PathSegment],
@@ -1371,20 +1404,36 @@ impl<'a> Canvas<'a> {
             });
             let [fa, sa] = colors.map(|v| unit(v[3]));
             let ais = c.state.alpha_source & ALPHA_CONSTANT_SHAPE != 0;
+            let compound = fill.is_some() && stroke.is_some();
+            let packed_compound = compound
+                && !ais
+                && inks.is_none()
+                && c.layers.last().map_or(c.bitmap.channels == 4, |layer| {
+                    layer.space == GROUP_RGB
+                        && matches!(&layer.data, Buffer::Isolated(shape) if shape.is_empty())
+                });
+            let keep_clear = !compound
+                || (colors[0][3] == 0 && colors[1][3] == 0 && c.layers.iter().any(|l| l.knockout));
             let packed = match (&fill, &stroke) {
                 (Some(mask), None) if c.byte_backed() => Some((mask, colors[0][3])),
                 (None, Some(mask)) if c.byte_backed() => Some((mask, colors[1][3])),
                 _ => None,
             };
+            let fill = fill.as_ref().filter(|_| keep_clear || colors[0][3] != 0);
+            let stroke = stroke.as_ref().filter(|_| keep_clear || colors[1][3] != 0);
             for y in r.rows() {
                 c.check()?;
                 for x in r.columns() {
                     let i = r.index(x, y);
-                    let f = fill.as_ref().map_or(0., |v| unit(v[i]));
-                    let s = stroke.as_ref().map_or(0., |v| unit(v[i]));
-                    if f + s == 0. {
+                    let pair = [fill.map_or(0, |v| v[i]), stroke.map_or(0, |v| v[i])];
+                    if pair == [0, 0] {
                         continue;
                     }
+                    if packed_compound {
+                        c.packed_compound(x, y, colors, pair);
+                        continue;
+                    }
+                    let [f, s] = pair.map(unit);
                     let a = Element {
                         color: fc,
                         alpha: f * fa,

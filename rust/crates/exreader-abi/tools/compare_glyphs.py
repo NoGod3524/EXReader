@@ -50,6 +50,19 @@ VIEWS = (
 # The two engines receive the same positioned glyph IDs from the reference.
 LOCAL_SAMPLES = (
     ('arial.ttf', 'latn', 'AVMOafgjQáÍÛćŹŵ'),
+    # Diagonal TrueType vectors and interpolation of nearby serif edges.
+    # Select the regression glyphs by their Unicode mappings so that a
+    # font update can change the glyph order without changing the test.
+    ('BERNHC.TTF', 'latn', 'A'),
+    ('HATTEN.TTF', 'cyrl', 'К'),
+    ('LFAXI.TTF', 'latn', 'a'),
+    ('LFAXDI.TTF', 'latn', 'a'),
+    ('LSANSDI.TTF', 'latn', 'a'),
+    ('BOD_CI.TTF', 'latn', 'V'),
+    ('BOOKOSI.TTF', 'latn', 'R'),
+    ('palai.ttf', 'latn', 'V'),
+    ('MSUIGHUR.TTF', 'latn', 'A'),
+    ('SimsunExtG.ttf', 'latn', 'M'),
     ('msyh.ttc', 'hani', '天地人记了我他月文甲乙漢字阿、。'),
     ('msjh.ttc', 'hani', '繁體中文閱讀，測試垂直標點。'),
     ('malgun.ttf', 'hang', '한국어 한글 읽기 안녕하세요'),
