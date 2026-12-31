@@ -2297,6 +2297,7 @@ exr_status exr_canvas_paint_axis(exr_canvas *c,const exr_paint_source *input,con
       a->origin=tile_turn(v[0]*(c->offset_x+.5)+v[1]*(y+.5+c->offset_y)+v[2]);
     }
     unsigned run_end=first;
+    int previous_hits=0;
     int fast=axial && axial->rgb_pixel && !state && alpha==1 && c->bitmap.channels==4 &&
       space==EXR_GROUP_RGB && c->blend==EXR_BLEND_NORMAL &&
       exr_vector_work_fits(axial->work,(size_t)(last-first)*sample_cost);
@@ -2346,18 +2347,20 @@ exr_status exr_canvas_paint_axis(exr_canvas *c,const exr_paint_source *input,con
             double a=hits*.25;
             exr_pixel_object(&c->bitmap,(int)x,(int)y,paint_rgb(colors,threshold[x&phase_mask]),a,a,c->blend,NULL);
           }
-          /* The first pixel has used the ordinary sampler and rounding.
-             The fast-path budget check covered the entire span. */
-          if(x==first && last-first>=8 && !clip_row && !phase_mask && !steps.enabled &&
+          /* Check the first pixel, then the first empty pixel
+             following a painted one, so a short gradient can end within
+             the scanline. The full span already fits its work budget. */
+          if((x==first || (!hits && previous_hits)) && last-x>=8 && !clip_row && !phase_mask && !steps.enabled &&
              (hits==0 || hits==4) && gradient_exterior(axial,inv,(double)x+c->offset_x+.25,
                (double)last+c->offset_x-.25,(double)y+c->offset_y+.25)) {
             if(hits) {
               unsigned char *p=c->bitmap.pixels+(size_t)y*c->bitmap.stride+4*x;
-              for(unsigned i=1;i<last-first;i++) memcpy(p+4*i,p,4);
+              for(unsigned i=1;i<last-x;i++) memcpy(p+4*i,p,4);
             }
-            axial->work->used+=(size_t)(last-first-1)*sample_cost;
+            axial->work->used+=(size_t)(last-x-1)*sample_cost;
             break;
           }
+          previous_hits=hits;
           continue;
         }
         fast=0;memset(colors,0,sizeof(colors));

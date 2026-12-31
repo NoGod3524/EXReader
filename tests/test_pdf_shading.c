@@ -172,6 +172,15 @@ static void exterior_rows(void) {
     }
     exr_fixed_free(doc);
   }
+  /* The 100-unit page contains a short 16-unit ramp. Compare a sharp
+     edge and a partially covered edge against the callback. */
+  const double short_axis[6]={3.2,0,0,-3.2,0,320},fractional[6]={3.21875,0,0,-3.2,0,320};
+  char path[4096];exr_fixed_document *doc=NULL;
+  snprintf(path,sizeof(path),"%s/pdf-color/shading-domain-0.pdf",directory);
+  OK(exr_fixed_open(path,NULL,&doc,&error));
+  compare_rows(doc,short_axis,320,0,0);
+  compare_rows(doc,fractional,320,0,1);
+  exr_fixed_free(doc);
 }
 static void radial_transforms(void) {
   static const double transforms[][6]={
