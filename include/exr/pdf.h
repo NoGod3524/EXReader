@@ -60,6 +60,44 @@ EXR_API exr_status exr_pdf_navigation_read_ex(const void *data,size_t size,
 /* Same ownership and index rules, using an already opened PDF. */
 EXR_API exr_status exr_pdf_document_navigation(exr_fixed_document *document,const exr_control *control,
   exr_pdf_navigation_item **out,size_t *count,exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error);
+/* The original PDF destination, in default user space before page rotation.
+   A set bit in present identifies a numeric operand, including zero.
+   Null and omitted operands leave the bit clear and the value zero. */
+typedef enum {
+  EXR_PDF_DEST_XYZ=1,EXR_PDF_DEST_FIT,EXR_PDF_DEST_FIT_H,EXR_PDF_DEST_FIT_V,
+  EXR_PDF_DEST_FIT_R,EXR_PDF_DEST_FIT_B,EXR_PDF_DEST_FIT_BH,EXR_PDF_DEST_FIT_BV
+} exr_pdf_destination_mode;
+#define EXR_PDF_DEST_LEFT   (1u<<0)
+#define EXR_PDF_DEST_TOP    (1u<<1)
+#define EXR_PDF_DEST_RIGHT  (1u<<2)
+#define EXR_PDF_DEST_BOTTOM (1u<<3)
+#define EXR_PDF_DEST_ZOOM   (1u<<4)
+typedef struct {
+  size_t page; /* Zero-based page index. */
+  exr_pdf_destination_mode mode;
+  unsigned present;
+  double left,top,right,bottom,zoom;
+} exr_pdf_destination;
+/* An owned snapshot of the same items and MCIDs as navigation_read_ex.
+   Use raw unencrypted bytes or an already opened PDF. Each successful
+   read returns a snapshot, even for an empty outline and structure tree.
+   The input or document may be released immediately after the call. */
+typedef struct exr_pdf_navigation_snapshot exr_pdf_navigation_snapshot;
+EXR_API exr_status exr_pdf_navigation_snapshot_read(const void *data,size_t size,
+  exr_pdf_navigation_snapshot **out,exr_error *error);
+EXR_API exr_status exr_pdf_document_navigation_snapshot(exr_fixed_document *document,const exr_control *control,
+  exr_pdf_navigation_snapshot **out,exr_error *error);
+EXR_API void exr_pdf_navigation_snapshot_free(exr_pdf_navigation_snapshot *snapshot);
+/* Borrowed until snapshot_free. Empty arrays return NULL with count zero.
+   The count pointer is optional. Passing NULL to snapshot_free is safe. */
+EXR_API const exr_pdf_navigation_item *exr_pdf_navigation_items(const exr_pdf_navigation_snapshot *snapshot,
+  size_t *count);
+EXR_API const exr_pdf_mcid_ref *exr_pdf_navigation_mcids(const exr_pdf_navigation_snapshot *snapshot,
+  size_t *count);
+/* Index into navigation_items. Returns a borrowed local outline destination
+   or NULL for a tag, invalid index, malformed destination or external action. */
+EXR_API const exr_pdf_destination *exr_pdf_navigation_destination(const exr_pdf_navigation_snapshot *snapshot,
+  size_t index);
 /* Borrowed nonempty [start,end) UTF-8 byte ranges in exr_fixed_text_string.
    Nested sequences may overlap. Match the page, stream and MCID to a ref.
    Ranges remain valid until exr_fixed_text_free. */

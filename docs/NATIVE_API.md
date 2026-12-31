@@ -675,6 +675,12 @@ options 可为 NULL；非空时清零并设置 struct_size。fallback_font 是�
 文字最多 64 MiB、region 最多 4M、总载荷最多 128 MiB。创建校验 UTF-8、区间边界、有限坐标和标志，并支持取消。S068 起内置 PDF 也提供文字快照。
 
 
+## PDF 书签定位与标记内容
+
+已有文档可通过 `exr_pdf_document_navigation_snapshot` 读取一次目录、标签和标记内容引用。读取未加密字节时使用 `exr_pdf_navigation_snapshot_read`。两者都交付独立快照。通过 `exr_pdf_navigation_items` 获取目录与结构元素，用 `exr_pdf_navigation_mcids` 的 `item` 关联同一数组。数组和字段均为只读视图，最后统一调用 `exr_pdf_navigation_snapshot_free`。
+
+例如目录目标为 `[3 0 R /XYZ 12 90 1.5]` 时，`exr_pdf_navigation_destination(snapshot, index)` 返回对应页号、左侧坐标 12、顶部坐标 90 和缩放 1.5。坐标属于 PDF 默认用户空间，宿主应结合可见框、旋转和视口转换。先检查 `present` 再读取字段，避免把未指定的位置当成零坐标。遇到 `FitR` 时按矩形缩放，遇到只有页码的旧式目标时可继续使用导航项的 `page`。
+
 ## PDF 文字快照（S068）
 
 `exr_fixed_load_text` 现在支持内置 PDF。结果按内容操作符顺序连接 ToUnicode / 已知编码语义映射，保留多字符连字、NUL、非 BMP 字符以及嵌套 Form 的完整变换。源坐标仍未应用页面 CropBox、Rotate 和 UserUnit；使用公开 viewport 矩阵映射到屏幕。无需宿主字体，也不需要可绘制的嵌入字体轮廓。

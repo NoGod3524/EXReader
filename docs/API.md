@@ -1,12 +1,12 @@
 # EXReader C SDK API 参考
 
-本参考覆盖当前 `include/` 的 **20/20 个公开头文件、532/532 个公开函数声明（100%）**，
+本参考覆盖当前 `include/` 的 **20/20 个公开头文件、539/539 个公开函数声明（100%）**，
 按 **15/15 个模块**组织，每个模块附一个完整、独立的 C11 程序。
 17 个头文件声明函数，`exreader.h`、`exr/core.h` 为聚合入口，`exr/version.h` 提供版本宏。
 `EXR_API` 函数声明是本参考的统计口径；类型、枚举、宏和回调类型不另计为导出函数。
 
 原 SDK 文档验收时，Windows 聚合 DLL 的 427 个具名导出全部覆盖：**427/427（100%）**；
-当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 136 个未冻结声明。
+当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 143 个未冻结声明。
 任务中的“约 389”是 [历史 ABI 快照](ABI.md) 的数值，不能作为当前总数。
 真实编译、运行与导出比对见 [示例验收](examples/README.md)、[编译输出](examples/compile-output.txt)、
 [运行输出](examples/test-output.txt)、[机器统计](examples/verification.json)。
@@ -20,8 +20,8 @@
 | 标注 | 本参考中函数数 | 含义 |
 |---|---:|---|
 | 稳定 | 396 | 已列入当前 ABI 1 符号契约；沿用现有交付冻结口径，不新增跨版本二进制布局保证 |
-| 实验 | 136 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
-| 内部 | 0 / 532 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
+| 实验 | 143 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
+| 内部 | 0 / 539 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
 
 “内部”适用于所有仅出现在 `src/*_internal.h` 等私有声明中的实现，例如
 `exr_fail`、`exr_control_poll`、`exr_grow`、`exr_copy`（[私有基础头](../src/base_internal.h)）。
@@ -6427,6 +6427,90 @@ int main(int argc, char **argv) {
 **线程** 同一对象的操作与销毁由宿主串行化。
 
 **所有权** 输入只在调用时借用。调用 exr_pdf_navigation_free 释放整个数组。
+
+### `exr_pdf_navigation_snapshot_read`
+
+**签名** `exr_status exr_pdf_navigation_snapshot_read(const void *data,size_t size, exr_pdf_navigation_snapshot **out,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** `data` 和 `size` 指向未加密的 PDF。`out` 必填，`error` 可为 NULL。
+
+**返回与失败** 成功返回 EXR_OK 并交付快照，即使没有导航项也可查询。目录项在前，结构元素依 `/K` 顺序排列。解析失败、循环或超过资源预算时清空输出。
+
+**线程** 独立输入可并发，调用期间保持原始字节不变。
+
+**所有权** 调用方用 `exr_pdf_navigation_snapshot_free` 释放快照。快照不依赖原始 PDF 或文档的生命周期。
+
+### `exr_pdf_document_navigation_snapshot`
+
+**签名** `exr_status exr_pdf_document_navigation_snapshot(exr_fixed_document *document,const exr_control *control, exr_pdf_navigation_snapshot **out,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** 传入已打开的 PDF 文档、可选的 `control` 和必填的 `out`。可复用文档的口令认证。
+
+**返回与失败** 成功得到与字节入口相同的导航快照。失败或取消时清空输出。
+
+**线程** 同一文档上的读取、渲染和关闭操作须串行执行。
+
+**所有权** 调用方用 `exr_pdf_navigation_snapshot_free` 释放快照。快照不依赖原始 PDF 或文档的生命周期。
+
+### `exr_pdf_navigation_items`
+
+**签名** `const exr_pdf_navigation_item *exr_pdf_navigation_items(const exr_pdf_navigation_snapshot *snapshot, size_t *count);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** `snapshot` 是已读出的导航快照。可通过 `count` 取得元素个数。
+
+**返回与失败** 返回目录和结构元素数组。`parent` 和 `page` 从零开始，`SIZE_MAX` 表示未知。空快照或无元素时返回 NULL，数量为零。
+
+**线程** 多个线程可同时读取同一快照。释放前须等所有读取结束。
+
+**所有权** 返回值借用快照内存，有效期到 `exr_pdf_navigation_snapshot_free`。
+
+### `exr_pdf_navigation_mcids`
+
+**签名** `const exr_pdf_mcid_ref *exr_pdf_navigation_mcids(const exr_pdf_navigation_snapshot *snapshot, size_t *count);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** `snapshot` 为同次解析的快照。`count` 可省略。
+
+**返回与失败** 返回标记内容引用。`item` 直接索引同一快照的导航数组。用页号、`stream` 和 `mcid` 关联 `exr_pdf_text_mcids` 的文本区间。没有引用时返回 NULL，数量为零。
+
+**线程** 多个线程可同时读取同一快照。释放前须等所有读取结束。
+
+**所有权** 返回值借用快照内存，有效期到 `exr_pdf_navigation_snapshot_free`。
+
+### `exr_pdf_navigation_destination`
+
+**签名** `const exr_pdf_destination *exr_pdf_navigation_destination(const exr_pdf_navigation_snapshot *snapshot, size_t index);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** `index` 为当前快照中目录项从零开始的下标。
+
+**返回与失败** 返回文档内部目的地，包含页号、`mode`、`present` 以及页面原始坐标。`XYZ` 支持 left、top 和 zoom，`FitR` 支持矩形四边，`FitH` / `FitBH` 使用 top，`FitV` / `FitBV` 使用 left，`Fit` / `FitB` 无数值参数。读取任一数值前先检查对应标志位。显式零值保留该位，`null` 或省略项不置位。`XYZ` 的零缩放保留当前缩放。空快照、越界、结构元素、非本地或无效目的地返回 NULL。
+
+**线程** 多个线程可同时读取同一快照。释放前须等所有读取结束。
+
+**所有权** 返回值借用快照内存，有效期到 `exr_pdf_navigation_snapshot_free`。
+
+### `exr_pdf_navigation_snapshot_free`
+
+**签名** `void exr_pdf_navigation_snapshot_free(exr_pdf_navigation_snapshot *snapshot);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** 传入完整快照指针。
+
+**返回与失败** 释放全部数组和字符串。传入 NULL 无操作。
+
+**线程** 释放须与读取互斥。
+
+**所有权** 此操作结束快照及所有借用视图的生命周期。
 
 ### `exr_pdf_document_navigation`
 

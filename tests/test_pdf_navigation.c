@@ -41,7 +41,175 @@ static void check_labels(const char *tree,const char *const *expected,int deep) 
   CHECK(!exr_fixed_load_text(doc,1,NULL,&text,&error));
   exr_fixed_text_free(text); exr_fixed_free(doc);
 }
+/* Valid and malformed outlines share pages and the original navigation
+   indices. The views use unrotated PDF coordinates including negative ones. */
+static const struct {
+  const char *entry;
+  exr_pdf_destination view;
+} destinations[]={
+  {"/Dest 21 0 R",{.page=0,.mode=EXR_PDF_DEST_XYZ,.present=EXR_PDF_DEST_LEFT|EXR_PDF_DEST_ZOOM,.left=-128.25,.zoom=1.5}},
+  {"/Dest /Old",{.page=1,.mode=EXR_PDF_DEST_XYZ,.present=EXR_PDF_DEST_TOP|EXR_PDF_DEST_ZOOM}},
+  {"/A 16 0 R",{.page=1,.mode=EXR_PDF_DEST_FIT_R,.present=EXR_PDF_DEST_LEFT|EXR_PDF_DEST_BOTTOM|EXR_PDF_DEST_RIGHT|EXR_PDF_DEST_TOP,
+    .left=-3,.bottom=-5,.right=200.25,.top=440.5}},
+  {"/Dest [3 0 R /Fit]",{.page=0,.mode=EXR_PDF_DEST_FIT}},
+  {"/Dest [4 0 R /FitH 420.25]",{.page=1,.mode=EXR_PDF_DEST_FIT_H,.present=EXR_PDF_DEST_TOP,.top=420.25}},
+  {"/Dest [4 0 R /FitV 0]",{.page=1,.mode=EXR_PDF_DEST_FIT_V,.present=EXR_PDF_DEST_LEFT}},
+  {"/Dest [3 0 R /FitB]",{.page=0,.mode=EXR_PDF_DEST_FIT_B}},
+  {"/A << /S /GoTo /D [4 0 R /FitBH null] >>",{.page=1,.mode=EXR_PDF_DEST_FIT_BH}},
+  {"/Dest [4 0 R /FitBV -2]",{.page=1,.mode=EXR_PDF_DEST_FIT_BV,.present=EXR_PDF_DEST_LEFT,.left=-2}},
+  {"/Dest [3 0 R /XYZ 0 390.5]",{.page=0,.mode=EXR_PDF_DEST_XYZ,.present=EXR_PDF_DEST_LEFT|EXR_PDF_DEST_TOP,.top=390.5}},
+  {"/Dest [4 0 R /XYZ null null null]",{.page=1,.mode=EXR_PDF_DEST_XYZ}},
+  {"/Dest [4 0 R /FitR 1 null 2 3]",{.page=1}},
+  {"/Dest [3 0 R /FitR 1 2 3]",{.page=0}},
+  {"/Dest [3 0 R /XYZ (bad) 5 9]",{.page=0}},
+  {"/Dest [3 0 R /XYZ null 2 -1]",{.page=0}},
+  {"/Dest [4 0 R /Fit 8]",{.page=1}},
+  {"/Dest [4 0 R /NotFit]",{.page=1}},
+  {"/Dest [2 0 R /Fit]",{.page=SIZE_MAX}},
+  {"/Dest [0 /XYZ 2 3 1]",{.page=SIZE_MAX}},
+  {"/A << /S /URI /URI (https://example.org/) >>",{.page=SIZE_MAX}},
+  {"/A << /S /GoToR /D [3 0 R /Fit] >>",{.page=SIZE_MAX}},
+  {"/Dest (missing)",{.page=SIZE_MAX}},
+  {"/Dest [3 0 R /FitV 127 0 R]",{.page=0}},
+  {"/Dest [4 0 R /FitH null]",{.page=1,.mode=EXR_PDF_DEST_FIT_H}},
+  {"/Dest [4 0 R /XYZ null 11.75 null]",{.page=1,.mode=EXR_PDF_DEST_XYZ,.present=EXR_PDF_DEST_TOP,.top=11.75}}
+};
+static void destination_sample(void) {
+  size_t count=sizeof(destinations)/sizeof(*destinations);
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R /Dests 6 0 R /Names 7 0 R /StructTreeRoot 8 0 R >>");
+  sample_object(2,"<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [-150 -20 500 600] >>");
+  sample_object(3,"<< /Type /Page /Parent 2 0 R /Rotate 90 >>");
+  sample_object(4,"<< /Type /Page /Parent 2 0 R /CropBox [20 50 400 550] >>");
+  sample_object(5,"<< /Type /Outlines /First 40 0 R >>");
+  sample_object(6,"<< /Old 12 0 R >>");
+  sample_object(7,"<< /Dests 10 0 R >>");
+  sample_object(8,"<< /Type /StructTreeRoot /K [9 0 R] >>");
+  sample_object(9,"<< /Type /StructElem /Pg 4 0 R /S /P /Alt (alternate) /K [12 "
+    "<< /Type /MCR /Pg 3 0 R /MCID 13 >> << /Type /OBJR /Obj 5 0 R >>] >>");
+  sample_object(10,"<< /Kids [11 0 R] >>");
+  /* Loading this names leaf grows the underlying value arena. */
+  sample_offsets[11]=sample_length;
+  sample_print("11 0 obj\n<< /Padding [");
+  for(unsigned i=0;i<4096;i++) sample_print("0 ");
+  sample_print("] /Names [(A) [3 0 R /Fit] 14 0 R 15 0 R] >>\nendobj\n");
+  sample_object(12,"<< /D 13 0 R >>");
+  sample_object(13,"[4 0 R /XYZ null 0 0]");
+  sample_object(14,"(viewport)");
+  sample_object(15,"<< /D [4 0 R /FitR -3 -5 200.25 440.5] >>");
+  sample_object(16,"<< /S /GoTo /D 14 0 R >>");
+  sample_object(17,"/XYZ");
+  sample_object(18,"-128.25");
+  sample_object(19,"null");
+  sample_object(20,"1.5");
+  sample_object(21,"[3 0 R 17 0 R 18 0 R 19 0 R 20 0 R]");
+  for(unsigned i=0;i<count;i++) {
+    sample_offsets[40+i]=sample_length;
+    sample_print("%u 0 obj\n<< /Title (Entry %u) /Parent %u 0 R %s ",40+i,i,i==1 ? 40u : 5u,destinations[i].entry);
+    if(!i) sample_print("/First 41 0 R /Last 41 0 R /Next 42 0 R ");
+    else if(i!=1 && i+1<count) sample_print("/Next %u 0 R ",41+i);
+    sample_print(">>\nendobj\n");
+  }
+  sample_end();
+}
+static void check_destinations(const exr_pdf_navigation_snapshot *snapshot) {
+  size_t outlines=sizeof(destinations)/sizeof(*destinations),count=0,n=0;
+  const exr_pdf_navigation_item *items=exr_pdf_navigation_items(snapshot,&count);
+  const exr_pdf_mcid_ref *refs=exr_pdf_navigation_mcids(snapshot,&n);
+  CHECK(items && count==outlines+1 && items==exr_pdf_navigation_items(snapshot,NULL));
+  CHECK(refs && n==2 && refs==exr_pdf_navigation_mcids(snapshot,NULL));
+  for(size_t i=0;i<outlines;i++) {
+    const exr_pdf_destination *want=&destinations[i].view;
+    const exr_pdf_destination *got=exr_pdf_navigation_destination(snapshot,i);
+    char label[40];snprintf(label,sizeof(label),"Entry %zu",i);
+    CHECK(items[i].title && !strcmp(items[i].title,label));
+    CHECK(!items[i].tagged && items[i].page==want->page && items[i].parent==(i==1 ? 0 : SIZE_MAX));
+    if(!want->mode) { CHECK(!got); continue; }
+    CHECK(got && got->page==want->page && got->mode==want->mode && got->present==want->present);
+    CHECK(got->left==want->left && got->top==want->top && got->right==want->right &&
+          got->bottom==want->bottom && got->zoom==want->zoom);
+  }
+  CHECK(items[outlines].tagged && !strcmp(items[outlines].role,"P"));
+  CHECK(items[outlines].alt && !strcmp(items[outlines].alt,"alternate"));
+  CHECK(refs[0].item==outlines && refs[0].page==1 && refs[0].mcid==12);
+  CHECK(refs[1].item==outlines && refs[1].page==0 && refs[1].mcid==13);
+  CHECK(!exr_pdf_navigation_destination(snapshot,outlines));
+  CHECK(!exr_pdf_navigation_destination(snapshot,count));
+  CHECK(!exr_pdf_navigation_destination(snapshot,SIZE_MAX));
+}
+static int cancel_navigation(void *context) { return ++*(unsigned *)context>=3; }
+static void navigation_snapshots(void) {
+  exr_pdf_navigation_snapshot *raw=NULL,*opened=NULL;
+  exr_pdf_navigation_item *old=NULL;
+  exr_pdf_mcid_ref *refs=NULL;
+  exr_fixed_document *doc=NULL;
+  size_t count,n;
+  destination_sample();
+  CHECK(!exr_pdf_navigation_snapshot_read(sample_pdf,sample_length,&raw,&error) && raw);
+  CHECK(!exr_pdf_navigation_read_ex(sample_pdf,sample_length,&old,&count,&refs,&n,&error));
+  CHECK(count==sizeof(destinations)/sizeof(*destinations)+1 && n==2);
+  for(size_t i=0;i<count-1;i++) CHECK(old[i].page==destinations[i].view.page);
+  CHECK(refs[0].item==count-1 && refs[1].item==count-1);
+  exr_pdf_navigation_free(old,count);exr_free(refs);
+  CHECK(!exr_fixed_open_memory(EXR_PDF,sample_pdf,sample_length,NULL,&doc,&error));
+  unsigned calls=0;
+  exr_control control={cancel_navigation,NULL,&calls};
+  opened=raw;
+  CHECK(exr_pdf_document_navigation_snapshot(doc,&control,&opened,&error)==EXR_CANCELLED);
+  CHECK(!opened && calls>=3);
+  CHECK(!exr_pdf_document_navigation_snapshot(doc,NULL,&opened,&error) && opened);
+  exr_fixed_free(doc);
+  memset(sample_pdf,0,sample_length);
+  check_destinations(raw);
+  exr_pdf_navigation_snapshot_free(raw);
+  check_destinations(opened);
+  exr_pdf_navigation_snapshot_free(opened);
+  exr_pdf_navigation_snapshot_free(NULL);
+  CHECK(!exr_pdf_navigation_items(NULL,&count) && !count);
+  CHECK(!exr_pdf_navigation_mcids(NULL,&n) && !n);
+  CHECK(!exr_pdf_navigation_destination(NULL,0));
+  CHECK(exr_pdf_document_navigation_snapshot(NULL,NULL,&raw,&error)==EXR_ARGUMENT && !raw);
+  CHECK(exr_pdf_navigation_snapshot_read(NULL,0,&raw,&error)==EXR_ARGUMENT && !raw);
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Pages 2 0 R >>");
+  sample_object(2,"<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 80 80] >>");
+  sample_object(3,"<< /Type /Page /Parent 2 0 R >>");
+  sample_end();
+  CHECK(exr_pdf_navigation_snapshot_read(sample_pdf,sample_length,NULL,&error)==EXR_ARGUMENT);
+  CHECK(!exr_pdf_navigation_snapshot_read(sample_pdf,sample_length,&raw,&error) && raw);
+  CHECK(!exr_pdf_navigation_items(raw,&count) && !count);
+  CHECK(!exr_pdf_navigation_mcids(raw,&n) && !n);
+  CHECK(!exr_pdf_navigation_destination(raw,0));
+  exr_pdf_navigation_snapshot_free(raw);
+}
+static void destination_limits(void) {
+  exr_pdf_navigation_snapshot *snapshot=NULL;
+  for(unsigned cycle=0;cycle<2;cycle++) {
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /Pages 2 0 R /Outlines << /First 4 0 R >> /Names << /Dests 5 0 R >> >>");
+    sample_object(2,"<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 80 80] >>");
+    sample_object(3,"<< /Type /Page /Parent 2 0 R >>");
+    sample_object(4,"<< /Title (Start) /Dest [3 0 R /XYZ 0 80 1] /Next 6 0 R >>");
+    if(cycle) sample_object(5,"<< /Kids [5 0 R] >>");
+    else {
+      /* Repeated misses share the same traversal budget. */
+      sample_offsets[5]=sample_length;
+      sample_print("5 0 obj\n<< /Names [");
+      for(unsigned i=0;i<4096;i++) sample_print("(N%04u) null ",i);
+      sample_print("] >>\nendobj\n");
+    }
+    for(unsigned i=6;i<=70;i++) {
+      sample_offsets[i]=sample_length;
+      sample_print("%u 0 obj\n<< /Dest (Z) ",i);
+      if(i<70) sample_print("/Next %u 0 R",i+1);
+      sample_print(" >>\nendobj\n");
+    }
+    sample_end();
+    CHECK(exr_pdf_navigation_snapshot_read(sample_pdf,sample_length,&snapshot,&error)==EXR_LIMIT && !snapshot);
+  }
+}
 static void reference_budget(void) {
+  exr_pdf_navigation_snapshot *snapshot=NULL;
   exr_pdf_navigation_item *nav=NULL;
   exr_pdf_mcid_ref *refs=NULL;
   size_t n,count;
@@ -54,10 +222,17 @@ static void reference_budget(void) {
   sample_tagged("",many);
   CHECK(exr_pdf_navigation_read_ex(sample_pdf,sample_length,&nav,&count,&refs,&n,&error)==EXR_LIMIT);
   CHECK(!nav && !count && !refs && !n);
+  CHECK(exr_pdf_navigation_snapshot_read(sample_pdf,sample_length,&snapshot,&error)==EXR_LIMIT && !snapshot);
   many[2*65536+1]=']'; many[2*65536+2]=0;
   sample_tagged("",many);
   CHECK(!exr_pdf_navigation_read_ex(sample_pdf,sample_length,&nav,&count,&refs,&n,&error));
   CHECK(n==65536 && count==2 && refs[n-1].mcid==5 && refs[n-1].item==1);
+  CHECK(!exr_pdf_navigation_snapshot_read(sample_pdf,sample_length,&snapshot,&error));
+  size_t snapshot_ref_count=0;
+  const exr_pdf_mcid_ref *last=exr_pdf_navigation_mcids(snapshot,&snapshot_ref_count);
+  CHECK(last && snapshot_ref_count==n && last[n-1].item==1 && last[n-1].mcid==5);
+  CHECK(count==2);
+  exr_pdf_navigation_snapshot_free(snapshot);
   exr_free(refs); exr_pdf_navigation_free(nav,count);
 }
 static void labels(void) {
@@ -167,6 +342,7 @@ static void marks(void) {
 }
 int main(int argc,char **argv) {
   labels(); marks(); mark_scopes(); reference_budget();
+  navigation_snapshots(); destination_limits();
   char data[8192]; size_t size,count;
   exr_fixed_document *doc=NULL;
   exr_page_annotation *a=NULL;

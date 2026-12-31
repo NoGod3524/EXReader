@@ -2,10 +2,21 @@
 #include "pdf_internal.h"
 #include <stdio.h>
 
+struct exr_pdf_navigation_snapshot {
+  exr_pdf_navigation_item *items;
+  size_t count;
+  exr_pdf_mcid_ref *refs;
+  size_t ref_count;
+  exr_pdf_destination *destinations;
+  size_t destination_capacity;
+};
+
 /* Resolution can relocate the value arena. Retain only IDs across calls. */
 typedef struct { uint32_t object; size_t page; } page_entry;
 typedef struct {
   exr_pdf_file *file;
+  exr_pdf_navigation_snapshot *snapshot;
+  const exr_control *control;
   const exr_pdf_page_info *pages;
   size_t count,steps,used,bytes;
   exr_pdf_navigation_item *items;
@@ -21,6 +32,7 @@ typedef struct {
 static uint32_t resolve_id(navigation *n,uint32_t id) {
   uint32_t result=EXR_PDF_NONE;
   if(n->status==EXR_OK && ++n->steps>262144) n->status=exr_fail(n->error,EXR_LIMIT,"PDF navigation step limit");
+  if(n->status==EXR_OK && n->control && !(n->steps&63)) n->status=exr_control_cancel(n->control,n->error);
   if(n->status==EXR_OK) n->status=exr_pdf_resolve(n->file,id,&result,n->error);
   return result;
 }
@@ -70,7 +82,61 @@ static uint32_t named(navigation *n,uint32_t tree,const char *name,unsigned dept
   }
   return EXR_PDF_NONE;
 }
-static size_t destination(navigation *n,uint32_t id) {
+/* The page index remains useful even if a viewer cannot apply the view.
+   Consume only the view operands in the snapshot path. Keep the original
+   array cell ID to find the next sibling after resolving an indirect value. */
+static void destination_view(navigation *n,uint32_t at,size_t page,size_t index) {
+  static const struct {
+    const char *name;
+    exr_pdf_destination_mode mode;
+    unsigned fields[4];
+  } views[]={
+    {"XYZ",EXR_PDF_DEST_XYZ,{EXR_PDF_DEST_LEFT,EXR_PDF_DEST_TOP,EXR_PDF_DEST_ZOOM}},
+    {"Fit",EXR_PDF_DEST_FIT,{0}},
+    {"FitH",EXR_PDF_DEST_FIT_H,{EXR_PDF_DEST_TOP}},
+    {"FitV",EXR_PDF_DEST_FIT_V,{EXR_PDF_DEST_LEFT}},
+    {"FitR",EXR_PDF_DEST_FIT_R,{EXR_PDF_DEST_LEFT,EXR_PDF_DEST_BOTTOM,EXR_PDF_DEST_RIGHT,EXR_PDF_DEST_TOP}},
+    {"FitB",EXR_PDF_DEST_FIT_B,{0}},
+    {"FitBH",EXR_PDF_DEST_FIT_BH,{EXR_PDF_DEST_TOP}},
+    {"FitBV",EXR_PDF_DEST_FIT_BV,{EXR_PDF_DEST_LEFT}}
+  };
+  uint32_t mode=resolve_id(n,at);
+  size_t i=0;
+  while(i<sizeof(views)/sizeof(*views) && !exr_pdf_name_is(n->file,mode,views[i].name)) i++;
+  if(i==sizeof(views)/sizeof(*views)) return;
+  exr_pdf_destination dest={.page=page,.mode=views[i].mode};
+  unsigned k=0;
+  for(at=next_id(n,at);at!=EXR_PDF_NONE;at=next_id(n,at)) {
+    if(k>=4 || !views[i].fields[k]) return;
+    unsigned field=views[i].fields[k++];
+    const exr_pdf_value *v=exr_pdf_value_at(n->file,resolve_id(n,at));
+    if(!v) return;
+    if(v->kind==EXR_PDF_NULL) continue;
+    if(v->kind!=EXR_PDF_INT && v->kind!=EXR_PDF_REAL) return;
+    double value=v->kind==EXR_PDF_INT ? (double)v->u.integer : v->u.number;
+    if(!isfinite(value) || (field==EXR_PDF_DEST_ZOOM && value<0)) return;
+    dest.present|=field;
+    if(field==EXR_PDF_DEST_LEFT) dest.left=value;
+    else if(field==EXR_PDF_DEST_TOP) dest.top=value;
+    else if(field==EXR_PDF_DEST_RIGHT) dest.right=value;
+    else if(field==EXR_PDF_DEST_BOTTOM) dest.bottom=value;
+    else dest.zoom=value;
+  }
+  if(dest.mode==EXR_PDF_DEST_FIT_R &&
+     dest.present!=(EXR_PDF_DEST_LEFT|EXR_PDF_DEST_BOTTOM|EXR_PDF_DEST_RIGHT|EXR_PDF_DEST_TOP)) return;
+  exr_pdf_navigation_snapshot *s=n->snapshot;
+  if(index>=s->destination_capacity) {
+    /* The walk bounds index below 4096. A zero mode marks a gap. */
+    size_t capacity=16;
+    while(capacity<=index) capacity*=2;
+    exr_pdf_destination *p=realloc(s->destinations,capacity*sizeof(*p));
+    if(!p) { n->status=exr_fail(n->error,EXR_MEMORY,"PDF destination allocation failed"); return; }
+    memset(p+s->destination_capacity,0,(capacity-s->destination_capacity)*sizeof(*p));
+    s->destinations=p; s->destination_capacity=capacity;
+  }
+  s->destinations[index]=dest;
+}
+static size_t destination(navigation *n,uint32_t id,size_t index) {
   uint32_t d=get(n,id,"Dest");
   if(d==EXR_PDF_NONE) {
     uint32_t a=get(n,id,"A");
@@ -89,7 +155,10 @@ static size_t destination(navigation *n,uint32_t id) {
     v=exr_pdf_value_at(n->file,d);
   }
   if(v && v->kind==EXR_PDF_DICT) d=get(n,d,"D");
-  return page_number(n,resolve_id(n,first(n,d)));
+  uint32_t at=first(n,d);
+  size_t page=page_number(n,resolve_id(n,at));
+  if(n->snapshot && page!=SIZE_MAX) destination_view(n,next_id(n,at),page,index);
+  return page;
 }
 static int safe_uri(const char *uri) {
   static const char *const schemes[]={"https://","http://","mailto:"};
@@ -119,7 +188,7 @@ exr_status exr_pdf_link_target(exr_pdf_file *file,uint32_t id,const exr_pdf_page
     if(*target && !safe_uri(*target)) { free(*target); *target=NULL; }
     *external=1;
   } else {
-    size_t page=destination(&n,id);
+    size_t page=destination(&n,id,SIZE_MAX);
     if(page!=SIZE_MAX) {
       char text[32]; int len=snprintf(text,sizeof(text),"%zu",page);
       *target=exr_copy(text,(size_t)len);
@@ -210,7 +279,7 @@ static void walk(navigation *n,uint32_t id,size_t parent,size_t page,unsigned de
         if(s && len<sizeof(item->role)) for(size_t k=0;k<len && s[k]>=33 && s[k]<=126;k++) item->role[k]=(char)s[k];
       }
       item->alt=label(n,get(n,id,"Alt"));
-    } else item->page=destination(n,id);
+    } else item->page=destination(n,id,index);
     walk(n,get(n,id,tags ? "K" : "First"),index,item->page,depth+1,tags);
     if(tags) return;
     id=get(n,id,"Next");
@@ -222,8 +291,9 @@ void exr_pdf_navigation_free(exr_pdf_navigation_item *items,size_t count) {
 }
 static exr_status navigation_read(exr_fixed_document *document,const exr_control *control,
   const void *data,size_t size,exr_pdf_navigation_item **out,size_t *count,
-  exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error) {
-  navigation n={.error=error,.extended=refs!=NULL}; exr_pdf_page_info *pages=NULL;
+  exr_pdf_mcid_ref **refs,size_t *ref_count,exr_pdf_navigation_snapshot *snapshot,exr_error *error) {
+  navigation n={.error=error,.extended=refs!=NULL,.snapshot=snapshot,.control=control};
+  exr_pdf_page_info *pages=NULL;
   if(out) *out=NULL;
   if(count) *count=0;
   if(!out || !count) return exr_fail(error,EXR_ARGUMENT,"Missing navigation output");
@@ -239,8 +309,11 @@ static exr_status navigation_read(exr_fixed_document *document,const exr_control
     n.index=malloc(n.count*sizeof(*n.index));
     if(!n.index) n.status=exr_fail(error,EXR_MEMORY,"PDF navigation page index allocation failed");
     else {
-      for(size_t i=0;i<n.count;i++) n.index[i]=(page_entry){pages[i].object,i};
-      qsort(n.index,n.count,sizeof(*n.index),compare_page);
+      for(size_t i=0;i<n.count;i++) {
+        if(control && !(i&1023) && (n.status=exr_control_cancel(control,error))!=EXR_OK) break;
+        n.index[i]=(page_entry){pages[i].object,i};
+      }
+      if(n.status==EXR_OK) qsort(n.index,n.count,sizeof(*n.index),compare_page);
     }
   }
   if(n.status==EXR_OK) {
@@ -248,15 +321,18 @@ static exr_status navigation_read(exr_fixed_document *document,const exr_control
     walk(&n,get(&n,get(&n,root,"Outlines"),"First"),SIZE_MAX,SIZE_MAX,0,0);
     walk(&n,get(&n,get(&n,root,"StructTreeRoot"),"K"),SIZE_MAX,SIZE_MAX,0,1);
   }
-  if(n.status==EXR_OK && n.used) { *out=n.items; *count=n.used; }
+  if(n.status==EXR_OK && control) n.status=exr_control_cancel(control,error);
+  /* A snapshot owns even partially collected items during error cleanup.
+     Legacy output pairs stay empty on failure. */
+  if((n.status==EXR_OK || snapshot) && n.used) { *out=n.items; *count=n.used; }
   else exr_pdf_navigation_free(n.items,n.used);
-  if(n.status==EXR_OK && refs) { *refs=n.refs; *ref_count=n.ref_count; }
+  if((n.status==EXR_OK || snapshot) && refs) { *refs=n.refs; *ref_count=n.ref_count; }
   else free(n.refs);
   free(n.index); free(pages); exr_pdf_snapshot_end(document,n.file,n.status);
   return n.status;
 }
 exr_status exr_pdf_navigation_read(const void *data,size_t size,exr_pdf_navigation_item **out,size_t *count,exr_error *error) {
-  return navigation_read(NULL,NULL,data,size,out,count,NULL,NULL,error);
+  return navigation_read(NULL,NULL,data,size,out,count,NULL,NULL,NULL,error);
 }
 static exr_status navigation_ex(exr_fixed_document *document,const exr_control *control,
   const void *data,size_t size,exr_pdf_navigation_item **out,size_t *count,
@@ -268,7 +344,7 @@ static exr_status navigation_ex(exr_fixed_document *document,const exr_control *
     if(count) *count=0;
     return exr_fail(error,EXR_ARGUMENT,"Missing navigation MCID output");
   }
-  return navigation_read(document,control,data,size,out,count,refs,ref_count,error);
+  return navigation_read(document,control,data,size,out,count,refs,ref_count,NULL,error);
 }
 exr_status exr_pdf_navigation_read_ex(const void *data,size_t size,exr_pdf_navigation_item **out,size_t *count,
   exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error) {
@@ -277,4 +353,44 @@ exr_status exr_pdf_navigation_read_ex(const void *data,size_t size,exr_pdf_navig
 exr_status exr_pdf_document_navigation(exr_fixed_document *document,const exr_control *control,
   exr_pdf_navigation_item **out,size_t *count,exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error) {
   return navigation_ex(document,control,NULL,0,out,count,refs,ref_count,error);
+}
+void exr_pdf_navigation_snapshot_free(exr_pdf_navigation_snapshot *snapshot) {
+  if(!snapshot) return;
+  exr_pdf_navigation_free(snapshot->items,snapshot->count);
+  free(snapshot->refs);
+  free(snapshot->destinations);
+  free(snapshot);
+}
+static exr_status snapshot_read(exr_fixed_document *document,const exr_control *control,
+  const void *data,size_t size,exr_pdf_navigation_snapshot **out,exr_error *error) {
+  if(!out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF navigation snapshot output");
+  *out=NULL;
+  if(!document && !data) return exr_fail(error,EXR_ARGUMENT,"Missing PDF navigation input");
+  exr_pdf_navigation_snapshot *snapshot=calloc(1,sizeof(*snapshot));
+  if(!snapshot) return exr_fail(error,EXR_MEMORY,"PDF navigation snapshot allocation failed");
+  exr_status status=navigation_read(document,control,data,size,&snapshot->items,&snapshot->count,
+    &snapshot->refs,&snapshot->ref_count,snapshot,error);
+  if(status==EXR_OK) *out=snapshot;
+  else exr_pdf_navigation_snapshot_free(snapshot);
+  return status;
+}
+exr_status exr_pdf_navigation_snapshot_read(const void *data,size_t size,exr_pdf_navigation_snapshot **out,exr_error *error) {
+  return snapshot_read(NULL,NULL,data,size,out,error);
+}
+exr_status exr_pdf_document_navigation_snapshot(exr_fixed_document *document,const exr_control *control,
+  exr_pdf_navigation_snapshot **out,exr_error *error) {
+  return snapshot_read(document,control,NULL,0,out,error);
+}
+const exr_pdf_navigation_item *exr_pdf_navigation_items(const exr_pdf_navigation_snapshot *snapshot,size_t *count) {
+  if(count) *count=snapshot ? snapshot->count : 0;
+  return snapshot ? snapshot->items : NULL;
+}
+const exr_pdf_mcid_ref *exr_pdf_navigation_mcids(const exr_pdf_navigation_snapshot *snapshot,size_t *count) {
+  if(count) *count=snapshot ? snapshot->ref_count : 0;
+  return snapshot ? snapshot->refs : NULL;
+}
+const exr_pdf_destination *exr_pdf_navigation_destination(const exr_pdf_navigation_snapshot *snapshot,size_t index) {
+  if(!snapshot || index>=snapshot->count || index>=snapshot->destination_capacity ||
+     !snapshot->destinations[index].mode) return NULL;
+  return snapshot->destinations+index;
 }
