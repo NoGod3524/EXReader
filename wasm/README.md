@@ -37,12 +37,12 @@ Pass licensed font bytes as `{ fallback }` for unembedded fonts and for labels t
 
 | Artifact | `179838178` bytes | Current bytes |
 | --- | ---: | ---: |
-| `exreader.wasm` | 3,999,148 | 2,444,703 |
-| gzip level 9 | 1,752,362 | 1,222,716 |
-| Brotli, Node defaults | 1,400,982 | 1,034,755 |
-| `exreader.js` | 27,755 | 28,272 |
+| `exreader.wasm` | 3,999,148 | 2,453,682 |
+| gzip level 9 | 1,752,362 | 1,239,135 |
+| Brotli, Node defaults | 1,400,982 | 1,045,627 |
+| `exreader.js` | 27,755 | 28,394 |
 
-The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `4515c0b2ac630291d2c65ed45c417737151232017b34ec0c29584a85ca48e106`. The [parity report](../PDFJS_PARITY_REPORT.md#web-artifacts) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
+The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node v24.19.0 compressed the binary alone. The loader and module come from [one verified build](https://github.com/NoGod3524/EXReader/actions/runs/53021155524). The WASM SHA-256 is `a17f57c57bbafd82b99979ea15bb4ace350baa531305b47a8274743a67a49496`. The [parity report](../PDFJS_PARITY_REPORT.md#web-artifacts) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
 
 ## Font families and optional content
 
@@ -395,7 +395,7 @@ The following sizes are bytes. Code and data count section payloads, so the tota
 | `75258d97f` | 1,623,223 | 668,229 | 2,297,692 |
 | `d24f5427e` | 2,457,756 | 669,124 | 3,133,588 |
 | `179838178` | 2,567,439 | 1,424,926 | 3,999,148 |
-| Current | 1,675,247 | 761,364 | 2,444,703 |
+| Current | 1,680,427 | 764,779 | 2,453,682 |
 
 The first increase was mostly code. The second added 755,802 bytes of data, including the font and the CMaps. With a host font and the Release `-O3` defaults, the module measured 3,442,797 bytes with default Asyncify instrumentation, 2,672,989 with the targeted callbacks and 2,579,654 with Asyncify disabled for measurement. The last configuration cannot stream PDFs.
 
@@ -405,7 +405,7 @@ When changing the toolchain, optimization flags or callbacks, inspect a build wi
 
 ### Compiler comparison
 
-The current build uses `-O3` for hot rendering paths and the LittleCMS tone curve and interpolation code. It links at `-Os` and uses `-Oz` for the Web bridge, range source, FreeType, miniz, Expat, mbedTLS, the rest of LittleCMS, OpenJPEG, selected PDF parsers and the JBIG2 and CCITT decoders. The [font packer](../tools/pack_pdf_names.py) stores compressed glyph names and a dense array of Adobe glyph values indexed by the original glyph number. It checks the name boundaries and reserves 0xffff for names with no mapping. The Web module inflates the differences between adjacent 16-bit entries once and restores the exact original values. The table below records the earlier compiler comparison. The [paint measurements](../tools/hell_corpus/wild/speed/README.md) cover subsequent gradient, mesh and colour changes. SIMD worked in all three runtimes, but the full `-msimd128` build exceeded both limits.
+This build links at `-Oz` with LTO for the private codecs. It uses `-Os` for most graphics and radial shading, `-O2` for mesh shading and the ICC wrapper, and `-O3` for LittleCMS tone curves and interpolation. The bridge, most PDF sources, selected graphics files and private dependencies use `-Oz`. The [font packer](../tools/pack_pdf_names.py) stores compressed glyph names and a dense array of Adobe glyph values indexed by the original glyph number. It checks the name boundaries and reserves 0xffff for names with no mapping. The Web module inflates the differences between adjacent 16-bit entries once and restores the exact original values. The table below records the earlier compiler comparison. The [paint measurements](../tools/hell_corpus/wild/speed/README.md) cover subsequent gradient, mesh and colour changes. SIMD worked in all three runtimes, but the full `-msimd128` build exceeded both limits.
 
 | Emscripten 4.0.21 flags | Raw bytes | Brotli bytes | Node 24.19 | Node 26.15 | Chrome 158 |
 | --- | ---: | ---: | ---: | ---: | ---: |
