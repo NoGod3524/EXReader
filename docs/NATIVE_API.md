@@ -681,6 +681,8 @@ options 可为 NULL；非空时清零并设置 struct_size。fallback_font 是�
 
 例如目录目标为 `[3 0 R /XYZ 12 90 1.5]` 时，`exr_pdf_navigation_destination(snapshot, index)` 返回对应页号、左侧坐标 12、顶部坐标 90 和缩放 1.5。坐标属于 PDF 默认用户空间，宿主应结合可见框、旋转和视口转换。先检查 `present` 再读取字段，避免把未指定的位置当成零坐标。遇到 `FitR` 时按矩形缩放，遇到只有页码的旧式目标时可继续使用导航项的 `page`。
 
+结构元素可以通过 `exr_pdf_navigation_tag` 查询映射后的角色、语言和替代文字。角色 `/MyHeading` 映射到 `/H1` 时，导航项仍保存 `MyHeading`。朗读可选用 `replacement_text`，普通复制和正文检索保留页面文本。按 `page`、`stream` 和 `mcid` 连接 `exr_pdf_text_mcids` 取得 UTF-8 区间。
+
 ## PDF 文字快照（S068）
 
 `exr_fixed_load_text` 现在支持内置 PDF。结果按内容操作符顺序连接 ToUnicode / 已知编码语义映射，保留多字符连字、NUL、非 BMP 字符以及嵌套 Form 的完整变换。源坐标仍未应用页面 CropBox、Rotate 和 UserUnit；使用公开 viewport 矩阵映射到屏幕。无需宿主字体，也不需要可绘制的嵌入字体轮廓。

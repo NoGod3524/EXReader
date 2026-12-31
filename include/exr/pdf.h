@@ -98,6 +98,17 @@ EXR_API const exr_pdf_mcid_ref *exr_pdf_navigation_mcids(const exr_pdf_navigatio
    or NULL for a tag, invalid index, malformed destination or external action. */
 EXR_API const exr_pdf_destination *exr_pdf_navigation_destination(const exr_pdf_navigation_snapshot *snapshot,
   size_t index);
+/* Borrowed structure semantics at the same navigation_items index. Returns
+   NULL for an outline or invalid index. The item retains /S, /Alt and /T.
+   Missing strings are NULL. An explicit empty string remains present. */
+typedef struct {
+  const char *mapped_role;      /* Follow /RoleMap, keeping /S for absent, cyclic or invalid mappings. */
+  const char *language;         /* Nearest /Lang on the element, an ancestor or the catalog. */
+  const char *actual_text;      /* The element's own /ActualText. */
+  const char *replacement_text; /* /ActualText if present, otherwise /Alt. Does not change page text. */
+} exr_pdf_tag_info;
+EXR_API const exr_pdf_tag_info *exr_pdf_navigation_tag(const exr_pdf_navigation_snapshot *snapshot,
+  size_t index);
 /* Borrowed nonempty [start,end) UTF-8 byte ranges in exr_fixed_text_string.
    Nested sequences may overlap. Match the page, stream and MCID to a ref.
    Ranges remain valid until exr_fixed_text_free. */

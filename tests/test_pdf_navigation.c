@@ -340,7 +340,100 @@ static void marks(void) {
   CHECK(!exr_fixed_load_text(doc,1,NULL,&text,&error));
   exr_fixed_text_free(text); exr_fixed_free(doc);
 }
+static void tag_begin(void) {
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Pages 2 0 R /Lang (en-US) /StructTreeRoot 5 0 R "
+                  "/Outlines << /First << /Title (Index) >> >> >>");
+  sample_object(2,"<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 100 100] "
+                  "/Resources << /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+                  "/Encoding /WinAnsiEncoding >> >> >> >>");
+  sample_object(3,"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>");
+  sample_stream(4,"","/MyHeading << /MCID 7 >> BDC BT /F 10 Tf 5 70 Td (Title) Tj ET EMC");
+}
+static void tag_semantics(void) {
+  tag_begin();
+  sample_object(5,"<< /Type /StructTreeRoot /RoleMap 6 0 R /K [7 0 R << /S /Other >>] >>");
+  sample_object(6,"<< /MyHeading /Heading /Heading 9 0 R /Aside /Custom /Cycle /Loop /Loop /Cycle /Bad 12 >>");
+  sample_object(7,"<< /Type /StructElem /S /MyHeading /T (Section) /Alt (Caption) /ActualText 8 0 R "
+                  "/Pg 3 0 R /K [7 << /S /Aside /Lang <FEFF007A0068002D0043004E> /Alt (Note) "
+                  "/K << /S /Cycle /ActualText <FEFF7AE0D83DDE00> >> >> "
+                  "<< /S /Bad /ActualText () /Alt (Ignored) /Lang () /K << /S /Span /Alt () >> >>] >>");
+  sample_object(8,"(Heading one)");
+  sample_object(9,"/H1");
+  sample_end();
+  exr_pdf_navigation_snapshot *s=NULL;
+  exr_fixed_document *doc=NULL;
+  exr_fixed_text *text=NULL;
+  CHECK(!exr_fixed_open_memory(EXR_PDF,sample_pdf,sample_length,NULL,&doc,&error));
+  CHECK(!exr_pdf_document_navigation_snapshot(doc,NULL,&s,&error));
+  CHECK(!exr_fixed_load_text(doc,0,NULL,&text,&error));
+  exr_fixed_free(doc);
+  memset(sample_pdf,0,sample_length);
+  size_t count;
+  const exr_pdf_navigation_item *items=exr_pdf_navigation_items(s,&count);
+  CHECK(count==7 && !exr_pdf_navigation_tag(NULL,0) && !exr_pdf_navigation_tag(s,0) && !exr_pdf_navigation_tag(s,count));
+  CHECK(!strcmp(items[1].role,"MyHeading") && !strcmp(items[1].title,"Section") && !strcmp(items[1].alt,"Caption"));
+  const exr_pdf_tag_info *tag=exr_pdf_navigation_tag(s,1);
+  CHECK(tag && !strcmp(tag->mapped_role,"H1") && !strcmp(tag->language,"en-US"));
+  CHECK(!strcmp(tag->actual_text,"Heading one") && !strcmp(tag->replacement_text,"Heading one"));
+  const exr_pdf_mcid_ref *ref=exr_pdf_navigation_mcids(s,&count);
+  CHECK(count==1 && ref->item==1 && ref->mcid==7 && !ref->page && !ref->stream);
+  const exr_pdf_mcid_range *range=exr_pdf_text_mcids(text,&count);
+  CHECK(count==1 && range->mcid==7 && !range->start && range->end==5);
+  CHECK(!strcmp(exr_fixed_text_string(text,NULL),"Title"));
+  exr_fixed_text_free(text);
+  tag=exr_pdf_navigation_tag(s,2);
+  CHECK(!strcmp(tag->mapped_role,"Custom") && !tag->actual_text && !strcmp(tag->replacement_text,"Note"));
+  tag=exr_pdf_navigation_tag(s,3);
+  CHECK(!strcmp(tag->mapped_role,"Cycle") && !strcmp(tag->language,"zh-CN"));
+  CHECK(!strcmp(tag->actual_text,"\xe7\xab\xa0\xf0\x9f\x98\x80"));
+  tag=exr_pdf_navigation_tag(s,4);
+  CHECK(!strcmp(tag->mapped_role,"Bad") && !strcmp(tag->actual_text,"") && !strcmp(tag->replacement_text,""));
+  tag=exr_pdf_navigation_tag(s,5);
+  CHECK(!strcmp(tag->language,"") && !tag->actual_text && !strcmp(tag->replacement_text,""));
+  tag=exr_pdf_navigation_tag(s,6);
+  CHECK(!strcmp(tag->mapped_role,"Other") && !strcmp(tag->language,"en-US") && !tag->replacement_text);
+  exr_pdf_navigation_snapshot_free(s);
+}
+static int cancel_tag_walk(void *context) { return ++*(unsigned *)context>=8; }
+static void tag_limits(void) {
+  exr_pdf_navigation_snapshot *s=NULL;
+  tag_begin();
+  sample_object(5,"<< /RoleMap 6 0 R /K << /S /R0 >> >>");
+  sample_offsets[6]=sample_length;
+  sample_print("6 0 obj\n<< ");
+  for(unsigned i=0;i<65;i++) sample_print("/R%u /R%u ",i,i+1);
+  sample_print(">>\nendobj\n");
+  sample_end();
+  CHECK(exr_pdf_navigation_snapshot_read(sample_pdf,sample_length,&s,&error)==EXR_LIMIT && !s);
+  for(int large=0;large<=1;large++) {
+    tag_begin();
+    sample_object(5,"<< /RoleMap << /MyHeading /H1 >> /K << /S /P /Lang (de) /K 6 0 R >> >>");
+    sample_offsets[6]=sample_length;
+    sample_print("6 0 obj\n[");
+    for(unsigned i=0;i<128;i++) sample_print("<< /S /MyHeading /ActualText 7 0 R >> ");
+    sample_print("]\nendobj\n");
+    sample_offsets[7]=sample_length;
+    sample_print("7 0 obj\n(%0*d)\nendobj\n",large ? 65536 : 1,1);
+    sample_end();
+    if(large) {
+      CHECK(exr_pdf_navigation_snapshot_read(sample_pdf,sample_length,&s,&error)==EXR_LIMIT && !s);
+    } else {
+      exr_fixed_document *doc=NULL;
+      unsigned calls=0;
+      exr_control control={.cancelled=cancel_tag_walk,.context=&calls};
+      CHECK(!exr_fixed_open_memory(EXR_PDF,sample_pdf,sample_length,NULL,&doc,&error));
+      CHECK(exr_pdf_document_navigation_snapshot(doc,&control,&s,&error)==EXR_CANCELLED && !s);
+      CHECK(!exr_pdf_document_navigation_snapshot(doc,NULL,&s,&error));
+      exr_fixed_free(doc);
+      const exr_pdf_tag_info *tag=exr_pdf_navigation_tag(s,129);
+      CHECK(tag && !strcmp(tag->language,"de") && !strcmp(tag->actual_text,"1") && !strcmp(tag->mapped_role,"H1"));
+      exr_pdf_navigation_snapshot_free(s); s=NULL;
+    }
+  }
+}
 int main(int argc,char **argv) {
+  tag_semantics(); tag_limits();
   labels(); marks(); mark_scopes(); reference_budget();
   navigation_snapshots(); destination_limits();
   char data[8192]; size_t size,count;

@@ -2,6 +2,13 @@
 #include "pdf_internal.h"
 #include <stdio.h>
 
+/* Inherited languages and replacement text borrow from the snapshot.
+   Reallocating entries cannot move the strings they reference. */
+typedef struct {
+  exr_pdf_tag_info info;
+  char *mapped,*local_language;
+} tag_entry;
+
 struct exr_pdf_navigation_snapshot {
   exr_pdf_navigation_item *items;
   size_t count;
@@ -9,6 +16,9 @@ struct exr_pdf_navigation_snapshot {
   size_t ref_count;
   exr_pdf_destination *destinations;
   size_t destination_capacity;
+  tag_entry *tags;
+  size_t tag_capacity;
+  char *language;
 };
 
 /* Resolution can relocate the value arena. Retain only IDs across calls. */
@@ -23,7 +33,7 @@ typedef struct {
   page_entry *index;
   exr_pdf_mcid_ref *refs;
   size_t ref_count,ref_capacity;
-  uint32_t path[64];
+  uint32_t path[64],role_map;
   int extended;
   exr_status status;
   exr_error *error;
@@ -198,16 +208,73 @@ exr_status exr_pdf_link_target(exr_pdf_file *file,uint32_t id,const exr_pdf_page
   *steps=n.steps;
   return n.status;
 }
-static char *label(navigation *n,uint32_t id) {
-  char *text=NULL;
-  const exr_pdf_value *v=exr_pdf_value_at(n->file,id);
-  if(v && v->kind==EXR_PDF_STRING && n->status==EXR_OK)
-    n->status=exr_pdf_metadata_string(n->file,id,&text,n->error);
+static char *count_text(navigation *n,char *text) {
   if(text) {
     n->bytes+=strlen(text)+1;
     if(n->bytes>8*1024*1024) n->status=exr_fail(n->error,EXR_LIMIT,"PDF navigation text budget");
   }
   return text;
+}
+static char *label(navigation *n,uint32_t id) {
+  char *text=NULL;
+  const exr_pdf_value *v=exr_pdf_value_at(n->file,id);
+  if(v && v->kind==EXR_PDF_STRING && n->status==EXR_OK)
+    n->status=exr_pdf_metadata_string(n->file,id,&text,n->error);
+  return count_text(n,text);
+}
+/* Each key resolves to the same value ID on every visit. Keep IDs for cycle
+   detection and copy the decoded name before resolving the next link. */
+static char *mapped_role(navigation *n,uint32_t role,const char *original) {
+  uint32_t seen[64];
+  size_t depth=0;
+  while(n->status==EXR_OK) {
+    const exr_pdf_value *v=exr_pdf_value_at(n->file,role);
+    if(!v || v->kind!=EXR_PDF_NAME) return NULL;
+    char key[128];
+    size_t len=0;
+    const unsigned char *name=exr_pdf_bytes(n->file,role,&len);
+    if(!name || !len || len>=sizeof(key) || memchr(name,0,len)) return NULL;
+    memcpy(key,name,len); key[len]=0;
+    uint32_t next=get(n,n->role_map,key);
+    if(next==EXR_PDF_NONE) {
+      if(n->status!=EXR_OK || !strcmp(key,original)) return NULL;
+      uint32_t cp;
+      for(size_t at=0;at<len;) if(!exr_next(key,len,&at,&cp) || cp<32 || cp==127) return NULL;
+      char *text=exr_copy(key,len);
+      if(!text) n->status=exr_fail(n->error,EXR_MEMORY,"PDF structure role allocation failed");
+      return count_text(n,text);
+    }
+    for(size_t i=0;i<depth;i++) if(seen[i]==next) return NULL;
+    if(depth==64) { n->status=exr_fail(n->error,EXR_LIMIT,"PDF role mapping depth"); return NULL; }
+    seen[depth++]=next;
+    role=next;
+  }
+  return NULL;
+}
+static void read_tag(navigation *n,uint32_t id,uint32_t role,size_t index) {
+  exr_pdf_navigation_snapshot *s=n->snapshot;
+  if(!s->tag_capacity) {
+    s->language=label(n,get(n,exr_pdf_root(n->file),"Lang"));
+    if(n->status!=EXR_OK) return;
+  }
+  if(index>=s->tag_capacity) {
+    size_t capacity=16;
+    while(capacity<=index) capacity*=2;
+    tag_entry *p=realloc(s->tags,capacity*sizeof(*p));
+    if(!p) { n->status=exr_fail(n->error,EXR_MEMORY,"PDF structure allocation failed"); return; }
+    memset(p+s->tag_capacity,0,(capacity-s->tag_capacity)*sizeof(*p));
+    s->tags=p; s->tag_capacity=capacity;
+  }
+  const exr_pdf_navigation_item *item=&n->items[index];
+  tag_entry *entry=&s->tags[index];
+  exr_pdf_tag_info *info=&entry->info;
+  entry->mapped=mapped_role(n,role,item->role);
+  info->mapped_role=entry->mapped ? entry->mapped : (*item->role ? item->role : NULL);
+  entry->local_language=label(n,get(n,id,"Lang"));
+  info->language=entry->local_language;
+  if(!info->language) info->language=item->parent==SIZE_MAX ? s->language : s->tags[item->parent].info.language;
+  info->actual_text=label(n,get(n,id,"ActualText"));
+  info->replacement_text=info->actual_text ? info->actual_text : item->alt;
 }
 static void add_ref(navigation *n,size_t parent,size_t page,uint32_t id,uint32_t stream) {
   const exr_pdf_value *v=exr_pdf_value_at(n->file,id);
@@ -279,6 +346,7 @@ static void walk(navigation *n,uint32_t id,size_t parent,size_t page,unsigned de
         if(s && len<sizeof(item->role)) for(size_t k=0;k<len && s[k]>=33 && s[k]<=126;k++) item->role[k]=(char)s[k];
       }
       item->alt=label(n,get(n,id,"Alt"));
+      if(n->snapshot && n->status==EXR_OK) read_tag(n,id,role,index);
     } else item->page=destination(n,id,index);
     walk(n,get(n,id,tags ? "K" : "First"),index,item->page,depth+1,tags);
     if(tags) return;
@@ -319,7 +387,13 @@ static exr_status navigation_read(exr_fixed_document *document,const exr_control
   if(n.status==EXR_OK) {
     uint32_t root=exr_pdf_root(n.file);
     walk(&n,get(&n,get(&n,root,"Outlines"),"First"),SIZE_MAX,SIZE_MAX,0,0);
-    walk(&n,get(&n,get(&n,root,"StructTreeRoot"),"K"),SIZE_MAX,SIZE_MAX,0,1);
+    uint32_t tree=get(&n,root,"StructTreeRoot");
+    if(snapshot) {
+      n.role_map=get(&n,tree,"RoleMap");
+      const exr_pdf_value *map=exr_pdf_value_at(n.file,n.role_map);
+      if(!map || map->kind!=EXR_PDF_DICT) n.role_map=EXR_PDF_NONE;
+    }
+    walk(&n,get(&n,tree,"K"),SIZE_MAX,SIZE_MAX,0,1);
   }
   if(n.status==EXR_OK && control) n.status=exr_control_cancel(control,error);
   /* A snapshot owns even partially collected items during error cleanup.
@@ -356,6 +430,13 @@ exr_status exr_pdf_document_navigation(exr_fixed_document *document,const exr_co
 }
 void exr_pdf_navigation_snapshot_free(exr_pdf_navigation_snapshot *snapshot) {
   if(!snapshot) return;
+  for(size_t i=0;i<snapshot->tag_capacity;i++) {
+    free(snapshot->tags[i].mapped);
+    free(snapshot->tags[i].local_language);
+    free((void *)snapshot->tags[i].info.actual_text);
+  }
+  free(snapshot->tags);
+  free(snapshot->language);
   exr_pdf_navigation_free(snapshot->items,snapshot->count);
   free(snapshot->refs);
   free(snapshot->destinations);
@@ -393,4 +474,8 @@ const exr_pdf_destination *exr_pdf_navigation_destination(const exr_pdf_navigati
   if(!snapshot || index>=snapshot->count || index>=snapshot->destination_capacity ||
      !snapshot->destinations[index].mode) return NULL;
   return snapshot->destinations+index;
+}
+const exr_pdf_tag_info *exr_pdf_navigation_tag(const exr_pdf_navigation_snapshot *snapshot,size_t index) {
+  if(!snapshot || index>=snapshot->count || !snapshot->items[index].tagged) return NULL;
+  return &snapshot->tags[index].info;
 }

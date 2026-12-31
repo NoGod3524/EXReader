@@ -1,12 +1,12 @@
 # EXReader C SDK API 参考
 
-本参考覆盖当前 `include/` 的 **20/20 个公开头文件、539/539 个公开函数声明（100%）**，
+本参考覆盖当前 `include/` 的 **20/20 个公开头文件、540/540 个公开函数声明（100%）**，
 按 **15/15 个模块**组织，每个模块附一个完整、独立的 C11 程序。
 17 个头文件声明函数，`exreader.h`、`exr/core.h` 为聚合入口，`exr/version.h` 提供版本宏。
 `EXR_API` 函数声明是本参考的统计口径；类型、枚举、宏和回调类型不另计为导出函数。
 
 原 SDK 文档验收时，Windows 聚合 DLL 的 427 个具名导出全部覆盖：**427/427（100%）**；
-当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 143 个未冻结声明。
+当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 144 个未冻结声明。
 任务中的“约 389”是 [历史 ABI 快照](ABI.md) 的数值，不能作为当前总数。
 真实编译、运行与导出比对见 [示例验收](examples/README.md)、[编译输出](examples/compile-output.txt)、
 [运行输出](examples/test-output.txt)、[机器统计](examples/verification.json)。
@@ -20,8 +20,8 @@
 | 标注 | 本参考中函数数 | 含义 |
 |---|---:|---|
 | 稳定 | 396 | 已列入当前 ABI 1 符号契约；沿用现有交付冻结口径，不新增跨版本二进制布局保证 |
-| 实验 | 143 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
-| 内部 | 0 / 539 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
+| 实验 | 144 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
+| 内部 | 0 / 540 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
 
 “内部”适用于所有仅出现在 `src/*_internal.h` 等私有声明中的实现，例如
 `exr_fail`、`exr_control_poll`、`exr_grow`、`exr_copy`（[私有基础头](../src/base_internal.h)）。
@@ -6511,6 +6511,20 @@ int main(int argc, char **argv) {
 **线程** 释放须与读取互斥。
 
 **所有权** 此操作结束快照及所有借用视图的生命周期。
+
+### `exr_pdf_navigation_tag`
+
+**签名** `const exr_pdf_tag_info *exr_pdf_navigation_tag(const exr_pdf_navigation_snapshot *snapshot, size_t index);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** `index` 是同一快照内结构元素的下标，从零开始。
+
+**返回与失败** 返回 `/RoleMap` 解析后的角色、有效语言、`actual_text` 和 `replacement_text`。替代文字优先取 `/ActualText`，缺失时取 `/Alt`。空字符串保留，缺失为 NULL。原始 `/S` 和 `/Alt` 仍从导航项读取。普通正文和标记内容锚点保持原值。传入空快照、非结构项或越界下标返回 NULL。
+
+**线程** 多个线程可同时读取同一快照。释放前须等所有读取结束。
+
+**所有权** 返回值借用快照内存，有效期到 `exr_pdf_navigation_snapshot_free`。
 
 ### `exr_pdf_document_navigation`
 
