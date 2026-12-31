@@ -10,6 +10,48 @@
 #include <string.h>
 
 #define CHECK(x) do { if(!(x)) { fprintf(stderr,"line %d: %s (%s)\n",__LINE__,#x,error.message);return 1; } } while(0)
+#ifdef EXR_ENABLE_ICC
+/* Compare linked tags with independent copies of the very same curves.
+   A distinct green or blue channel must retain its own transfer function. */
+static int linked_output_curves(void) {
+  exr_error error={0};
+  cmsCIExyY wp={.3127,.329,1};
+  cmsCIExyYTRIPLE primaries={{.64,.33,1},{.30,.60,1},{.15,.06,1}};
+  cmsHPROFILE input=cmsCreate_sRGBProfile();CHECK(input);
+  cmsToneCurve *red=cmsReadTag(input,cmsSigRedTRCTag);
+  cmsToneCurve *green=cmsBuildGamma(NULL,1.8),*blue=cmsBuildGamma(NULL,2.6);
+  CHECK(red && green && blue);
+  for(unsigned links=0;links<4;links++) {
+    cmsToneCurve *curves[3]={red,links&1 ? red : green,links&2 ? red : blue};
+    cmsToneCurve *copies[3];
+    for(unsigned i=0;i<3;i++) { copies[i]=cmsDupToneCurve(curves[i]);CHECK(copies[i]); }
+    cmsHPROFILE linked=cmsCreateRGBProfile(&wp,&primaries,curves);
+    cmsHPROFILE separate=cmsCreateRGBProfile(&wp,&primaries,copies);
+    cmsFreeToneCurveTriple(copies);CHECK(linked && separate);
+    void *r=cmsReadTag(linked,cmsSigRedTRCTag);
+    CHECK((r==cmsReadTag(linked,cmsSigGreenTRCTag))==!!(links&1));
+    CHECK((r==cmsReadTag(linked,cmsSigBlueTRCTag))==!!(links&2));
+    for(unsigned intent=0;intent<4;intent++) {
+      unsigned flags=cmsFLAGS_NOOPTIMIZE|cmsFLAGS_NOCACHE;
+      if(intent==INTENT_RELATIVE_COLORIMETRIC) flags|=cmsFLAGS_BLACKPOINTCOMPENSATION;
+      cmsHTRANSFORM a=cmsCreateTransform(input,TYPE_RGB_DBL,linked,TYPE_RGB_DBL,intent,flags);
+      cmsHTRANSFORM b=cmsCreateTransform(input,TYPE_RGB_DBL,separate,TYPE_RGB_DBL,intent,flags);
+      CHECK(a && b);
+      for(unsigned i=0;i<=256;i++) {
+        double rgb[3]={i/256.,i/256.,i/256.},actual[3],expected[3];
+        cmsDoTransform(a,rgb,actual,1);cmsDoTransform(b,rgb,expected,1);
+        CHECK(!memcmp(actual,expected,sizeof(actual)));
+        if(i==128 && !(links&1)) CHECK(actual[1]<actual[0]-.01);
+        if(i==128 && !(links&2)) CHECK(actual[2]>actual[0]+.01);
+      }
+      cmsDeleteTransform(a);cmsDeleteTransform(b);
+    }
+    cmsCloseProfile(linked);cmsCloseProfile(separate);
+  }
+  cmsFreeToneCurve(green);cmsFreeToneCurve(blue);cmsCloseProfile(input);
+  return 0;
+}
+#endif
 static int cancel_now(void *context) { (void)context; return 1; }
 int main(void) {
   exr_error error={0};
@@ -71,6 +113,7 @@ int main(void) {
   exr_icc_free(display);
   exr_icc_free(full);
 #ifdef EXR_ENABLE_ICC
+  CHECK(linked_output_curves()==0);
   {
     cmsHPROFILE handle=cmsCreate_sRGBProfile();
     CHECK(handle!=NULL);

@@ -265,13 +265,51 @@ if(EXR_ENABLE_ICC)
   FetchContent_Declare(lcms URL "https://codeload.github.com/mm2/Little-CMS/tar.gz/refs/tags/lcms2.19.1" URL_HASH SHA256=267705e278e2f7c2fb886c259dadcbaeb2be52748bcbc71c79f08aacacb7a709 SOURCE_SUBDIR exreader-library-only)
   FetchContent_MakeAvailable(lcms)
   file(GLOB exr_lcms_sources CONFIGURE_DEPENDS "${lcms_SOURCE_DIR}/src/cms*.c")
+  # The built-in sRGB profile links all three channels to the same TRC.
+  # Invert a shared curve once and duplicate the full result, including its
+  # parameters and 16-bit table. Every channel keeps independent ownership.
+  set(exr_lcms_io "${lcms_SOURCE_DIR}/src/cmsio1.c")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${exr_lcms_io}")
+  file(READ "${exr_lcms_io}" exr_lcms_code)
+  string(REPLACE "\r\n" "\n" exr_lcms_code "${exr_lcms_code}")
+  set(exr_old_curves [=[
+    InvShapes[0] = cmsReverseToneCurve(Shapes[0]);
+    InvShapes[1] = cmsReverseToneCurve(Shapes[1]);
+    InvShapes[2] = cmsReverseToneCurve(Shapes[2]);
+
+    if (!InvShapes[0] || !InvShapes[1] || !InvShapes[2]) {
+        return NULL;
+    }
+]=])
+  set(exr_new_curves [=[
+    InvShapes[0] = cmsReverseToneCurve(Shapes[0]);
+    for (i = 1; i < 3; ++i) {
+        InvShapes[i] = InvShapes[0] && Shapes[i] == Shapes[0]
+            ? cmsDupToneCurve(InvShapes[0]) : cmsReverseToneCurve(Shapes[i]);
+    }
+    if (!InvShapes[0] || !InvShapes[1] || !InvShapes[2]) {
+        cmsFreeToneCurveTriple(InvShapes);
+        return NULL;
+    }
+]=])
+  string(FIND "${exr_lcms_code}" "${exr_old_curves}" exr_lcms_first)
+  string(FIND "${exr_lcms_code}" "${exr_old_curves}" exr_lcms_last REVERSE)
+  if(exr_lcms_first LESS 0 OR NOT exr_lcms_first EQUAL exr_lcms_last)
+    message(FATAL_ERROR "Expected one RGB output curve block in pinned LittleCMS")
+  endif()
+  string(REPLACE "${exr_old_curves}" "${exr_new_curves}" exr_lcms_code "${exr_lcms_code}")
+  set(exr_lcms_copy "${CMAKE_CURRENT_BINARY_DIR}/exr-lcms/cmsio1.c")
+  file(CONFIGURE OUTPUT "${exr_lcms_copy}" CONTENT "@exr_lcms_code@" @ONLY)
+  unset(exr_lcms_code)
+  list(REMOVE_ITEM exr_lcms_sources "${exr_lcms_io}")
+  list(APPEND exr_lcms_sources "${exr_lcms_copy}")
   add_library(exr_lcms STATIC ${exr_lcms_sources})
   if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     # The upstream 16-bit interpolation deliberately wraps signed products before
     # truncating to 16 bits. Define that arithmetic for GCC as well as UBSan.
     set_property(SOURCE "${lcms_SOURCE_DIR}/src/cmsintrp.c" APPEND PROPERTY COMPILE_OPTIONS -fwrapv)
   endif()
-  target_include_directories(exr_lcms PUBLIC ${lcms_SOURCE_DIR}/include)
+  target_include_directories(exr_lcms PUBLIC ${lcms_SOURCE_DIR}/include PRIVATE "${lcms_SOURCE_DIR}/src")
   if(NOT WIN32)
     find_package(Threads REQUIRED)
     target_compile_definitions(exr_lcms PRIVATE HasTHREADS=1 HAVE_GMTIME_R=1 _POSIX_C_SOURCE=200809L)
