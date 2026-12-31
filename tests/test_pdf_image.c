@@ -4,6 +4,9 @@
 #include "../src/canvas_internal.h"
 #include "../src/pdf_function_internal.h"
 #include "cmyk_reference.h"
+#if defined(EXR_ENABLE_PDF_JPX) && EXR_ENABLE_PDF_JPX
+#include <openjpeg.h>
+#endif
 #ifdef EXR_ENABLE_ICC
 #include <lcms2.h>
 #endif
@@ -852,6 +855,103 @@ static void cmyk_jpeg_cases(const char *dir) {
     CHECK(exr_pdf_image_decode(file,image(file,"CMYK"),resources(file),0,&b,&interpolate,NULL,NULL,&error)==EXR_FORMAT && !b.pixels && !interpolate);
     exr_pdf_close(file); free(data);
   }
+}
+#if defined(EXR_ENABLE_PDF_JPX) && EXR_ENABLE_PDF_JPX
+typedef struct { unsigned char data[2048];size_t at,size; } jp2_output;
+static OPJ_SIZE_T jp2_write(void *src,OPJ_SIZE_T n,void *context) {
+  jp2_output *dst=context;
+  if(n>sizeof(dst->data)-dst->at) return (OPJ_SIZE_T)-1;
+  memcpy(dst->data+dst->at,src,n);dst->at+=n;
+  if(dst->at>dst->size) dst->size=dst->at;
+  return n;
+}
+static OPJ_BOOL jp2_seek(OPJ_OFF_T offset,void *context) {
+  jp2_output *dst=context;
+  if(offset<0 || (uint64_t)offset>sizeof(dst->data)) return OPJ_FALSE;
+  dst->at=(size_t)offset;return OPJ_TRUE;
+}
+static OPJ_OFF_T jp2_skip(OPJ_OFF_T count,void *context) {
+  jp2_output *dst=context;
+  if(count<0 || (uint64_t)count>sizeof(dst->data)-dst->at) return -1;
+  dst->at+=(size_t)count;return count;
+}
+/* Build a lossless RGBA JP2 in memory. The first sample is red preblended
+   against green, the last red preblended against black at the same opacity. */
+static void jp2_rgba(jp2_output *dst) {
+  static const unsigned char rgba[4][4]={{128,127,0,128},{0,255,0,0},{0,0,200,255},{128,0,0,128}};
+  opj_image_cmptparm_t channels[4]={0};
+  opj_cparameters_t params;
+  for(unsigned k=0;k<4;k++) {
+    channels[k].dx=channels[k].dy=channels[k].h=1;
+    channels[k].w=4;channels[k].prec=8;
+  }
+  opj_image_t *image=opj_image_create(4,channels,OPJ_CLRSPC_SRGB);
+  CHECK(image);image->x1=4;image->y1=1;image->comps[3].alpha=1;
+  for(unsigned c=0;c<4;c++) for(unsigned x=0;x<4;x++) image->comps[c].data[x]=rgba[x][c];
+  opj_set_default_encoder_parameters(&params);
+  params.tcp_numlayers=1;params.cp_disto_alloc=1;params.tcp_rates[0]=0;params.numresolution=1;params.tcp_mct=0;
+  opj_codec_t *codec=opj_create_compress(OPJ_CODEC_JP2);
+  opj_stream_t *stream=opj_stream_create(512,OPJ_FALSE);
+  CHECK(codec && stream && opj_setup_encoder(codec,&params,image));
+  opj_stream_set_user_data(stream,dst,NULL);opj_stream_set_write_function(stream,jp2_write);
+  opj_stream_set_skip_function(stream,jp2_skip);opj_stream_set_seek_function(stream,jp2_seek);
+  CHECK(opj_start_compress(codec,image,stream) && opj_encode(codec,stream) && opj_end_compress(codec,stream));
+  opj_stream_destroy(stream);opj_destroy_codec(codec);opj_image_destroy(image);
+}
+#endif
+static void jpx_opacity_cases(void) {
+  static const char *entries[]={
+    "/Filter /JPXDecode /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMaskInData 1",
+    "/Filter /JPXDecode /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMaskInData 2",
+    "/Filter /JPXDecode /SMaskInData 2 /Matte [0 1 0]",
+    "/Filter /JPXDecode /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMaskInData 2 /Matte [0 1 0] /Interpolate true",
+    "/Filter /JPXDecode /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMaskInData 3",
+    "/Filter /JPXDecode /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMaskInData 1 /SMask 2 0 R",
+    "/Filter /JPXDecode /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMaskInData 2 /Matte [0 1]",
+    "/ColorSpace /DeviceRGB /BitsPerComponent 8 /SMaskInData 1",
+    "/Filter /JPXDecode /ColorSpace /DeviceGray /BitsPerComponent 8 /SMaskInData 1"
+  };
+  const char *bad[]={"Mode","Mask","Short","Raw"};
+  exr_pdf_file *file=NULL;exr_bitmap b;int interp=1;
+#if defined(EXR_ENABLE_PDF_JPX) && EXR_ENABLE_PDF_JPX
+  jp2_output jp2={0};
+  jp2_rgba(&jp2);
+#else
+  struct { unsigned char data[1];size_t size; } jp2={{0},1};
+#endif
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /Straight 2 0 R /Premul 3 0 R /Matte 4 0 R /Edge 5 0 R "
+                  "/Mode 6 0 R /Mask 7 0 R /Short 8 0 R /Raw 9 0 R /Mismatch 10 0 R >> >> >>");
+  for(unsigned i=0;i<sizeof(entries)/sizeof(*entries);i++) {
+    char dict[256];
+    snprintf(dict,sizeof(dict),"/Subtype /Image /Width 4 /Height 1 %s",entries[i]);
+    sample_binary_stream(i+2,dict,jp2.data,jp2.size);
+  }
+  sample_end();
+  OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  uint32_t res=resources(file);
+  for(unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++) {
+    CHECK(exr_pdf_image_decode(file,image(file,bad[i]),res,0,&b,&interp,NULL,NULL,&error)==EXR_FORMAT);
+    CHECK(!b.pixels && !interp);
+  }
+#if defined(EXR_ENABLE_PDF_JPX) && EXR_ENABLE_PDF_JPX
+  CHECK(exr_pdf_image_decode(file,image(file,"Mismatch"),res,0,&b,&interp,NULL,NULL,&error)==EXR_FORMAT && !b.pixels);
+  b=decode(file,"Straight");pixel(&b,0,0,128,127,0,128);pixel(&b,1,0,0,255,0,0);free(b.pixels);
+  b=decode(file,"Premul");pixel(&b,3,0,255,0,0,128);pixel(&b,2,0,0,0,200,255);free(b.pixels);
+  b=decode(file,"Matte");pixel(&b,0,0,255,0,0,128);pixel(&b,1,0,0,0,0,0);free(b.pixels);
+  b=render(file,"8 0 0 8 0 0 cm /Matte Do");pixel(&b,0,3,255,127,127,255);pixel(&b,3,3,255,255,255,255);free(b.pixels);
+  b=render(file,"8 0 0 8 0 0 cm /Edge Do");
+  const unsigned char *edge=b.pixels+3*b.stride+4;
+  CHECK(edge[0]==255 && edge[1]==edge[2] && edge[1]>127 && edge[1]<255 && edge[3]==255);
+  free(b.pixels);
+  exr_pdf_image_cache_limits(file,0,0);
+  exr_raster_work limited={.limit=15};
+  CHECK(exr_pdf_image_decode(file,image(file,"Premul"),res,0,&b,&interp,&limited,NULL,&error)==EXR_LIMIT && !b.pixels);
+#else
+  CHECK(exr_pdf_image_decode(file,image(file,"Straight"),res,0,&b,&interp,NULL,NULL,&error)==EXR_UNSUPPORTED && !b.pixels);
+  CHECK(exr_pdf_image_decode(file,image(file,"Matte"),res,0,&b,&interp,NULL,NULL,&error)==EXR_UNSUPPORTED && !b.pixels);
+#endif
+  exr_pdf_close(file);
 }
 static void cache_cases(const char *dir) {
   unsigned char *data;size_t size,cost;exr_raster_work work={0};exr_pdf_file *file=NULL,*other=NULL;
@@ -2142,7 +2242,8 @@ int main(int argc,char **argv) {
   size_t size,i; unsigned char *data; exr_pdf_file *file=NULL;
   nearest_pairs();
   CHECK(argc==2); cache_cases(argv[1]); packed_scan_preview();partial_scan_pixels(); large_fax_preview(); packed_mask_preview(); indexed_reduction(); default_cache_cases(); matte_cache_cases(); intent_cache_cases(argv[1]);
-  jpeg_cases(argv[1]); cmyk_jpeg_cases(argv[1]); data=load(argv[1],"pdf-images.pdf",&size); OK(exr_pdf_open(data,size,&file,&error)); decoded(file); rasterized(file); affine();
+  jpeg_cases(argv[1]); cmyk_jpeg_cases(argv[1]); jpx_opacity_cases();
+  data=load(argv[1],"pdf-images.pdf",&size); OK(exr_pdf_open(data,size,&file,&error)); decoded(file); rasterized(file); affine();
   { exr_vector_texture *texture=NULL; OK(exr_pdf_image_load(file,image(file,"HighMask"),resources(file),0,&texture,NULL,NULL,&error));
     CHECK(texture && texture->bitmap.width==1 && texture->mask && texture->mask->bitmap.width==4); exr_pdf_image_release(texture); exr_pdf_image_release(NULL);
   }

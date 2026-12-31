@@ -532,8 +532,10 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
   image_reader r={0}; uint32_t width,height,bits=1,id,filter=EXR_PDF_NONE,key[2*EXR_PDF_MAX_COLORANTS]={0}; unsigned channels=1,k,indexed=0,color_key=0;
   exr_pdf_image_buffer temporary={0};
   int stencil=0,interpolate=0; double decode[2*EXR_PDF_MAX_COLORANTS]={0,1}; exr_pdf_colorspace *space=NULL;
-  const unsigned char *bytes; unsigned char *jpx_samples=NULL,*reduced=NULL; size_t size,row,y,x,owned=0,jpx_live=0,reduced_live=0; exr_raster_work local_work={0}; exr_bitmap bitmap={0}; exr_vector_texture *mask_texture=NULL; const exr_pdf_value *v;
+  const unsigned char *bytes=NULL; unsigned char *jpx_samples=NULL,*reduced=NULL; size_t size=0,row,y,x,owned=0,jpx_live=0,reduced_live=0; exr_raster_work local_work={0}; exr_bitmap bitmap={0}; exr_vector_texture *mask_texture=NULL; const exr_pdf_value *v;
   uint32_t mask=EXR_PDF_NONE; unsigned soft=0,entered=0,charged=0,matte=0,own_intent=0; double matte_rgb[4]={0};
+  exr_pdf_jpx_alpha embedded={0};
+  unsigned jpx_channels=0,jpx_bits=0;
   exr_pdf_stream_codec codec=EXR_PDF_STREAM_RAW; uint32_t parameters=EXR_PDF_NONE; pixel_memo *memo=NULL;
   rgb_memo *cmyk=NULL;
   size_t cmyk_live=0;
@@ -560,8 +562,21 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     exr_fail(&r.error,EXR_LIMIT,"PDF image exceeds display or source limits"); goto done;
   }
   if(!image_boolean(&r,get(&r,image,"ImageMask"),&stencil) || !image_boolean(&r,get(&r,image,"Interpolate"),&interpolate)) goto invalid;
+  id=get(&r,image,"SMaskInData");
+  if(id!=EXR_PDF_NONE && (!integer(&r,id,&embedded.mode) || embedded.mode>2)) goto invalid;
+  if(embedded.mode) {
+    /* ISO 32000-1 7.4.9: one common opacity plane, no subsidiary SMask. */
+    if(stencil || get(&r,image,"SMask")!=EXR_PDF_NONE || get(&r,image,"Mask")!=EXR_PDF_NONE) goto invalid;
+    if(oversized) { exr_fail(&r.error,EXR_LIMIT,"PDF JPX image exceeds source limits");goto done; }
+    if(exr_pdf_image_payload(file,image,&bytes,&size,&codec,&parameters,&r.error)!=EXR_OK) goto done;
+    if(codec!=EXR_PDF_STREAM_JPX) goto invalid;
+    if(get(&r,image,"ColorSpace")==EXR_PDF_NONE || get(&r,image,"BitsPerComponent")==EXR_PDF_NONE) {
+      if(r.error.code!=EXR_OK || exr_pdf_jpx_defaults(bytes,size,&jpx_channels,&jpx_bits,control,&r.error)!=EXR_OK) goto done;
+    }
+  }
   id=get(&r,image,"BitsPerComponent");
-  if((id!=EXR_PDF_NONE || !stencil) && !integer(&r,id,&bits)) goto invalid;
+  if(id==EXR_PDF_NONE && embedded.mode) bits=jpx_bits;
+  else if((id!=EXR_PDF_NONE || !stencil) && !integer(&r,id,&bits)) goto invalid;
   if((stencil && bits!=1) || (bits!=1 && bits!=2 && bits!=4 && bits!=8 && bits!=16)) goto invalid;
   /* ISO 32000-1 8.6.5.8: an image may override the graphics-state intent. */
   if(chain->depth==1) { uint32_t ri=EXR_PDF_NONE;
@@ -579,14 +594,18 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     /* A subsidiary soft mask supplies coverage, even under DefaultGray.
        Ignore its intent and keep its DeviceGray samples (Table 145). */
     uint32_t color_resources=chain->depth>1 && exr_pdf_name_is(file,id,"DeviceGray") ? EXR_PDF_NONE : resources;
-    if(exr_pdf_colorspace_open_image(file,id,resource_file,color_resources,intent,control,&space,&r.error)!=EXR_OK) goto done;
+    if(id==EXR_PDF_NONE && embedded.mode) {
+      if(!jpx_channels) { exr_fail(&r.error,EXR_UNSUPPORTED,"Unsupported JP2 colour space");goto done; }
+      if(exr_pdf_colorspace_jpx(jpx_channels,&space,&r.error)!=EXR_OK) goto done;
+    } else if(exr_pdf_colorspace_open_image(file,id,resource_file,color_resources,intent,control,&space,&r.error)!=EXR_OK) goto done;
     channels=exr_pdf_colorspace_components(space); indexed=exr_pdf_colorspace_indexed(space);
+    if(embedded.mode && (indexed || (channels!=1 && channels!=3 && channels!=4))) {
+      exr_fail(&r.error,EXR_UNSUPPORTED,"Unsupported JPX opacity colour space");goto done;
+    }
     exr_pdf_colorspace_ranges(space,decode);
     if(!channels || (indexed && bits==16)) { if(r.error.code==EXR_OK) exr_fail(&r.error,EXR_FORMAT,"Unsupported or invalid PDF image color space"); goto done; }
     if(indexed) decode[1]=(1u<<bits)-1;
   }
-  id=get(&r,image,"SMaskInData");
-  if(id!=EXR_PDF_NONE) { uint32_t value; if(!integer(&r,id,&value) || value) goto invalid; }
   mask=get(&r,image,"SMask");
   if(mask!=EXR_PDF_NONE && exr_pdf_name_is(file,mask,"None")) mask=EXR_PDF_NONE;
   if(mask!=EXR_PDF_NONE && exr_pdf_diag_skip(EXR_DIAG_SOFTMASK)) {
@@ -594,9 +613,12 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     mask=EXR_PDF_NONE;
   }
   if(mask!=EXR_PDF_NONE) {
-    uint32_t at;
     if(stencil || exr_pdf_value_at(file,mask)->kind!=EXR_PDF_STREAM) goto invalid;
-    soft=1; id=get(&r,mask,"Matte");
+    soft=1;
+  }
+  if(mask!=EXR_PDF_NONE || embedded.mode==2) {
+    uint32_t at;
+    id=get(&r,embedded.mode==2 ? image : mask,"Matte");
     if(id!=EXR_PDF_NONE) {
       double values[4]={0};
       if(!exr_pdf_colorspace_device(space) && !exr_pdf_colorspace_substituted(space)) {
@@ -611,8 +633,8 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
         at=exr_pdf_value_at(file,at)->next;
       }
       if(at!=EXR_PDF_NONE) goto invalid;
-      for(k=0;k<channels;k++) matte_rgb[k]=values[k];
-      matte=1;
+      if(embedded.mode==2) memcpy(embedded.matte,values,sizeof(values));
+      else { memcpy(matte_rgb,values,sizeof(values));matte=1; }
     }
   }
   id=soft ? EXR_PDF_NONE : get(&r,image,"Mask");
@@ -734,7 +756,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
             exr_pdf_name_is(file,filter,"FlateDecode")) {
     size_t hint=bits==8 && channels<=3 ? (size_t)width*height*channels : 0;
     if(exr_pdf_preview_payload(file,image,hint,&bytes,&size,&codec,&parameters,&temporary,&r.error)!=EXR_OK) goto done;
-  } else if(exr_pdf_image_payload(file,image,&bytes,&size,&codec,&parameters,&r.error)!=EXR_OK) goto done;
+  } else if(!embedded.mode && exr_pdf_image_payload(file,image,&bytes,&size,&codec,&parameters,&r.error)!=EXR_OK) goto done;
   /* PDF 1.7 sections 3.3.8/4.8.4: non-mask JPX ignores Decode, including Indexed. */
   id=codec==EXR_PDF_STREAM_JPX && !stencil ? EXR_PDF_NONE : get(&r,image,"Decode");
   if(id!=EXR_PDF_NONE) {
@@ -758,23 +780,29 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
   if(owned>(size_t)128*1024*1024-chain->live) { exr_fail(&r.error,EXR_LIMIT,"PDF image/mask pixels exceed 128 MiB"); goto done; }
   chain->live+=owned; charged=1;
   if(codec==EXR_PDF_STREAM_JPX) {
-    size_t decoded_size=0,planes;exr_status status;
+    size_t decoded_size=0,planes,total,opacity=embedded.mode ? (size_t)width*height : 0;
+    unsigned count=channels+(embedded.mode!=0);
+    exr_status status;
     if(stencil) goto invalid;
-    if((size_t)width*height>((size_t)64*1024*1024)/sizeof(int32_t)/channels) {
+    if((size_t)width*height>((size_t)64*1024*1024)/sizeof(int32_t)/count) {
       exr_fail(&r.error,EXR_LIMIT,"PDF JPX component planes exceed workspace budget");goto done;
     }
-    planes=(size_t)width*height*channels*sizeof(int32_t);
-    if(row>(size_t)64*1024*1024/height || row*height>(size_t)64*1024*1024-planes ||
-       planes+row*height>(size_t)128*1024*1024-chain->live) {
+    planes=(size_t)width*height*count*sizeof(int32_t);
+    total=row*height+opacity;
+    if(total>(size_t)64*1024*1024-planes || planes+total>(size_t)128*1024*1024-chain->live) {
       exr_fail(&r.error,EXR_LIMIT,"PDF JPX samples exceed payload or image-chain budget");goto done;
     }
-    jpx_live=planes+row*height;chain->live+=jpx_live;
-    status=exr_pdf_jpx_decode(bytes,size,width,height,channels,bits,(int)indexed,control,&jpx_samples,&decoded_size,&r.error);
+    if(opacity && !exr_vector_work(work,opacity*(embedded.mode==2 ? channels+1 : 1))) {
+      exr_fail(&r.error,EXR_LIMIT,"PDF JPX opacity work exceeds budget");goto done;
+    }
+    jpx_live=planes+total;chain->live+=jpx_live;
+    status=exr_pdf_jpx_decode(bytes,size,width,height,channels,bits,(int)indexed,
+                              embedded.mode ? &embedded : NULL,control,&jpx_samples,&decoded_size,&r.error);
     if(status!=EXR_OK) { if(r.error.code==EXR_OK) r.error.code=status;goto done; }
-    if(decoded_size!=row*height) goto invalid;
+    if(decoded_size!=total) goto invalid;
     /* The adapter has destroyed its component planes before handing off bytes. */
     chain->live-=planes;jpx_live-=planes;
-    bytes=jpx_samples;size=decoded_size;
+    bytes=jpx_samples;size=decoded_size-opacity;
   }
   if(inks && exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_CMYK) {
     inks->width=width;inks->height=height;inks->stride=width*4;inks->channels=4;
@@ -1190,6 +1218,16 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
           }
         }
       }
+    }
+  }
+  /* The sampler weights straight RGB by this coverage, including bilinear
+     taps. Do not attach a second mask or premultiply the colours here. */
+  if(embedded.mode && !exr_pdf_diag_skip(EXR_DIAG_SOFTMASK)) {
+    for(y=0;y<height;y++) {
+      const unsigned char *a=jpx_samples+size+y*width;
+      unsigned char *p=bitmap.pixels+y*bitmap.stride;
+      if(!(y&63) && exr_control_cancel(control,&r.error)!=EXR_OK) goto done;
+      for(x=0;x<width;x++,p+=4) if(p[3]) p[3]=a[x];
     }
   }
   if(r.error.code==EXR_OK && exr_control_cancel(control,&r.error)==EXR_OK) {

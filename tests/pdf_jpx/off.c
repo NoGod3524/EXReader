@@ -16,9 +16,13 @@ int main(void) {
   const unsigned char data[]={255,0x4f,255,0x51};
   unsigned char *samples=(unsigned char *)1;size_t size=123;exr_error e={0};
   exr_control control={cancel,NULL,NULL};
-  assert(exr_pdf_jpx_decode(data,sizeof(data),1,1,1,8,0,NULL,&samples,&size,&e)==EXR_UNSUPPORTED);
+  unsigned colors=9,bits=9;exr_pdf_jpx_alpha alpha={.mode=2};
+  assert(exr_pdf_jpx_defaults(data,sizeof(data),&colors,&bits,NULL,&e)==EXR_UNSUPPORTED && !colors && !bits);
+  assert(exr_pdf_jpx_decode(data,sizeof(data),1,1,1,8,0,&alpha,NULL,&samples,&size,&e)==EXR_UNSUPPORTED);
+  assert(!samples && !size);
+  assert(exr_pdf_jpx_decode(data,sizeof(data),1,1,1,8,0,NULL,NULL,&samples,&size,&e)==EXR_UNSUPPORTED);
   assert(!samples && !size);
   samples=(unsigned char *)1;size=123;
-  assert(exr_pdf_jpx_decode(data,sizeof(data),1,1,1,8,0,&control,&samples,&size,&e)==EXR_CANCELLED);
+  assert(exr_pdf_jpx_decode(data,sizeof(data),1,1,1,8,0,NULL,&control,&samples,&size,&e)==EXR_CANCELLED);
   assert(!samples && !size);return 0;
 }

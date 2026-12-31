@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "pdf_internal.h"
 #include "pdf_function_internal.h"
+#include "pdf_jpx_internal.h"
 #include "icc_internal.h"
 typedef enum { SPACE_GRAY,SPACE_RGB,SPACE_CMYK,SPACE_CALGRAY,SPACE_CALRGB,SPACE_LAB,SPACE_INDEXED,SPACE_ICC,SPACE_TINT,SPACE_ALL } space_kind;
 struct exr_pdf_colorspace {
@@ -227,6 +228,13 @@ static exr_pdf_colorspace *device(space_kind kind,unsigned components) {
   exr_pdf_colorspace *s=calloc(1,sizeof(*s)); unsigned i;
   if(s) { s->kind=kind; s->components=components; for(i=0;i<components;i++) s->ranges[i*2+1]=1; }
   return s;
+}
+exr_status exr_pdf_colorspace_jpx(unsigned components,exr_pdf_colorspace **out,exr_error *error) {
+  *out=NULL;
+  if(components!=1 && components!=3)
+    return exr_fail(error,EXR_UNSUPPORTED,"Unsupported embedded JP2 color space");
+  *out=device(components==1 ? SPACE_GRAY : SPACE_RGB,components);
+  return *out ? EXR_OK : exr_fail(error,EXR_MEMORY,"PDF color space allocation failed");
 }
 static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsigned depth,exr_pdf_colorspace **out);
 /* ISO 32000-1 8.6.5.6. A device selection in content or an underlying

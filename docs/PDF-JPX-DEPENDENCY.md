@@ -4,6 +4,16 @@
 OpenJPEG is fetched only when both PDF and JPX are enabled. An explicit JPX
 `OFF` build keeps the decoder entry point as an unsupported-feature stub.
 
+The PDF image decoder accepts a common opacity plane with `SMaskInData` 1
+(straight colour) or 2 (preblended colour). For mode 2 it removes the
+matte in the source colour space, before conversion and interpolation.
+With embedded opacity, omitted PDF colour or precision entries can be
+derived from a JP2 header with enumerated sRGB or grayscale and uniform
+unsigned precision. A bare codestream must supply the entries in the PDF.
+Separate soft masks, indexed opacity, subsampled opacity and per-channel
+masks are outside this path. The extra plane and its output bytes count
+towards the decoder and image-chain budgets.
+
 The pinned OpenJPEG 2.5.4 HTTPS archive and unchanged BSD-2-Clause LICENSE were
 hashed in Actions run `39896013624`, before integrating the dependency. Archive
 SHA-256: `a695fbe19c0165f295a8531b1e4e855cd94d0875d2f88ec4b61080677e27188a`.
