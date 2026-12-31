@@ -38,7 +38,9 @@ static int opaque_block(const unsigned char *p,unsigned char *q,size_t *skipped)
   return 1;
 }
 #ifdef EXR_OPAQUE_AVX2
-__attribute__((target("avx2")))
+/* Keep YMM arguments inside the realigned caller. At -O0 MinGW can
+   spill an out-of-line vector argument to a 16-byte-aligned stack slot. */
+__attribute__((target("avx2"),always_inline))
 static inline __m256i opaque_over_avx2(__m256i src,__m256i dst) {
   __m256i alpha=_mm256_shufflelo_epi16(src,_MM_SHUFFLE(3,3,3,3));
   alpha=_mm256_shufflehi_epi16(alpha,_MM_SHUFFLE(3,3,3,3));

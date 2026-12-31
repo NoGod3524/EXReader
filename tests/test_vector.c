@@ -1606,7 +1606,32 @@ static void small_fill_five_edge_rect_equivalence(void) {
     CHECK(!memcmp(a.pixels+S,ref.pixels+S,S) && !memcmp(a.pixels+2*S,b.pixels+2*S,S));
   }
 }
+/* A full 32-pixel block selects SIMD over opaque paper. Split the same
+   row to force the scalar tail. Compare pixels and transparent work refunds
+   for every source and destination alignment, including unoptimized builds. */
+static void opaque_block_alignment(void) {
+  unsigned char in[160],actual[160],expected[160];
+  for(unsigned shift=0;shift<32;shift++) {
+    exr_bitmap source={32,1,128,in+shift,4},dst={32,1,128,actual+31-shift,4};
+    exr_bitmap ref={16,1,128,expected+31-shift,4};
+    exr_raster_work fast={0},scalar={0};
+    for(unsigned i=0;i<128;i++) {
+      source.pixels[i]=(unsigned char)(i*37+shift);
+      ref.pixels[i]=dst.pixels[i]=i%4==3 ? 255 : (unsigned char)(i*61+7);
+    }
+    source.pixels[3]=0;source.pixels[7]=255;
+    OK(exr_composite_frame(&dst,&source,1,EXR_BLEND_NORMAL,NULL,NULL,NULL,NULL,0,0,&fast,NULL,&error));
+    source.width=16;
+    for(unsigned half=0;half<2;half++) {
+      if(half) { source.pixels+=64;ref.pixels+=64; }
+      OK(exr_composite_frame(&ref,&source,1,EXR_BLEND_NORMAL,NULL,NULL,NULL,NULL,0,0,&scalar,NULL,&error));
+    }
+    CHECK(!memcmp(dst.pixels,expected+31-shift,128) && fast.used==scalar.used);
+  }
+}
+
 int main(void) {
+  opaque_block_alignment();
   {
     exr_vector_point p[]={{1,1},{4,1},{4,3},{1,3},{1,1}};
     exr_vector_polyline line={0}; double box[4];
