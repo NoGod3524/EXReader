@@ -2380,6 +2380,21 @@ exr_status exr_canvas_paint_axis(exr_canvas *c,const exr_paint_source *input,con
           colors[k]+=a*color[k];
         }
       }
+      /* Reuse only the source colour. A mask, knockout group or varying
+         backdrop still needs the original per-pixel compositing. */
+      if(!fast && x==first && axial && space==EXR_GROUP_RGB && last-first>=8 &&
+         !clip_row && !phase_mask && sum_alpha==4 && sum_shape==4 &&
+         gradient_exterior(axial,inv,(double)x+c->offset_x+.25,
+           (double)last+c->offset_x-.25,(double)y+c->offset_y+.25) &&
+         exr_vector_work(axial->work,(size_t)(last-first-1)*sample_cost)) {
+        for(unsigned k=0;k<3;k++) colors[k]/=sum_alpha;
+        uint32_t color=paint_rgb(colors,.5);
+        for(unsigned i=x;i<last;i++) {
+          exr_pixel_alpha_shape(state,i,y,1,1,alpha,255,&object_alpha,&object_shape);
+          if(object_shape) exr_pixel_object(&c->bitmap,(int)i,(int)y,color,object_alpha,object_shape,c->blend,state);
+        }
+        break;
+      }
       exr_pixel_alpha_shape(state,x,y,sum_alpha/4,sum_shape/4,alpha,coverage,&object_alpha,&object_shape);
       if(!object_shape) continue;
       if(sum_alpha) for(unsigned k=0;k<components;k++) colors[k]/=sum_alpha;

@@ -107,6 +107,13 @@ static exr_status reference_paint(void *context,const exr_paint_source *s,const 
   exr_paint_source copy=*s,ref={sizeof(ref),reference_sample,&copy};
   return exr_canvas_paint(context,&ref,m,alpha,e);
 }
+static exr_status backdrop_sample(void *context,double x,double y,unsigned space,double color[4],
+                                  double *shape,double *opacity,exr_error *e) {
+  (void)space;(void)e;
+  color[0]=.25;color[1]=.5;color[2]=.75;
+  *opacity=1;*shape=x<(*(const unsigned *)context)/3. && y>x;
+  return EXR_OK;
+}
 static void compare_rows(exr_fixed_document *doc,const double transform[6],unsigned side,unsigned center_alpha,int partial) {
   exr_canvas_config config={0};
   exr_canvas *c[2]={0};
@@ -114,6 +121,11 @@ static void compare_rows(exr_fixed_document *doc,const double transform[6],unsig
   for(unsigned j=0;j<2;j++) {
     exr_draw_sink_ex sink={0};sink.struct_size=sizeof(sink);
     OK(exr_canvas_create(&config,&c[j],&error));
+    /* Put a triangle behind translucent ramps, leaving the center clear. */
+    if(center_alpha>0 && center_alpha<255) {
+      exr_paint_source back={sizeof(back),backdrop_sample,&side};
+      OK(exr_canvas_paint(c[j],&back,NULL,1,&error));
+    }
     OK(exr_canvas_get_sink_ex(c[j],&sink,&error));
     if(j) sink.paint=reference_paint;
     OK(exr_fixed_draw_ex(doc,0,transform,&sink,NULL,&error));
@@ -152,7 +164,8 @@ static void radial_limits(exr_fixed_document *doc,const double transform[6]) {
 static void exterior_rows(void) {
   static const double page[6]={20,0,0,-20,0,320},zoom[6]={40,0,0,-40,0,640};
   static const struct { unsigned id,alpha; } cases[]={
-    {0,0},{3,255},{5,255},{8,255},{12,0},{14,255},{17,255},{18,0},{29,255},{34,255}
+    {0,0},{3,255},{5,255},{8,255},{12,0},{14,255},{17,255},{18,0},{29,255},
+    {30,64},{33,255},{34,255},{36,64},{39,255}
   };
   for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++) {
     char path[4096];exr_fixed_document *doc=NULL;
