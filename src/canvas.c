@@ -54,10 +54,17 @@ static void free_spare_masks(exr_canvas *c) {
 static void composite_free(exr_composite_state *state) {
   if(state) { free(state->shape);free(state->cmyk_pixels);free(state->pixels);free(state); }
 }
-static void composite_recycle(exr_buffer_pool *pool,exr_composite_state *state,size_t count) {
+static void composite_recycle(exr_buffer_pool *pool,exr_composite_state *state,const exr_bitmap *source) {
   if(!state) return;
+  size_t count=(size_t)source->width*source->height;
   exr_buffer_put(pool,state->pixels,count*5*sizeof(float));
-  exr_buffer_put(pool,state->cmyk_pixels,count*6*sizeof(float));
+  /* An isolated plane starts zeroed. While row zero represents the plane
+     only that row has been touched. A general writer or child expands it
+     and clears the flag before modifying any other row. */
+  if(state->repeated_ink_rows) {
+    memset(state->cmyk_pixels,0,(size_t)source->width*6*sizeof(float));
+    exr_buffer_put_zeroed(pool,state->cmyk_pixels,count*6*sizeof(float));
+  } else exr_buffer_put(pool,state->cmyk_pixels,count*6*sizeof(float));
   exr_buffer_put(pool,state->shape,count*sizeof(float));free(state);
 }
 static exr_status acquire_mask(exr_canvas *c,const exr_clip_mask *match,exr_clip_mask **out,exr_error *e) {
@@ -2612,7 +2619,7 @@ exr_status exr_canvas_end_layer(exr_canvas *c,unsigned commit,exr_error *e) {
         source_state,&layer.damage,layer.origin_x,layer.origin_y,&c->work,&c->control,e);
     }
   }
-  composite_recycle(c->pool,source_state,(size_t)source.width*source.height);
+  composite_recycle(c->pool,source_state,&source);
   if(status==EXR_OK && recycle_zeroed)
     exr_buffer_put_zeroed(c->pool,source.pixels,(size_t)source.stride*source.height);
   else

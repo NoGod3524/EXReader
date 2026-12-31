@@ -10,6 +10,7 @@
 static unsigned checks; static exr_error error;
 #define CHECK(x) do { checks++; if(!(x)) { fprintf(stderr,"line %d: %s (%d: %s)\n",__LINE__,#x,error.code,error.message); exit(1); } } while(0)
 #define OK(x) CHECK((x)==EXR_OK)
+#include "pdf_sample.h"
 static const char *directory;
 
 static exr_bitmap render(const char *name) {
@@ -233,6 +234,49 @@ static void repeated_ink_planes(void) {
     exr_fixed_free(d);
   }
 }
+/* The same document pool alternates a dirty plane, full and narrow repeated
+   rows, a sparse diagonal pair, an empty clip and a group with no marks.
+   A second document renders without row sharing as an independent pool. */
+static void recycled_ink_planes(void) {
+  const char *paint[]={
+    "/A gs 1 1 0 1 k 0 0 23 11 re f 0 1 0 0 k 4 2 9 3 re f",
+    "/A gs 1 0 1 0 k 0 0 23 11 re f",
+    "0 0 0 1 k 0 0 2 2 re f 21 9 2 2 re f",
+    "/A gs 0 1 1 0 k 2 0 17 11 re f",
+    "1 1 1 1 re W n 1 0 0 1 k 9 5 1 1 re f",
+    "q Q"
+  };
+  static const unsigned order[]={0,1,2,3,2,1,4,5,3,0};
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Pages 2 0 R >>");
+  sample_object(2,"<< /Type /Pages /Count 6 /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R 8 0 R] >>");
+  for(unsigned i=0;i<6;i++) {
+    char page[256];
+    snprintf(page,sizeof(page),"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 23 11] /Contents %u 0 R "
+      "/Resources << /XObject << /F %u 0 R >> >> >>",9+i,15+i);
+    sample_object(3+i,page);
+    sample_stream(9+i,"",i==1 ? "0 .25 23 10.25 re W n /F Do" : "/F Do");
+    sample_stream(15+i,"/Type /XObject /Subtype /Form /BBox [0 0 23 11] "
+      "/Group << /S /Transparency /I true /CS /DeviceCMYK >> "
+      "/Resources << /ExtGState << /A << /ca .5 >> >> >>",paint[i]);
+  }
+  sample_end();
+  exr_fixed_document *d=NULL,*ref=NULL;
+  OK(exr_fixed_open_memory(EXR_PDF,sample_pdf,sample_length,NULL,&d,&error));
+  OK(exr_fixed_open_memory(EXR_PDF,sample_pdf,sample_length,NULL,&ref,&error));
+  for(unsigned j=0;j<sizeof(order)/sizeof(*order);j++) {
+    unsigned page=order[j];exr_bitmap a={0},b={0};exr_fixed_render_options opts={0};
+    opts.channels=4;
+    OK(exr_fixed_render_ex(d,page,1,&opts,&a,&error));
+    opts.control.cancelled=keep_painting;
+    OK(exr_fixed_render_ex(ref,page,1,&opts,&b,&error));
+    CHECK(a.width==23 && b.width==23 && a.height==11 && b.height==11);
+    for(unsigned y=0;y<11;y++) CHECK(!memcmp(a.pixels+y*a.stride,b.pixels+y*b.stride,23*4));
+    if(page==2 || page>=4) CHECK(!a.pixels[11*4+3] && !a.pixels[5*a.stride+11*4+3]);
+    exr_bitmap_free(&a);exr_bitmap_free(&b);
+  }
+  exr_fixed_free(d);exr_fixed_free(ref);
+}
 static int cancel_mask(void *context) { (void)context;return 1; }
 static void cmyk_soft_masks(void) {
   /* Two translucent ink sources must blend in CMYK before conversion. The
@@ -315,7 +359,7 @@ static void cmyk_soft_masks(void) {
 int main(int argc,char **argv) {
   exr_bitmap page; const unsigned char *p;
   CHECK(argc==2); directory=argv[1];
-  group_flags();mixed_groups();rejected_groups();canvas_boundaries();repeated_ink_rows();repeated_ink_planes();cmyk_soft_masks();
+  group_flags();mixed_groups();rejected_groups();canvas_boundaries();repeated_ink_rows();repeated_ink_planes();recycled_ink_planes();cmyk_soft_masks();
   page=render("groupgray.pdf");
   p=page.pixels+8*page.stride+8*4;
   CHECK(p[0]==p[1] && p[1]==p[2]);          /* grey, not red */

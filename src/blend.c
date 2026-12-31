@@ -695,6 +695,7 @@ static exr_status frame_cmyk(exr_bitmap *target,const exr_bitmap *source,double 
   int dst_cmyk=target_state && target_state->cmyk_pixels;
   size_t width=right>left ? right-left : 0;
   int scan=!target_state && target->channels==4 && source_state->isolated && !source_state->shape && width>=8;
+  int shared=source_state->repeated_ink_rows,uniform=0;
   double last_ink[4]={0},rgb[3]={0};int cached=0;
   if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
   for(y=top;y<bottom;y++) {
@@ -706,16 +707,18 @@ static exr_status frame_cmyk(exr_bitmap *target,const exr_bitmap *source,double 
        identical output, including translucent groups. Compare adjacent
        pixels in bulk before changing the destination. The first pixel
        still takes the ordinary ICC and compositing path. */
-    const float *inks=source_state->cmyk_pixels+
-      (source_state->repeated_ink_rows ? 0 : y*source->width*6);
+    const float *inks=source_state->cmyk_pixels+(shared ? 0 : y*source->width*6);
     unsigned char *repeat=NULL;
     if(scan) {
       size_t tx=left+(size_t)origin_x,n=width-1;
       const float *q=inks+left*6;
       unsigned char *dst=target->pixels+ty*target->stride+tx*4;
-      if(!memcmp(q,q+6,6*sizeof(float)) && !memcmp(dst,dst+4,n*4) &&
+      /* A shared ink row needs only one uniformity check. Its backdrop
+         and clip can still vary independently on each output row. */
+      if(shared && y==top) uniform=!memcmp(q,q+6,n*6*sizeof(float));
+      if((shared ? uniform : !memcmp(q,q+6,6*sizeof(float))) && !memcmp(dst,dst+4,n*4) &&
          (!clip_row || !memcmp(clip_row+tx,clip_row+tx+1,n)) &&
-         !memcmp(q+6,q+12,(n-1)*6*sizeof(float))) repeat=dst;
+         (shared || !memcmp(q+6,q+12,(n-1)*6*sizeof(float)))) repeat=dst;
     }
     size_t stop=repeat ? left+1 : right;
     for(x=left;x<stop;x++) {
@@ -805,8 +808,12 @@ static exr_status frame_cmyk(exr_bitmap *target,const exr_bitmap *source,double 
       }
     }
     if(repeat) {
-      uint32_t pixel;memcpy(&pixel,repeat,4);
-      for(size_t i=1;i<width;i++) memcpy(repeat+4*i,&pixel,4);
+      size_t i=1;uint32_t pixel;memcpy(&pixel,repeat,4);
+#if defined(__SSE2__) || defined(_M_X64)
+      __m128i packed=_mm_set1_epi32((int)pixel);
+      for(;i+4<=width;i+=4) _mm_storeu_si128((__m128i *)(repeat+4*i),packed);
+#endif
+      for(;i<width;i++) memcpy(repeat+4*i,&pixel,4);
     }
   }
   return EXR_OK;
