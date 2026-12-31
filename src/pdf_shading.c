@@ -154,6 +154,29 @@ struct exr_gradient_bin {
     uint32_t radial[(AXIAL_SAMPLES-1)*RADIAL_BINS];
   };
 };
+/* With coincident centres and a zero initial radius, t^2=D/a^2.
+   Use the actual coordinates here, before normalization can underflow. */
+static int squared_radius(const exr_shading_paint_source *s) {
+  return !s->coords[2] && s->coords[0]==s->coords[3] && s->coords[1]==s->coords[4];
+}
+static void squared_bins(uint32_t *pixels) {
+  const unsigned n=(AXIAL_SAMPLES-1)*RADIAL_BINS;
+  _Static_assert((AXIAL_SAMPLES-1)*RADIAL_BINS<=65535u,"Squared gradient lookup overflow");
+  /* A squared bin i covers the original bins j whose closed intervals
+     intersect [i*n,(i+1)*n] after squaring their integer endpoints.
+     Include both neighbours at exact boundaries. Distinct endpoints
+     are at least one integer apart, well beyond double roundoff at n^2.
+     Since sqrt(i*n)>=i, the in-place scan never needs an overwritten
+     bin. A zero or disagreeing colour keeps the precise sampler. */
+  for(unsigned i=0,first=0;i<n;i++) {
+    unsigned end=(i+1)*n,j=first;
+    uint32_t color=pixels[j];
+    while(j+1<n && (j+1)*(j+1)<=end)
+      if(pixels[++j]!=color) color=0;
+    first=j-(j*j==end);
+    pixels[i]=color;
+  }
+}
 static void gradient_bins(exr_shading_paint_source *s,const exr_gradient_steps *q) {
   const radial_context *radial=s->radial_context;
   double speed=radial ? radial->cone.dr-hypot(radial->cone.dx,radial->cone.dy) : 0;
@@ -205,6 +228,7 @@ static void gradient_bins(exr_shading_paint_source *s,const exr_gradient_steps *
       s->bins->axial[i*GRADIENT_BINS+j]=bin;
     }
   }
+  if(radial && squared_radius(s)) squared_bins(s->bins->radial);
 }
 
 /* A pixel's four device samples form a parallelogram in gradient space.
@@ -389,8 +413,29 @@ static unsigned gradient_run(void *context,const exr_gradient_steps *q,double x,
   const double factor=(AXIAL_SAMPLES-1)*RADIAL_BINS;
   const double lower=(span+1e-9)*factor,upper=factor-lower;
   const double limit=fmax(.020001,min_root+1e-8);
+  const int squared=radial_bins && squared_radius(s);
+  /* Square the existing positive guarded limits, including the root
+     cutoff near the apex. Keep all boundary pixels on the original path. */
+  const double norm2=inverse*inverse*factor;
+  const double lower2=fmax(limit*limit*norm2,(span+1e-9)*lower);
+  const double upper2=(1-span-1e-9)*upper;
+  const double end2=(1+span+1e-9)*(factor+lower);
   for(unsigned i=first;i<last;i++,phase+=advance) {
-    if(radial_bins) {
+    if(squared) {
+      while(i<last) {
+        double px=x+i;
+        double pos=((d2*px+d1)*px+d0)*norm2;
+        if(pos>lower2 && pos<upper2) {
+          uint32_t color=bins->radial[(unsigned)pos];
+          if(!color) break;
+          memcpy(row+4*i++,&color,4);
+        } else if(pos>end2) {
+          if(s->extend1) memcpy(row+4*i,ends[1][0],4);
+          i++;
+        } else break;
+      }
+      if(i==last) return last;
+    } else if(radial_bins) {
       while(i<last) {
         double px=x+i,root=sqrt((d2*px+d1)*px+d0);
         double pos=(b1*px+b0-root)*(inverse*factor);
@@ -432,7 +477,7 @@ static unsigned gradient_run(void *context,const exr_gradient_steps *q,double x,
     }
     if(t>span && t<1-span) {
       double pos=t*(AXIAL_SAMPLES-1);
-      if(bins && radial && root>=.02 && !mask) {
+      if(radial_bins && !squared && root>=.02) {
         uint32_t color=bins->radial[(unsigned)(pos*RADIAL_BINS)];
         if(color) { memcpy(dst,&color,4);continue; }
       }

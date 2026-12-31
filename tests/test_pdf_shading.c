@@ -107,29 +107,74 @@ static exr_status reference_paint(void *context,const exr_paint_source *s,const 
   exr_paint_source copy=*s,ref={sizeof(ref),reference_sample,&copy};
   return exr_canvas_paint(context,&ref,m,alpha,e);
 }
+static void radial_compare(exr_fixed_document *doc,const double transform[6],int partial) {
+  exr_canvas_config config={0};
+  exr_canvas *c[2]={0};
+  config.width=config.height=256;
+  for(unsigned j=0;j<2;j++) {
+    exr_draw_sink_ex sink={0};sink.struct_size=sizeof(sink);
+    OK(exr_canvas_create(&config,&c[j],&error));
+    OK(exr_canvas_get_sink_ex(c[j],&sink,&error));
+    if(j) sink.paint=reference_paint;
+    OK(exr_fixed_draw_ex(doc,0,transform,&sink,NULL,&error));
+  }
+  const exr_bitmap *a=exr_canvas_bitmap(c[0]),*b=exr_canvas_bitmap(c[1]);
+  CHECK(a->pixels[128*a->stride+128*4+3]==255);
+  unsigned edges=0;
+  for(unsigned y=0;y<config.height;y++) {
+    CHECK(!memcmp(a->pixels+y*a->stride,b->pixels+y*b->stride,4*config.width));
+    if(partial) for(unsigned x=0;x<config.width;x++) {
+      unsigned alpha=a->pixels[y*a->stride+4*x+3];
+      if(alpha && alpha<255) edges++;
+    }
+  }
+  if(partial) CHECK(edges>0);
+  exr_canvas_free(c[0]);exr_canvas_free(c[1]);
+}
+static int cancel_radial(void *ctx) { return ++*(unsigned *)ctx>=64; }
+static void radial_limits(exr_fixed_document *doc,const double transform[6]) {
+  exr_fixed_render_options opts={0};exr_bitmap b={0};
+  opts.work_budget=65536;
+  CHECK(exr_fixed_render_ex(doc,0,16,&opts,&b,&error)==EXR_LIMIT && !b.pixels);
+  /* Cancel on the canvas, after the sample table is already available. */
+  exr_canvas_config config={0};exr_canvas *c=NULL;unsigned calls=0;
+  exr_draw_sink_ex sink={0};sink.struct_size=sizeof(sink);
+  config.width=config.height=256;
+  config.control.cancelled=cancel_radial;config.control.context=&calls;
+  OK(exr_canvas_create(&config,&c,&error));
+  OK(exr_canvas_get_sink_ex(c,&sink,&error));
+  CHECK(exr_fixed_draw_ex(doc,0,transform,&sink,NULL,&error)==EXR_CANCELLED && calls>=64);
+  exr_canvas_free(c);
+}
 static void radial_transforms(void) {
   static const double transforms[][6]={
-    {16,0,0,-16,0,256}, {17,3,-2,-15,0,238.25}, {16,0,0,16,0,0}
+    {16,0,0,-16,0,256}, {17,3,-2,-15,0,238.25}, {16,0,0,16,0,0},
+    /* On a centre line, pixels at offsets 32, 64 and 96 fall on
+       shared boundaries of the linear and squared colour tables. */
+    {16,0,0,16,.5,.5}, {16,0,0,16,.5-1e-11,.5}, {16,0,0,16,.5+1e-11,.5}
   };
-  char path[4096];exr_fixed_document *doc=NULL;exr_canvas_config config={0};
+  char path[4096];exr_fixed_document *doc=NULL;
   snprintf(path,sizeof(path),"%s/pdf-color/shading-radial.pdf",directory);
   OK(exr_fixed_open(path,NULL,&doc,&error));
-  config.width=config.height=256;
-  for(size_t i=0;i<sizeof(transforms)/sizeof(transforms[0]);i++) {
-    exr_canvas *c[2]={0};
-    for(unsigned j=0;j<2;j++) {
-      exr_draw_sink_ex sink={0};sink.struct_size=sizeof(sink);
-      OK(exr_canvas_create(&config,&c[j],&error));
-      OK(exr_canvas_get_sink_ex(c[j],&sink,&error));
-      if(j) sink.paint=reference_paint;
-      OK(exr_fixed_draw_ex(doc,0,transforms[i],&sink,NULL,&error));
-    }
-    const exr_bitmap *a=exr_canvas_bitmap(c[0]),*b=exr_canvas_bitmap(c[1]);
-    CHECK(a->pixels[128*a->stride+128*4+3]==255);
-    for(unsigned y=0;y<config.height;y++)
-      CHECK(!memcmp(a->pixels+y*a->stride,b->pixels+y*b->stride,4*config.width));
-    exr_canvas_free(c[0]);exr_canvas_free(c[1]);
-  }
+  for(size_t i=0;i<sizeof(transforms)/sizeof(transforms[0]);i++)
+    radial_compare(doc,transforms[i],0);
+  radial_limits(doc,transforms[0]);
+  exr_fixed_free(doc);
+  /* Exercise a nonlinear ramp with extension disabled. Change the
+     exponent of the first RGB function in memory, leaving offsets intact. */
+  snprintf(path,sizeof(path),"%s/pdf-color/shading-function-8.pdf",directory);
+  FILE *f=fopen(path,"rb");CHECK(f);
+  char data[4096];size_t size=fread(data,1,sizeof(data)-1,f);
+  CHECK(size && feof(f) && !ferror(f));fclose(f);data[size]=0;
+  char *power=strstr(data,"/N 1 >>");CHECK(power);power[3]='2';
+  OK(exr_fixed_open_memory(EXR_PDF,data,size,NULL,&doc,&error));
+  radial_compare(doc,transforms[2],1);
+  exr_fixed_free(doc);
+  /* An extreme radius paired with a reciprocal CTM stays on the full
+     precision path, including the partially covered outer edge. */
+  snprintf(path,sizeof(path),"%s/pdf-color/shading-geometry-7.pdf",directory);
+  OK(exr_fixed_open(path,NULL,&doc,&error));
+  radial_compare(doc,transforms[2],1);
   exr_fixed_free(doc);
 }
 int main(int argc,char **argv) {
