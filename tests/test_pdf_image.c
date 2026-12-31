@@ -535,12 +535,12 @@ static void icc_jpeg_uniform_blocks(const unsigned char *payload,size_t length,u
   free(a.pixels);exr_pdf_close(file);
 }
 #endif
-static void check_reduced_jpeg(const unsigned char *data,size_t size,const exr_bitmap *ref) {
+static void check_reduced_jpeg(const unsigned char *data,size_t size,const exr_bitmap *ref,exr_jpeg_transform transform) {
   const unsigned steps[]={3,4,8};
   for(unsigned i=0;i<sizeof(steps)/sizeof(*steps);i++) {
     unsigned step=steps[i];
     unsigned char *rgb=NULL;uint32_t w,h;
-    OK(exr_pdf_jpeg_reduce_rgb(data,size,ref->width,ref->height,step,NULL,&rgb,&w,&h,&error));
+    OK(exr_pdf_jpeg_reduce_rgb(data,size,ref->width,ref->height,step,transform,NULL,&rgb,&w,&h,&error));
     CHECK(rgb && w==(ref->width+step-1)/step && h==(ref->height+step-1)/step);
     for(unsigned y=0;y<h;y++) for(unsigned x=0;x<w;x++) for(unsigned c=0;c<3;c++) {
       unsigned sum=0,count=0;
@@ -572,7 +572,7 @@ static void dc_preview_cases(const unsigned char *payload,size_t length) {
   exr_bitmap ref;
   OK(exr_image_decode(jpeg,length,&ref,&error));
   CHECK(ref.width==15 && ref.height==13);
-  check_reduced_jpeg(jpeg,length,&ref);
+  check_reduced_jpeg(jpeg,length,&ref,EXR_JPEG_YCC);
   free(ref.pixels);
   memcpy(jpeg,payload,sos);
   jpeg[frame+6]=9; jpeg[frame+8]=17; jpeg[frame+11]=0x22;
@@ -587,18 +587,26 @@ static void dc_preview_cases(const unsigned char *payload,size_t length) {
   icc_jpeg_uniform_blocks(payload,length,16,16,0);
   icc_jpeg_uniform_blocks(jpeg,n,17,9,1);
 #endif
-  OK(exr_pdf_jpeg_dc_preview(jpeg,n,17,9,3,NULL,&rgb,&error));
+  OK(exr_pdf_jpeg_dc_preview(jpeg,n,17,9,3,EXR_JPEG_YCC,NULL,&rgb,&error));
   CHECK(rgb);
   for(unsigned i=0;i<3*2*3;i++) { CHECK(rgb[i]==128); }
   free(rgb); rgb=NULL;
   jpeg[n]=0x55;
-  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n+1,17,9,3,NULL,&rgb,&error)!=EXR_OK && !rgb);
-  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n-2,17,9,3,NULL,&rgb,&error)!=EXR_OK && !rgb);
-  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n,16,9,3,NULL,&rgb,&error)!=EXR_OK && !rgb);
+  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n+1,17,9,3,EXR_JPEG_YCC,NULL,&rgb,&error)!=EXR_OK && !rgb);
+  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n-2,17,9,3,EXR_JPEG_YCC,NULL,&rgb,&error)!=EXR_OK && !rgb);
+  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n,16,9,3,EXR_JPEG_YCC,NULL,&rgb,&error)!=EXR_OK && !rgb);
   jpeg[at+5]=209;
-  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n,17,9,3,NULL,&rgb,&error)!=EXR_OK && !rgb);
+  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n,17,9,3,EXR_JPEG_YCC,NULL,&rgb,&error)!=EXR_OK && !rgb);
   jpeg[at+5]=208; jpeg[at+6]=255; jpeg[at+7]=217;
-  CHECK(exr_pdf_jpeg_dc_preview(jpeg,at+8,17,9,3,NULL,&rgb,&error)!=EXR_OK && !rgb);
+  CHECK(exr_pdf_jpeg_dc_preview(jpeg,at+8,17,9,3,EXR_JPEG_YCC,NULL,&rgb,&error)!=EXR_OK && !rgb);
+  /* One MCU with Cb DC=32. The direct and converted previews must differ. */
+  static const unsigned char tinted[]={0x28,0xa2,0x8a,0xfa,0x00,0x3f,255,217};
+  jpeg[frame+8]=16;
+  memcpy(jpeg+at,tinted,sizeof(tinted));
+  OK(exr_pdf_jpeg_dc_preview(jpeg,at+sizeof(tinted),16,9,3,EXR_JPEG_DIRECT,NULL,&rgb,&error));
+  CHECK(rgb && rgb[0]==128 && rgb[1]==132 && rgb[2]==128);free(rgb);rgb=NULL;
+  OK(exr_pdf_jpeg_dc_preview(jpeg,at+sizeof(tinted),16,9,3,EXR_JPEG_YCC,NULL,&rgb,&error));
+  CHECK(rgb && rgb[0]==128 && rgb[1]==127 && rgb[2]==135);free(rgb);rgb=NULL;
   /* A one-component baseline frame has one block per MCU. Retain the
      original luma tables and encode a single neutral block. */
   memcpy(jpeg,payload,frame+13);
@@ -608,9 +616,9 @@ static void dc_preview_cases(const unsigned char *payload,size_t length) {
   static const unsigned char mono[]={255,218,0,8,1,1,0,0,63,0,0x2b,255,217};
   memcpy(jpeg+sos-6,mono,sizeof(mono));
   n=sos-6+sizeof(mono);
-  OK(exr_pdf_jpeg_dc_preview(jpeg,n,8,8,1,NULL,&rgb,&error));
+  OK(exr_pdf_jpeg_dc_preview(jpeg,n,8,8,1,EXR_JPEG_DIRECT,NULL,&rgb,&error));
   CHECK(rgb && rgb[0]==128);free(rgb);rgb=NULL;
-  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n,8,8,3,NULL,&rgb,&error)!=EXR_OK && !rgb);
+  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n,8,8,3,EXR_JPEG_YCC,NULL,&rgb,&error)!=EXR_OK && !rgb);
 }
 static void jpeg_matte(const unsigned char *jpeg,size_t length,const exr_bitmap *decoded,unsigned n) {
   unsigned char alpha[256];
@@ -654,8 +662,52 @@ static void jpeg_matte(const unsigned char *jpeg,size_t length,const exr_bitmap 
     exr_pdf_close(file);
   }
 }
+/* Compare the same unmarked stream with both legal transforms, including
+   array DecodeParms. For YCCK the independent reference has Adobe APP14=2. */
+static void jpeg_transforms(const unsigned char *data,size_t size,const exr_bitmap *reference,int ycck) {
+  static const char *params[]={"","0","1","-1","2","/One"};
+  unsigned char *unmarked=NULL;
+  if(ycck) {
+    CHECK(size>18 && data[2]==255 && data[3]==238 && data[4]==0 && data[5]==14 &&
+          !memcmp(data+6,"Adobe",5) && data[17]==2);
+    unmarked=malloc(size-16);CHECK(unmarked);
+    memcpy(unmarked,data,2);memcpy(unmarked+2,data+18,size-18);
+    data=unmarked;size-=16;
+  }
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /Plain 2 0 R /Raw 3 0 R /Ycc 4 0 R "
+                  "/Negative 5 0 R /Range 6 0 R /Type 7 0 R >> >> >>");
+  for(unsigned i=0;i<sizeof(params)/sizeof(*params);i++) {
+    char dict[256],parms[80]="";
+    if(i) snprintf(parms,sizeof(parms),"/DecodeParms [<< /ColorTransform %s >>]",params[i]);
+    snprintf(dict,sizeof(dict),"/Subtype /Image /Width %u /Height %u /BitsPerComponent 8 /ColorSpace %s "
+             "/Filter [/DCTDecode] %s",reference->width,reference->height,
+             ycck ? "/DeviceCMYK /Decode [1 0 1 0 1 0 1 0]" : "/DeviceRGB",parms);
+    sample_binary_stream(i+2,dict,data,size);
+  }
+  sample_end();
+  exr_pdf_file *file=NULL;
+  OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  exr_bitmap plain=decode(file,"Plain"),raw=decode(file,"Raw"),ycc=decode(file,"Ycc");
+  size_t n=(size_t)reference->stride*reference->height;
+  CHECK(plain.stride==reference->stride && raw.stride==reference->stride && ycc.stride==reference->stride &&
+        plain.height==reference->height && raw.height==reference->height && ycc.height==reference->height);
+  CHECK(!memcmp(reference->pixels,ycc.pixels,n) && memcmp(raw.pixels,ycc.pixels,n));
+  CHECK(!memcmp(plain.pixels,ycck ? raw.pixels : ycc.pixels,n));
+  if(!ycck) {
+    pixel(&raw,0,0,76,85,255,255);
+    check_reduced_jpeg(data,size,&raw,EXR_JPEG_DIRECT);
+  }
+  const char *bad[]={"Negative","Range","Type"};
+  for(unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++) {
+    exr_bitmap b;int interp=1;
+    CHECK(exr_pdf_image_decode(file,image(file,bad[i]),resources(file),0,&b,&interp,NULL,NULL,&error)==EXR_FORMAT);
+    CHECK(!b.pixels && !interp);
+  }
+  free(plain.pixels);free(raw.pixels);free(ycc.pixels);free(unmarked);exr_pdf_close(file);
+}
 static void jpeg_cases(const char *dir) {
-  const char *bad[]={"dimensions","channels","not-jpeg","truncated","color-transform","middle"};
+  const char *bad[]={"dimensions","channels","not-jpeg","truncated","middle"};
   const char *names[]={"Baseline","Progressive","Wrapped","Gray"};
   unsigned char *data; size_t size,i; exr_pdf_file *file=NULL; exr_bitmap b;
   data=load(dir,"pdf-jpeg.pdf",&size); OK(exr_pdf_open(data,size,&file,&error));
@@ -665,6 +717,7 @@ static void jpeg_cases(const char *dir) {
     OK(exr_pdf_image_payload(file,image(file,names[i]),&payload,&length,&codec,&parameters,&error));
     CHECK(codec==EXR_PDF_STREAM_JPEG);
     OK(exr_image_decode(payload,length,&expected,&error));
+    if(i<2) jpeg_transforms(payload,length,&expected,0);
     if(!i) dc_preview_cases(payload,length);
     if(!i || i==3) jpeg_matte(payload,length,&expected,i==3 ? 1 : 3);
     CHECK(b.width==expected.width && b.height==expected.height && b.stride==expected.stride && b.channels==4);
@@ -673,8 +726,8 @@ static void jpeg_cases(const char *dir) {
     else {
       CHECK(b.width==16 && b.height==16);
       unsigned char *rgb=NULL; uint32_t w,h;
-      check_reduced_jpeg(payload,length,&expected);
-      CHECK(exr_pdf_jpeg_reduce_rgb(payload,length,15,16,3,NULL,&rgb,&w,&h,&error)==EXR_FORMAT);
+      check_reduced_jpeg(payload,length,&expected,EXR_JPEG_YCC);
+      CHECK(exr_pdf_jpeg_reduce_rgb(payload,length,15,16,3,EXR_JPEG_YCC,NULL,&rgb,&w,&h,&error)==EXR_FORMAT);
       CHECK(!rgb && !w && !h);
       CHECK(b.pixels[0]>250 && b.pixels[1]<5 && b.pixels[2]<5 && b.pixels[3]==255);
       CHECK(b.pixels[15*4]<5 && b.pixels[15*4+1]>250);
@@ -703,6 +756,10 @@ static void jpeg_cases(const char *dir) {
     CHECK(exr_pdf_stream_data(file,image(file,"Wrapped"),&again,&repeat,&error)==EXR_FORMAT && !again && !repeat);
   }
   exr_pdf_close(file); free(data);
+  /* The historical negative fixture is a valid JFIF with a direct transform. */
+  data=load(dir,"pdf-jpeg-bad-color-transform.pdf",&size);OK(exr_pdf_open(data,size,&file,&error));
+  b=decode(file,"Baseline");pixel(&b,0,0,76,85,255,255);free(b.pixels);
+  exr_pdf_close(file);free(data);
   for(i=0;i<sizeof(bad)/sizeof(*bad);i++) {
     char name[128]; int interp=1; snprintf(name,sizeof(name),"pdf-jpeg-bad-%s.pdf",bad[i]); data=load(dir,name,&size); OK(exr_pdf_open(data,size,&file,&error));
     CHECK(exr_pdf_image_decode(file,image(file,"Baseline"),resources(file),0,&b,&interp,NULL,NULL,&error)==EXR_FORMAT && !b.pixels && !interp); exr_pdf_close(file); free(data);
@@ -716,6 +773,16 @@ static void cmyk_jpeg_cases(const char *dir) {
   data=load(dir,"pdf-jpeg-cmyk.pdf",&size); OK(exr_pdf_open(data,size,&file,&error));
   for(i=0;i<sizeof(names)/sizeof(*names);i++) {
     b=decode(file,names[i]); CHECK(b.width==17 && b.height==9);
+    if(i==2 || i==3) {
+      const unsigned char *payload;size_t length;exr_pdf_stream_codec codec;uint32_t parameters;
+      OK(exr_pdf_image_payload(file,image(file,names[i]),&payload,&length,&codec,&parameters,&error));
+      jpeg_transforms(payload,length,&b,1);
+      exr_vector_texture *preview=NULL;double matrix[6]={16,0,0,16,0,0};
+      OK(exr_pdf_image_load_preview(file,image(file,names[i]),file,resources(file),0,matrix,1,&preview,NULL,NULL,&error));
+      CHECK(preview->bitmap.stride==b.stride && preview->bitmap.height==b.height &&
+            !memcmp(preview->bitmap.pixels,b.pixels,(size_t)b.stride*b.height));
+      exr_pdf_image_release(preview);
+    }
     /* Expected inks C=40 M=80 Y=120 K=32, converted by DeviceCMYK.
        YCCK has a lossy YCbCr round trip: allow two byte values. */
     for(j=0;j<(size_t)b.width*b.height;j++) {
@@ -756,9 +823,7 @@ static void cmyk_jpeg_cases(const char *dir) {
     CHECK(exr_pdf_image_decode(file,image(file,"CMYK"),resources(file),0,&b,&interpolate,NULL,&control,&error)==EXR_CANCELLED && !b.pixels && !interpolate);
   }
   exr_pdf_close(file); free(data);
-  /* The old override fixture repeats the Adobe APP14 value. It must match
-     the same JPEG with no DecodeParms. Change only that digit to exercise
-     a real conflict and an out-of-range transform without moving the xref. */
+  /* APP14 overrides either legal value. Invalid values remain errors. */
   data=load(dir,"pdf-jpeg-cmyk-bad-transform.pdf",&size);
   {
     const char marker[]="/ColorTransform 0";
@@ -767,7 +832,7 @@ static void cmyk_jpeg_cases(const char *dir) {
     for(j=0;j<3;j++) {
       data[i+sizeof(marker)-2]=(unsigned char)('0'+j);
       OK(exr_pdf_open(data,size,&file,&error));
-      if(!j) {
+      if(j<2) {
         exr_bitmap plain=decode(file,"Default");
         b=decode(file,"CMYK");
         CHECK(b.height==plain.height && b.width==plain.width && b.stride==plain.stride &&

@@ -81,8 +81,17 @@ static unsigned sample_at(const unsigned char *bytes,size_t index,unsigned bits)
   if(bits==2) return (bytes[index>>2]>>((3-(index&3))<<1))&0x03u;
   return (bytes[index>>3]>>(7-(index&7)))&0x01u;
 }
-static int jpeg_frame(const unsigned char *data,size_t size,uint32_t width,uint32_t height,unsigned channels,int *adobe) {
+/* ISO 32000-1 Table 13. Adobe APP14 wins over DecodeParms, including an
+   APP14 between SOF and SOS. JFIF and component names do not override PDF. */
+static int jpeg_frame(image_reader *r,uint32_t parameters,const unsigned char *data,size_t size,
+                      uint32_t width,uint32_t height,unsigned channels,exr_jpeg_transform *transform,int *ycck_preview) {
   size_t at=2;
+  uint32_t id=get(r,parameters,"ColorTransform"),value=channels==3;
+  int adobe=-1,frame=0;
+  if(r->error.code!=EXR_OK) return 0;
+  if(id!=EXR_PDF_NONE && (!integer(r,id,&value) || value>1)) {
+    exr_fail(&r->error,EXR_FORMAT,"Invalid PDF JPEG ColorTransform");return 0;
+  }
   if(size<4 || data[0]!=0xff || data[1]!=0xd8) return 0;
   while(at<size) {
     unsigned marker,length;
@@ -90,15 +99,25 @@ static int jpeg_frame(const unsigned char *data,size_t size,uint32_t width,uint3
     while(at<size && data[at]==0xff) at++;
     if(at==size) return 0;
     marker=data[at++];
-    if(marker==0xd9 || marker==0xda || !marker) return 0;
+    if(marker==0xd9 || !marker) return 0;
     if(marker==1 || (marker>=0xd0 && marker<=0xd8)) continue;
     if(size-at<2) return 0;
     length=((unsigned)data[at]<<8)|data[at+1];
     if(length<2 || length>size-at) return 0;
-    if(marker==0xee && length>=14 && !memcmp(data+at+2,"Adobe",5)) *adobe=data[at+13];
+    if(marker==0xda) {
+      if(!frame || (adobe>0 && !((channels==3 && adobe==1) || (channels==4 && adobe==2)))) return 0;
+      /* Keep the existing display approximation limited to explicitly
+         tagged YCCK. Other CMYK images need the document's ICC conversion. */
+      if(ycck_preview) *ycck_preview=adobe==2 && id!=EXR_PDF_NONE && value==1;
+      if(adobe>=0) value=adobe!=0;
+      *transform=channels!=1 && value ? EXR_JPEG_YCC : EXR_JPEG_DIRECT;
+      return 1;
+    }
+    if(marker==0xee && length>=14 && !memcmp(data+at+2,"Adobe",5)) adobe=data[at+13];
     if(marker==0xc0 || marker==0xc1 || marker==0xc2) {
-      return length==8+3*channels && data[at+2]==8 && data[at+7]==channels &&
-        (((unsigned)data[at+3]<<8)|data[at+4])==height && (((unsigned)data[at+5]<<8)|data[at+6])==width;
+      if(frame || length!=8+3*channels || data[at+2]!=8 || data[at+7]!=channels ||
+         (((unsigned)data[at+3]<<8)|data[at+4])!=height || (((unsigned)data[at+5]<<8)|data[at+6])!=width) return 0;
+      frame=1;
     }
     at+=length;
   }
@@ -662,16 +681,11 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     if(dct_reduce) {
       exr_pdf_stream_codec jpeg_codec=EXR_PDF_STREAM_RAW;
       uint32_t jpeg_parameters=EXR_PDF_NONE,expected_w,expected_h;
-      int adobe=-1; uint32_t transform=0;
+      exr_jpeg_transform transform;
       unsigned step; uint64_t rw64,rh64; size_t reduced_size,reduced_work;
       if(exr_pdf_image_payload(file,image,&bytes,&size,&jpeg_codec,&jpeg_parameters,&r.error)!=EXR_OK) goto done;
       if(jpeg_codec!=EXR_PDF_STREAM_JPEG) goto invalid;
-      if(!jpeg_frame(bytes,size,width,height,channels,&adobe)) goto invalid;
-      id=get(&r,jpeg_parameters,"ColorTransform"); if(r.error.code!=EXR_OK) goto done;
-      if(id!=EXR_PDF_NONE && (!integer(&r,id,&transform) || transform>1 ||
-         adobe!=(transform ? (channels==4 ? 2 : 1) : 0))) {
-        exr_fail(&r.error,EXR_FORMAT,"PDF JPEG stencil/indexed/ColorTransform override is unsupported"); goto done;
-      }
+      if(!jpeg_frame(&r,jpeg_parameters,bytes,size,width,height,channels,&transform,NULL)) goto invalid;
       step=dc_preview ? 8 : exr_pdf_reduce_step(width,height,chain->target==IMAGE_TILE);
       rw64=((uint64_t)width+step-1)/step; rh64=((uint64_t)height+step-1)/step;
       if(!rw64 || !rh64 || rw64*rh64>(uint64_t)2048*2048 || rw64*rh64*channels>(uint64_t)SIZE_MAX) {
@@ -690,9 +704,9 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       {
         unsigned char *jpeg_reduced=NULL; uint32_t out_w=0,out_h=0;
         if(dc_preview) {
-          if(exr_pdf_jpeg_dc_preview(bytes,size,width,height,channels,control,&jpeg_reduced,&r.error)!=EXR_OK) goto done;
+          if(exr_pdf_jpeg_dc_preview(bytes,size,width,height,channels,transform,control,&jpeg_reduced,&r.error)!=EXR_OK) goto done;
           out_w=expected_w; out_h=expected_h;
-        } else if(exr_pdf_jpeg_reduce_rgb(bytes,size,width,height,step,control,
+        } else if(exr_pdf_jpeg_reduce_rgb(bytes,size,width,height,step,transform,control,
              &jpeg_reduced,&out_w,&out_h,&r.error)!=EXR_OK) goto done;
         if(out_w!=expected_w || out_h!=expected_h) { free(jpeg_reduced); goto invalid; }
         free(reduced); reduced=jpeg_reduced;
@@ -776,19 +790,12 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
   for(k=0;identity && k<channels;k++) if(decode[k*2]!=0 || decode[k*2+1]!=1) identity=0;
   if(codec==EXR_PDF_STREAM_JPEG) {
     exr_status status;
-    id=get(&r,parameters,"ColorTransform"); if(r.error.code!=EXR_OK) goto done;
-    int adobe=-1;uint32_t transform;
-    if(!jpeg_frame(bytes,size,width,height,channels,&adobe)) goto invalid;
-    /* The decoder already honors APP14. Only accept an explicit
-       ColorTransform that agrees with the encoded JPEG components. */
-    if(stencil || indexed || bits!=8 || (channels!=1 && channels!=3 && channels!=4) ||
-       (id!=EXR_PDF_NONE && (!integer(&r,id,&transform) || transform>1 ||
-         adobe!=(transform ? (channels==4 ? 2 : 1) : 0)))) {
-      exr_fail(&r.error,EXR_FORMAT,"PDF JPEG stencil/indexed/ColorTransform override is unsupported"); goto done;
-    }
-    ycck_preview=chain->target==IMAGE_PREVIEW && adobe==2 && channels==4 && id!=EXR_PDF_NONE;
+    exr_jpeg_transform transform;
+    if(stencil || indexed || bits!=8 || (channels!=1 && channels!=3 && channels!=4)) goto invalid;
+    if(!jpeg_frame(&r,parameters,bytes,size,width,height,channels,&transform,
+                   chain->target==IMAGE_PREVIEW ? &ycck_preview : NULL)) goto invalid;
     status=channels==1 ? exr_image_decode_control(bytes,size,control,&bitmap,&r.error) :
-      exr_pdf_jpeg_decode(bytes,size,channels,control,&bitmap,&r.error);
+      exr_pdf_jpeg_decode(bytes,size,channels,transform,control,&bitmap,&r.error);
     if(status!=EXR_OK) { if(r.error.code==EXR_OK) r.error.code=status; goto done; }
     if(bitmap.width!=width || bitmap.height!=height) goto invalid;
   } else {

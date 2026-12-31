@@ -329,7 +329,7 @@ static void jpeg_setup_planes(stbi__jpeg *jpeg) {
 #endif
 }
 exr_status exr_pdf_jpeg_dc_preview(const void *data,size_t size,uint32_t width,uint32_t height,unsigned components,
-                                   const exr_control *control,unsigned char **samples,exr_error *e) {
+                                   exr_jpeg_transform transform,const exr_control *control,unsigned char **samples,exr_error *e) {
   jpeg_preview_layout layout;
   stbi__context context={0};
   unsigned marker,rst=0;
@@ -376,7 +376,7 @@ exr_status exr_pdf_jpeg_dc_preview(const void *data,size_t size,uint32_t width,u
         else y[b]=sample;
       }
     }
-    int rgb=jpeg->rgb==3 || (jpeg->app14_color_transform==0 && !jpeg->jfif);
+    int rgb=transform==EXR_JPEG_DIRECT;
     if(components==1) output[mcu]=y[0];
     else if(!rgb) jpeg->YCbCr_to_RGB_kernel(rgba,y,cb,cr,4,4);
     for(unsigned i=0;components==3 && i<4;i++) {
@@ -403,7 +403,7 @@ done:
 /* Reuse the pinned stb entropy/IDCT and row resamplers. Its public JPEG loader
    converts CMYK to RGB too early for PDF Decode, color keys and ICCBased.
    Row reconstruction follows stb_image's load_jpeg_image (dual MIT/public domain). */
-exr_status exr_pdf_jpeg_decode(const void *data,size_t size,unsigned components,
+exr_status exr_pdf_jpeg_decode(const void *data,size_t size,unsigned components,exr_jpeg_transform transform,
                               const exr_control *control,exr_bitmap *out,exr_error *e) {
   stbi__context context; stbi__jpeg *jpeg=NULL; stbi__resample rows[4];
   unsigned char *planes[4]; uint32_t width,height,y,x; unsigned k;
@@ -419,6 +419,8 @@ exr_status exr_pdf_jpeg_decode(const void *data,size_t size,unsigned components,
      context.img_x!=width || context.img_y!=height ||
      (components==4 && jpeg->app14_color_transform!=-1 &&
       jpeg->app14_color_transform!=0 && jpeg->app14_color_transform!=2)) goto done;
+  if(transform==EXR_JPEG_AUTO)
+    transform=jpeg->rgb==3 || (jpeg->app14_color_transform==0 && !jpeg->jfif) ? EXR_JPEG_DIRECT : EXR_JPEG_YCC;
   if(exr_control_cancel(control,e)!=EXR_OK) { status=EXR_CANCELLED; goto done; }
   /* Progressive scans have completed IDCT. Their coefficient planes no
      longer participate in upsampling, so release them before allocating
@@ -471,13 +473,13 @@ exr_status exr_pdf_jpeg_decode(const void *data,size_t size,unsigned components,
     if(y+1==height && !jpeg->img_comp[0].raw_data)
       planes[0]=memcpy(jpeg->img_comp[0].linebuf,planes[0],width);
     if(components==3) {
-      if(jpeg->rgb==3 || (jpeg->app14_color_transform==0 && !jpeg->jfif)) {
+      if(transform==EXR_JPEG_DIRECT) {
         for(x=0;x<width;x++) {
           for(k=0;k<3;k++) p[x*4+k]=planes[k][x];
           p[x*4+3]=255;
         }
       } else jpeg->YCbCr_to_RGB_kernel(p,planes[0],planes[1],planes[2],(int)width,4);
-    } else if(jpeg->app14_color_transform==2) {
+    } else if(transform==EXR_JPEG_YCC) {
       jpeg->YCbCr_to_RGB_kernel(p,planes[0],planes[1],planes[2],(int)width,4);
       for(x=0;x<width;x++) { for(k=0;k<3;k++) p[x*4+k]=(unsigned char)(255-p[x*4+k]); p[x*4+3]=planes[3][x]; }
     } else for(x=0;x<width;x++) for(k=0;k<4;k++) p[x*4+k]=planes[k][x];
@@ -515,7 +517,7 @@ static uint64_t jpeg_box_sum(const unsigned char *p,unsigned step) {
    128 MiB image allocation budget, but reconstruction and averaging are row-wise
    and no full-size RGBA buffer is allocated. */
 exr_status exr_pdf_jpeg_reduce_rgb(const void *data,size_t size,uint32_t width,uint32_t height,
-                                  unsigned step,const exr_control *control,unsigned char **samples,
+                                  unsigned step,exr_jpeg_transform transform,const exr_control *control,unsigned char **samples,
                                   uint32_t *out_width,uint32_t *out_height,exr_error *e) {
   stbi__context context; stbi__jpeg *jpeg=NULL; stbi__resample rows[3];
   unsigned char *output=NULL,*rgba=NULL; uint64_t *sums=NULL;
@@ -585,7 +587,7 @@ exr_status exr_pdf_jpeg_reduce_rgb(const void *data,size_t size,uint32_t width,u
         if(++r->ypos<jpeg->img_comp[k].y) r->line1+=jpeg->img_comp[k].w2;
       }
     }
-    if(jpeg->rgb==3 || (jpeg->app14_color_transform==0 && !jpeg->jfif)) {
+    if(transform==EXR_JPEG_DIRECT) {
       for(x=0;x<width;x++) {
         rgba[x*4]=planes[0][x]; rgba[x*4+1]=planes[1][x];
         rgba[x*4+2]=planes[2][x]; rgba[x*4+3]=255;

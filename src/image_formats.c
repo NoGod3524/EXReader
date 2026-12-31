@@ -547,10 +547,9 @@ static exr_status decode_page(const void *data,size_t size,size_t page,const exr
   if(status != EXR_OK) return status;
   if(page >= pages) return exr_fail(e,EXR_LIMIT,"Image page index exceeds page count");
   if(exr_control_cancel(control,e) != EXR_OK) return EXR_CANCELLED;
-  /* Three-component JPEGs have identical RGBA semantics in the PDF and
-     general readers. Leave grayscale and CMYK conversion to stb here. */
+  /* Share component reconstruction but keep the standalone JPEG heuristics. */
   if(kind==EXR_IMAGE_JPEG && components==3)
-    return exr_pdf_jpeg_decode(data,size,3,control,out,e);
+    return exr_pdf_jpeg_decode(data,size,3,EXR_JPEG_AUTO,control,out,e);
   /* Reject a multi-frame expansion before the codec allocates its frame
      array. GIF compositing needs every preceding frame. */
   if(kind == EXR_IMAGE_GIF && pages > 1 && (size_t)width * height * 4 > EXR_IMAGE_GIF_MAX_EXPANDED / pages)

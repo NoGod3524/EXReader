@@ -39,7 +39,7 @@ S013–S100继续作为历史接口步骤标识。本次只重编历史与同步
 
 | 顺序 | 工作 | 验收要求 |
 | --- | --- | --- |
-| 已实现的基础 | PDF CMYK/YCCK JPEG | 基线/渐进式、Adobe/无标记、Decode、颜色键/图像软遮罩、ICCBased、XObject/内联图及公开页面绘制；明确保留 ColorTransform override 的限制 |
+| 已实现的基础 | PDF CMYK/YCCK JPEG | 基线/渐进式、Adobe/无标记、Decode、颜色键/图像软遮罩、ICCBased、XObject/内联图及公开页面绘制；ColorTransform 使用 APP14 优先规则和无标记默认值 |
 | 1 | 加密 PDF 读取与认证 | 标准安全处理器 R2–R6、用户/所有者/空密码、可重试认证状态；RC4/AES、Crypt filter、元数据及对象流正确解密；权限可查询；错误密码不泄露部分结果。证书安全处理器作为另一个明确步骤验收。密码和密钥不落库，密码学使用经过验证的可选 C 组件 |
 | 2 | PDF 透明度与色彩 | 隔离/挖空透明组、图形状态软遮罩 Alpha/Luminosity、混合模式、预混合 Matte、组色彩空间、输出意图与渲染意图，逐项做像素参考对比；区别已有的图像 SMask 与图形状态软遮罩 |
 | 3 | 电子书表格 | 先实现指定列宽与按内容测量的最小/最大宽度分配，再实现单元格垂直对齐与 border-collapse；合并格、跨页、竖排、命中与 checkpoint 恢复一致 |
