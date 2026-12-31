@@ -60,6 +60,11 @@ foreach(lib freetype miniz expat exr_crypto exr_lcms exr_jpx
     exr_base_objects exr_text_objects exr_doc_objects exr_layout_objects exr_formats_objects exr_pdf_edit_objects exr_pdf_objects)
   target_compile_options(${lib} PRIVATE -Oz)
 endforeach()
+# Cross-module dead code elimination removes unused codec features. Keep
+# the reader and its Asyncify call graph in separate compilation units.
+foreach(codec freetype miniz expat exr_crypto exr_lcms exr_jpx)
+  target_compile_options(${codec} PRIVATE -flto)
+endforeach()
 # Limit code expansion in canvas dispatch, path setup and decoding. Keep the blend,
 # image sampling, span and profile loops at -O3.
 set_source_files_properties(
@@ -109,7 +114,7 @@ list(JOIN asyncify_dispatch "," asyncify_dispatch)
 add_executable(exreader_web bridge.c)
 target_compile_options(exreader_web PRIVATE -Oz)
 target_link_libraries(exreader_web PRIVATE EXReader::exr_pdf_edit EXReader::exr_pdf)
-target_link_options(exreader_web PRIVATE -Oz --no-entry -sMODULARIZE -sEXPORT_ES6
+target_link_options(exreader_web PRIVATE -Oz -flto --no-entry -sMODULARIZE -sEXPORT_ES6
   # Compact repeated control flow after the Asyncify transformation.
   "-sBINARYEN_EXTRA_PASSES=-Oz,merge-similar-functions"
   -sEXPORT_NAME=createEXReader -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH -sABORTING_MALLOC=0
