@@ -374,6 +374,24 @@ static void ink_sample(const exr_vector_texture *source,const exr_bitmap *inks,d
   if(a) for(k=0;k<4;k++) out[k]*=rgba[3]/a;
   out[4]=rgba[3];
 }
+#ifndef EXR_PROFILE_IMAGE
+/* The pixel loop may contract a multiply and add differently. Scale the
+   margin by the terms before cancellation. Both strict comparisons must
+   pass, so non-finite values and overflowing margins fall back as well. */
+static EXR_WEB_MINSIZE int ink_interior(double a,double b,double offset) {
+  double value=a+b+offset,margin=16*DBL_EPSILON*(1+fabs(a)+fabs(b)+fabs(offset));
+  return value>margin && value<1-margin;
+}
+/* At each subpixel y, both inverse coordinates are monotone in x. Test
+   the extreme taps in the scalar evaluation order, including tile offsets. */
+static EXR_WEB_MINSIZE int full_ink_row(const double inv[8],int first,int last,int y) {
+  for(unsigned sy=0;sy<2;sy++) for(unsigned sx=0;sx<2;sx++) {
+    double px=(sx ? last-1 : first)+inv[6]+.25+.5*sx,py=y+inv[7]+.25+.5*sy;
+    if(!ink_interior(inv[0]*px,inv[2]*py,inv[4]) || !ink_interior(inv[1]*px,inv[3]*py,inv[5])) return 0;
+  }
+  return 1;
+}
+#endif
 /* Four opaque nearest taps reduce to a rounded byte average. Each 16-bit
    lane holds at most 4*255+2. Pair alternate bytes to keep carries local. */
 static inline uint32_t average_four_rgba(uint32_t a,uint32_t b,uint32_t c,uint32_t d) {
@@ -1489,6 +1507,12 @@ EXR_WEB_MINSIZE exr_status exr_vector_texture_blend_inks(exr_bitmap *target,cons
       return status;
     }
   }
+  /* A single texel makes alpha independent of the tap in every layer.
+     Larger constant images can still round bilinear weights differently. */
+  int single_ink=inks && !clip && !cover && x1-x0>=4 && state->isolated &&
+    !state->pixels && !state->shape && !state->knockout && !state->soft_mask;
+  for(i=0;single_ink && i<depth;i++)
+    single_ink=layers[i]->bitmap.width==1 && layers[i]->bitmap.height==1;
 #endif
 #ifdef EXR_PROFILE_IMAGE
   memset(&image_profile,0,sizeof(image_profile));
@@ -1497,6 +1521,16 @@ EXR_WEB_MINSIZE exr_status exr_vector_texture_blend_inks(exr_bitmap *target,cons
   for(y=y0;y<y1;y++) {
     if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
     if(!exr_vector_work(work,(size_t)(x1>x0 ? x1-x0 : 0)*cost)) return exr_fail(e,EXR_LIMIT,"Affine image work budget exceeded");
+#ifndef EXR_PROFILE_IMAGE
+    if(single_ink && fegetround()==FE_TONEAREST && full_ink_row(inv,x0,x1,y)) {
+      /* As in ink_sample, texture_sample supplies the effective alpha.
+         Accumulate the four samples before scaling, as in the pixel loop. */
+      double rgba[4];
+      texture_sample(source,.5,.5,rgba,NULL,0);
+      double a=rgba[3];
+      if(!a || exr_flat_ink_run(target,x0,x1,y,inks->pixels,(a+a+a+a)*alpha/(4*255),mode,state)) continue;
+    }
+#endif
     const unsigned char *mask_row=exr_clip_row(clip,(size_t)y);
     for(x=x0;x<x1;x++) {
       double sums[5]={0},shape_sum=0; unsigned sx,sy,k,coverage=mask_row ? mask_row[x] : 255; uint32_t color=0;

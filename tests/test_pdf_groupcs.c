@@ -234,6 +234,79 @@ static void repeated_ink_planes(void) {
     exr_fixed_free(d);
   }
 }
+static int cancel_ink_axis(void *context) { return ++*(unsigned *)context>=520; }
+static void axial_ink_rows(void) {
+  /* The public canvas maintains a live RGB preview and always composites
+     each CMYK pixel. Compare both private paths, including requests that
+     disable rectangle sharing. The second scene changes just the last
+     backdrop column for a few rows. */
+  static const struct { const char *before,*axis,*extend,*blend; } scenes[]={
+    {"","0 0 31 0","false false","Normal"},
+    {"0 0 0 1 k 30 3 1 4 re f","0 0 31 0","false false","Multiply"},
+    {"2 1 25 8 re W n","25.25 0 3.5 0","false true","Screen"},
+    {"2.5 .5 24.25 9.25 re W n","2 0 24 0","false false","Multiply"},
+    {"1 0 .25 1 -1 0 cm","0 0 31 0","false false","Normal"},
+    {"","0 0 31 6","false false","Normal"},
+    {"","0 0 4 0","false true","Normal"},
+    {"/Mask gs","0 0 31 0","false false","Normal"}
+  };
+  const double view[6]={1,0,0,-1,0,11};
+  for(unsigned i=0;i<sizeof(scenes)/sizeof(*scenes);i++) {
+    char dict[512],paint[256];
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /Pages 2 0 R >>");
+    sample_object(2,"<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+    sample_object(3,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 31 11] /Contents 4 0 R "
+                    "/Resources << /XObject << /F 5 0 R >> >> >>");
+    sample_stream(4,"","/F Do");
+    snprintf(dict,sizeof(dict),"/Type /XObject /Subtype /Form /BBox [0 0 31 11] "
+      "/Group << /S /Transparency /I true /CS /DeviceCMYK >> /Resources << /Shading << /S 6 0 R >> "
+      "/ExtGState << /A << /ca .625 /BM /%s >> /Mask << /SMask << /S /Alpha /G 7 0 R >> >> >> >>",scenes[i].blend);
+    snprintf(paint,sizeof(paint),".2 .4 .6 .1 k 0 0 19 11 re f .7 .1 .4 0 k 6 0 6 11 re f /A gs %s /S sh",scenes[i].before);
+    sample_stream(5,dict,paint);
+    snprintf(dict,sizeof(dict),"<< /ShadingType 2 /ColorSpace /DeviceCMYK /Coords [%s] /Extend [%s] "
+      "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0 0] /C1 [0 .5 .2 .7] /N 1 >> >>",
+      scenes[i].axis,scenes[i].extend);
+    sample_object(6,dict);
+    sample_stream(7,"/Type /XObject /Subtype /Form /BBox [0 0 31 11] /Resources << >> "
+      "/Group << /S /Transparency /I true /CS /DeviceGray >>","1 g 0 0 31 4 re f");
+    sample_end();
+    exr_fixed_document *doc=NULL;
+    exr_canvas_config cfg={0};exr_canvas *canvas=NULL;exr_draw_sink_ex sink={0};
+    cfg.width=31;cfg.height=11;cfg.channels=4;sink.struct_size=sizeof(sink);
+    OK(exr_fixed_open_memory(EXR_PDF,sample_pdf,sample_length,NULL,&doc,&error));
+    OK(exr_canvas_create(&cfg,&canvas,&error));
+    OK(exr_canvas_get_sink_ex(canvas,&sink,&error));
+    OK(exr_fixed_draw_ex(doc,0,view,&sink,NULL,&error));
+    const exr_bitmap *ref=exr_canvas_bitmap(canvas);
+    CHECK(ref && ref->width==31 && ref->height==11);
+    if(!i) CHECK(ref->pixels[30*4+3] && memcmp(ref->pixels+20*4,ref->pixels+30*4,4));
+    if(i==1) CHECK(memcmp(ref->pixels+30*4,ref->pixels+5*ref->stride+30*4,4));
+    exr_fixed_render_options opts={0};exr_bitmap b={0};opts.channels=4;
+    if(!i) {
+      unsigned calls=0;
+      opts.control.cancelled=cancel_ink_axis;opts.control.context=&calls;
+      CHECK(exr_fixed_render_ex(doc,0,1,&opts,&b,&error)==EXR_CANCELLED && !b.pixels);
+      opts.control=(exr_control){0};opts.work_budget=31*11*30;
+      CHECK(exr_fixed_render_ex(doc,0,1,&opts,&b,&error)==EXR_LIMIT && !b.pixels);
+      opts.work_budget=0;
+    }
+    for(unsigned controlled=0;controlled<2;controlled++) {
+      opts.control.cancelled=controlled ? keep_painting : NULL;
+      OK(exr_fixed_render_ex(doc,0,1,&opts,&b,&error));
+      CHECK(b.width==31 && b.height==11);
+      for(unsigned y=0;y<11;y++) CHECK(!memcmp(b.pixels+y*b.stride,ref->pixels+y*ref->stride,31*4));
+      exr_bitmap_free(&b);
+    }
+    if(!i) {
+      OK(exr_fixed_render_tile(doc,0,1,3,2,19,6,&opts,&b,&error));
+      CHECK(b.width==19 && b.height==6);
+      for(unsigned y=0;y<6;y++) CHECK(!memcmp(b.pixels+y*b.stride,ref->pixels+(y+2)*ref->stride+3*4,19*4));
+      exr_bitmap_free(&b);
+    }
+    exr_canvas_free(canvas);exr_fixed_free(doc);
+  }
+}
 /* The same document pool alternates a dirty plane, full and narrow repeated
    rows, a sparse diagonal pair, an empty clip and a group with no marks.
    A second document renders without row sharing as an independent pool. */
@@ -360,6 +433,7 @@ int main(int argc,char **argv) {
   exr_bitmap page; const unsigned char *p;
   CHECK(argc==2); directory=argv[1];
   group_flags();mixed_groups();rejected_groups();canvas_boundaries();repeated_ink_rows();repeated_ink_planes();recycled_ink_planes();cmyk_soft_masks();
+  axial_ink_rows();
   page=render("groupgray.pdf");
   p=page.pixels+8*page.stride+8*4;
   CHECK(p[0]==p[1] && p[1]==p[2]);          /* grey, not red */

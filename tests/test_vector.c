@@ -1058,6 +1058,64 @@ static void interpolated_runs(void) {
     }
   }
 }
+/* A fully visible graphics-state soft mask forces scalar ink compositing,
+   with identical coverage, source mask arithmetic and work per row. Compare
+   all six floats before any conversion to a display color space. */
+static void magnified_ink_equivalence(void) {
+  enum { W=17,H=7,N=W*H };
+  unsigned char src[]={7,21,43,128,9,8,7,201},ink[]={180,120,80,90,7,31,240,20};
+  unsigned char gray[]={64,31,13,254,212,18,14,29},white[N],coverage[N],a[N*4],b[N*4];
+  float actual[N*6],reference[N*6];
+  exr_bitmap dst={W,H,W*4,a,4},ref={W,H,W*4,b,4};
+  exr_clip_mask clip={.bitmap={W,H,W,coverage,1},.dirty_right=W,.dirty_bottom=H};
+  const double matrices[][6]={{W,0,0,H,0,0},{-W,0,0,-H,W,H},{W-.5,0,0,H,.25,0},
+    {W,0,0,H,0,.5},{W+1,0,2,H,-1,0},{W,0,0,H,.25,0},{W,0,0,1e-307,0,0}};
+  /* The first tap cancels the rounded translation at u=0. Contracting
+     the product and sum can leave a small negative residual instead. */
+  const exr_image_grid boundary={4194305.25,0,4194305,0};
+  /* The last grid overflows v at the first tap, with a finite inverse. */
+  const exr_image_grid tile={41,23.5,41,23},extreme={0,0,0,20};
+  memset(white,255,sizeof(white));memset(coverage,255,sizeof(coverage));
+  coverage[1]=0;coverage[W+3]=128;
+  for(unsigned kind=0;kind<7;kind++) for(unsigned trial=0;trial<10;trial++) {
+    exr_vector_texture inner={.bitmap={1,1,8,src,4},.interpolate=1};
+    exr_vector_texture mask={.bitmap={kind==4 ? 2u : 1u,1,8,gray,4},.interpolate=kind&1,
+      .mask=kind==3 ? &inner : NULL,.mask_mode=2};
+    exr_vector_texture image={.bitmap={kind==5 ? 2u : 1u,1,8,src,4},.interpolate=kind>=2,
+      .mask=kind && kind<5 ? &mask : NULL,.mask_mode=kind==2 ? 2 : 1};
+    exr_bitmap inks={image.bitmap.width,1,8,ink,4};
+    exr_blend_mode mode=kind==2 ? EXR_BLEND_MULTIPLY : kind==3 ? EXR_BLEND_SCREEN : EXR_BLEND_NORMAL;
+    /* With mask red=64, mask alpha=254 and image alpha=128, normalizing
+       before multiplying the opacity changes the last bit of float alpha. */
+    double alpha=kind==1 ? .9961091282357625 : .5;
+    src[3]=kind==0 ? 255 : kind==6 ? 0 : 128;
+    exr_composite_state s={.isolated=1,.cmyk_pixels=actual,.left=W,.top=H},t=s;
+    t.cmyk_pixels=reference;t.soft_mask=white;t.soft_mask_width=W;t.soft_mask_height=H;
+    memset(a,0x5a,sizeof(a));memcpy(b,a,sizeof(a));
+    memset(actual,0,sizeof(actual));
+    if(trial) for(unsigned i=0;i<N;i++) {
+      float *q=actual+6*i;
+      q[0]=(float)(i/W+1)/16;q[1]=.25f;q[2]=.125f;q[3]=.5f;q[4]=q[5]=.75f;
+      if(i==W+2) q[0]=.625f; /* Only this row has a nonuniform backdrop. */
+    }
+    memcpy(reference,actual,sizeof(actual));
+    const double *m=matrices[trial<7 ? trial : 0];
+    const exr_image_grid *grid=trial==3 ? &tile : trial==5 ? &boundary : trial==6 ? &extreme : NULL;
+    const exr_clip_mask *c=trial==4 && (kind&1) ? &clip : NULL;
+    size_t row=W*(mode==EXR_BLEND_NORMAL ? 60 : 84);
+    for(const exr_vector_texture *p=&image;p;p=p->mask) row+=W*(p->interpolate ? 24 : 12);
+    exr_raster_work u={.limit=trial==7 ? row-1 : trial==8 ? row*H-1 : 0},v=u;
+    unsigned calls=0,other=0;
+    exr_control stop={.cancelled=cancel,.context=&calls},second={.cancelled=cancel,.context=&other};
+    exr_status expected=trial==9 ? EXR_CANCELLED : trial>=6 ? EXR_LIMIT : EXR_OK;
+    CHECK(exr_vector_texture_blend_inks(&dst,&image,&inks,m,alpha,c,mode,&s,NULL,0,grid,&u,trial==9 ? &stop : NULL,&error)==expected);
+    CHECK(exr_vector_texture_blend_inks(&ref,&image,&inks,m,alpha,c,mode,&t,NULL,0,grid,&v,trial==9 ? &second : NULL,&error)==expected);
+    CHECK(u.used==v.used && u.used==row*(trial==6 || trial==9 ? 1 : trial==7 ? 0 : trial==8 ? H-1 : H));
+    if(trial==9) CHECK(calls==3 && other==3);
+    CHECK(s.left==t.left && s.top==t.top && s.right==t.right && s.bottom==t.bottom);
+    CHECK(!memcmp(a,b,sizeof(a)) && !memcmp(actual,reference,sizeof(actual)));
+  }
+}
 /* A white clip disables row copying. A cancellation callback also forces
    the general four-tap sampler for paired masks. Use different backgrounds
    on every destination row to detect invalid copies of blended pixels. */
@@ -1684,6 +1742,7 @@ int main(void) {
     p[4]=p[0]; p[2].x+=1e-10;
     CHECK(!exr_vector_rectangle_bounds(&line,box));
   }
+  magnified_ink_equivalence();
   magnified_nearest_equivalence();nearest_stencil_equivalence();small_path_equivalence();small_fill_tiny_equivalence();four_crossings();
   small_fill_five_edge_rect_equivalence();
   prepared_crossings_equivalence();

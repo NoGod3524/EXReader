@@ -1973,6 +1973,8 @@ exr_status exr_canvas_paint_axis(exr_canvas *c,const exr_paint_source *input,con
   source=*input;if(!source.sample) return finish(c,exr_fail(e,EXR_ARGUMENT,"Missing paint source sampler"),e);
   for(unsigned k=0;k<6;k++) if(!isfinite(m[k]) || fabs(m[k])>1e7) return finish(c,exr_fail(e,EXR_ARGUMENT,"Invalid paint source transform"),e);
   mark_area(c,0,0,c->bitmap.width,c->bitmap.height);
+  /* masked_state expands a shared private plane before any row writes. */
+  int same_inks=c->composite && c->composite->repeated_ink_rows;
   state=masked_state(c);
   for(unsigned k=0;k<4;k++) scale=fmax(scale,fabs(m[k]));
   if(!scale) return finish(c,EXR_OK,e);
@@ -1983,17 +1985,26 @@ exr_status exr_canvas_paint_axis(exr_canvas *c,const exr_paint_source *input,con
   inv[4]=-(inv[0]*m[4]+inv[2]*m[5]);inv[5]=-(inv[1]*m[4]+inv[3]*m[5]);
   for(unsigned k=0;k<6;k++) if(!isfinite(inv[k])) return finish(c,exr_fail(e,EXR_LIMIT,"Paint source inverse exceeds precision"),e);
   space=c->cmyk_groups ? EXR_GROUP_CMYK : EXR_GROUP_RGB;components=c->cmyk_groups ? 4 : 3;
+  const exr_shading_paint_source *axial=source.sample==exr_axial_shading_sample ? source.context : NULL;
+  /* For a horizontal axis the four samples, including any missed ends,
+     repeat vertically. Equal private ink backdrops then give identical
+     six-float results. Require a full-height dirty range so copying the
+     result never changes the bounds charged at group commit. */
+  int ink_rows=space==EXR_GROUP_CMYK && axial && axial->type==2 && axial->inks &&
+    axial->axial_length>0 && !inv[1] && !inv[2] && !axial->axial_uy && axial->coords[1]==axial->coords[3] &&
+    state && state->isolated && state->cmyk_pixels && !state->pixels && !state->shape &&
+    !state->knockout && !state->soft_mask && !state->top && state->bottom==c->bitmap.height;
+  const exr_shading_paint_source *axis=ink_rows ? axial : filtered;
   /* A pointwise colour filter leaves a fully extended axis invariant
      along its perpendicular. Require that direction to be parallel to
-     the device's columns. All compositing must be an opaque overwrite. */
-  int perpendicular=-1;
+     the device's columns. Filtered RGB needs an opaque overwrite. */
+  int perpendicular=ink_rows ? 1 : -1;
   if(filtered && filtered->type==2 && filtered->axial_length>0 && filtered->extend0 && filtered->extend1 &&
      !state && alpha==1 && c->bitmap.channels==4 && space==EXR_GROUP_RGB && c->blend==EXR_BLEND_NORMAL) {
     if(!inv[1] && !inv[2] && filtered->coords[1]==filtered->coords[3]) perpendicular=1;
     else if(!inv[0] && !inv[3] && filtered->coords[0]==filtered->coords[2]) perpendicular=0;
   }
   unsigned next_row=0,prior_first=0,prior_last=0;
-  const exr_shading_paint_source *axial=source.sample==exr_axial_shading_sample ? source.context : NULL;
   const exr_tile_source *tile=source.sample==exr_tile_sample ? source.context : NULL;
   if(tile && (tile->nx!=1 || tile->ny!=1 || state || alpha!=1 || c->bitmap.channels!=4 ||
               space!=EXR_GROUP_RGB || c->blend!=EXR_BLEND_NORMAL)) tile=NULL;
@@ -2050,13 +2061,23 @@ exr_status exr_canvas_paint_axis(exr_canvas *c,const exr_paint_source *input,con
       double step=inv[2+perpendicular],origin=inv[4+perpendicular];
       /* The generic transform may fuse a different multiply-add. */
       double bound=fabs(step)*fmax(fabs(py),fabs(py+.5))+fabs(origin);
-      double safe=filtered->axial_scale-(8*DBL_EPSILON*bound+DBL_MIN);
+      double safe=axis->axial_scale-(8*DBL_EPSILON*bound+DBL_MIN);
       if(fabs(step*py+origin)<safe && fabs(step*(py+.5)+origin)<safe) {
         int repeat=y==next_row && first==prior_first && last==prior_last;
         next_row=y+1;prior_first=first;prior_last=last;
         /* Keep the four original sample charges. A short budget must
            fail at the same pixel through the ordinary sampler below. */
-        if(repeat && exr_vector_work(filtered->work,4*active)) {
+        if(ink_rows) {
+          size_t stride=(size_t)c->bitmap.width*6,bytes=active*6*sizeof(float);
+          float *row=state->cmyk_pixels+(size_t)y*stride+6*first;
+          /* Compare before overwriting either backdrop. In particular,
+             a cancellation callback disables rectangle row sharing. */
+          if(!same_inks && y+1<bottom && memcmp(row,row+stride,bytes)) next_row=0;
+          if(repeat && exr_vector_work(axis->work,4*active)) {
+            memcpy(row,row-stride,bytes);
+            continue;
+          }
+        } else if(repeat && exr_vector_work(filtered->work,4*active)) {
           unsigned char *row=c->bitmap.pixels+(size_t)y*c->bitmap.stride+4*first;
           memcpy(row,row-c->bitmap.stride,4*active);
           continue;
