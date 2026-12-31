@@ -54,8 +54,7 @@ target_include_directories(exr_pdf_objects PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/
 set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_encoding.c"
   TARGET_DIRECTORY exr_pdf_objects APPEND PROPERTY COMPILE_DEFINITIONS EXR_WEB_PACKED_GLYPHS=1)
 
-# Compact the PDF interpreter and dependencies while retaining -O3
-# for the graphics rasterizer and profile interpolation loops.
+# Compact the PDF interpreter and its private dependencies.
 foreach(lib freetype miniz expat exr_crypto exr_lcms exr_jpx
     exr_base_objects exr_text_objects exr_doc_objects exr_layout_objects exr_formats_objects exr_pdf_edit_objects exr_pdf_objects)
   target_compile_options(${lib} PRIVATE -Oz)
@@ -65,8 +64,9 @@ endforeach()
 foreach(codec freetype miniz expat exr_crypto exr_lcms exr_jpx)
   target_compile_options(${codec} PRIVATE -flto)
 endforeach()
-# Limit code expansion in canvas dispatch, path setup and decoding. Keep the blend,
-# image sampling, span and profile loops at -O3.
+# Use size-aware optimization for graphics loops. Keep canvas dispatch,
+# path setup and decoding at -Oz and leave the ICC hot loops below intact.
+target_compile_options(exr_graphics_objects PRIVATE -Os)
 set_source_files_properties(
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/canvas.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/curves.c"
