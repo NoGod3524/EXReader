@@ -185,7 +185,7 @@ static void curve_distance(const exr_vector_polyline *path,const exr_vector_poin
 }
 static void curves(void) {
   const double transform[6]={2,.5,-.25,3,10,-2}; const exr_vector_point quadratic[3]={{1,7},{4,-3},{7,7}},cubic[4]={{0,0},{10,0},{-10,0},{1,0}};
-  exr_vector_segment segments[4]={{EXR_VECTOR_MOVE,{{1,7}}},{EXR_VECTOR_QUAD,{{4,-3},{7,7}}},{EXR_VECTOR_CLOSE,{{0}}}};
+  exr_vector_segment segments[4]={{EXR_VECTOR_MOVE,{{1,7}}},{EXR_VECTOR_QUAD,{{4,-3},{7,7}}},{EXR_VECTOR_CLOSE,{{0,0}}}};
   exr_vector_polyline path={0}; exr_vector_edge *edges=NULL; size_t count=0,i;exr_raster_work work={0};
   OK(exr_vector_flatten(segments,3,transform,.125,&path,&work,NULL,&error));
   CHECK(path.contour_count==1 && path.contours[0].closed && path.point_count>2); curve_distance(&path,quadratic,2,transform,.125);
@@ -288,7 +288,8 @@ static void dashes(void) {
   exr_vector_polyline line={0},dashed={0}; size_t i;exr_raster_work work={0}; const double pattern[2]={2,1},odd[3]={2,1,1},dots[2]={0,2},zero_gap[2]={2,0};
   OK(exr_vector_flatten(commands,2,NULL,.1,&line,&work,NULL,&error));
   OK(exr_vector_dash(&line,pattern,2,0,&dashed,&work,NULL,&error)); CHECK(dashed.contour_count==4);
-  for(i=0;i<4;i++) interval(&dashed,i,3*(double)i,3*(double)i+2); exr_vector_polyline_free(&dashed);
+  for(i=0;i<4;i++) interval(&dashed,i,3*(double)i,3*(double)i+2);
+  exr_vector_polyline_free(&dashed);
   OK(exr_vector_dash(&line,pattern,2,-1,&dashed,&work,NULL,&error)); CHECK(dashed.contour_count==4); interval(&dashed,0,1,3); interval(&dashed,3,10,12); exr_vector_polyline_free(&dashed);
   OK(exr_vector_dash(&line,odd,3,0,&dashed,&work,NULL,&error)); CHECK(dashed.contour_count==5); interval(&dashed,0,0,2); interval(&dashed,1,3,4); interval(&dashed,2,6,7); interval(&dashed,4,11,12); exr_vector_polyline_free(&dashed);
   OK(exr_vector_dash(&line,dots,2,0,&dashed,&work,NULL,&error)); CHECK(dashed.contour_count==7);
@@ -298,7 +299,7 @@ static void dashes(void) {
   commands[1].points[0].x=3; commands[2]=(exr_vector_segment){EXR_VECTOR_MOVE,{{10,4}}}; commands[3]=(exr_vector_segment){EXR_VECTOR_LINE,{{13,4}}};
   OK(exr_vector_flatten(commands,4,NULL,.1,&line,&work,NULL,&error));
   OK(exr_vector_dash(&line,pattern,2,1,&dashed,&work,NULL,&error)); CHECK(dashed.contour_count==4); interval(&dashed,0,0,1); interval(&dashed,1,2,3); interval(&dashed,2,10,11); interval(&dashed,3,12,13); exr_vector_polyline_free(&dashed); exr_vector_polyline_free(&line);
-  commands[0].points[0]=(exr_vector_point){2,2}; commands[1].points[0]=(exr_vector_point){6,2}; commands[2]=(exr_vector_segment){EXR_VECTOR_LINE,{{6,6}}}; commands[3]=(exr_vector_segment){EXR_VECTOR_LINE,{{2,6}}}; commands[4]=(exr_vector_segment){EXR_VECTOR_CLOSE,{{0}}};
+  commands[0].points[0]=(exr_vector_point){2,2}; commands[1].points[0]=(exr_vector_point){6,2}; commands[2]=(exr_vector_segment){EXR_VECTOR_LINE,{{6,6}}}; commands[3]=(exr_vector_segment){EXR_VECTOR_LINE,{{2,6}}}; commands[4]=(exr_vector_segment){EXR_VECTOR_CLOSE,{{0,0}}};
   OK(exr_vector_flatten(commands,5,NULL,.1,&line,&work,NULL,&error));
   { const double solid[2]={100,1}; OK(exr_vector_dash(&line,solid,2,0,&dashed,&work,NULL,&error)); CHECK(dashed.contour_count==1 && dashed.contours[0].closed); exr_vector_polyline_free(&dashed); }
   { const double wraps[2]={3,2}; exr_vector_contour *c;
@@ -346,7 +347,9 @@ static void dashes(void) {
   OK(exr_vector_flatten(commands,2,NULL,.1,&line,&work,NULL,&error));
   { const double gaps[2]={2,2}; exr_vector_stroke_style style={2,10,EXR_VECTOR_BUTT,EXR_VECTOR_MITER}; exr_bitmap image;
     OK(exr_vector_dash(&line,gaps,2,0,&dashed,&work,NULL,&error)); image=stroked(&dashed,&style,NULL,0x000000ff);
-    for(i=0;i<8;i++) CHECK(pixel(&image,(unsigned)i,3,0)==(i%4<2 ? 0 : 255)); free(image.pixels); exr_vector_polyline_free(&dashed);
+    for(i=0;i<8;i++) CHECK(pixel(&image,(unsigned)i,3,0)==(i%4<2 ? 0 : 255));
+    free(image.pixels);
+    exr_vector_polyline_free(&dashed);
   }
   exr_vector_polyline_free(&line);
 }
