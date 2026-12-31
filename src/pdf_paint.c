@@ -90,6 +90,7 @@ struct pdf_painter {
   size_t font_count,font_bytes,layer_budget,last_font; paint_face fonts[128];
   paint_outline *outlines,*book_outlines,*local_outlines;
   paint_mask group_masks[32];size_t group_depth,*mask_bytes;
+  const exr_pdf_transfer *group_transfer[32],*tile_transfer;
   exr_canvas *bitmap_canvas;
   paint_mask cached_mask;
   uint32_t cached_smask;
@@ -97,7 +98,7 @@ struct pdf_painter {
   size_t mask_work;
   double mask_matrix[6];
   unsigned char text_coverage[8][256];
-  struct { double values[3]; const unsigned char *coverage; unsigned space; uint32_t color; } glyph_ink;
+  struct { double values[3]; const unsigned char *coverage; unsigned space; uint32_t color; const exr_pdf_transfer *transfer; } glyph_ink;
   struct { double sx,sy,y; uint32_t dictionary; unsigned py4,base_hash,valid; int qy,oy; } glyph_run;
   struct { double ink[4]; unsigned intent,valid; uint32_t rgb; } display_ink;
   pdf_painter *parent;
@@ -257,6 +258,21 @@ static unsigned color_byte(double component) {
      a single digit can land one floating-point step above a half byte. */
   if(fabs(delta)<=DBL_EPSILON*value) return lower+(lower&1);
   return lower+(delta>0);
+}
+/* Output transfer is separate from source colour conversion, opacity,
+   and the scalar transfer function of a soft mask. */
+static uint32_t transfer_rgba(const exr_pdf_transfer *map,uint32_t rgba) {
+  if(!map) return rgba;
+  return ((uint32_t)map->channel[0][rgba>>24]<<24) |
+         ((uint32_t)map->channel[1][(rgba>>16)&255]<<16) |
+         ((uint32_t)map->channel[2][(rgba>>8)&255]<<8) | (rgba&255);
+}
+static void transfer_components(const exr_pdf_transfer *map,double *color,unsigned space) {
+  for(unsigned k=0;k<(space==EXR_GROUP_CMYK ? 4u : 3u);k++) {
+    unsigned v=color_byte(fmax(0,fmin(1,color[k])));
+    /* Ink coverage has the opposite polarity to light intensity. */
+    color[k]=(space==EXR_GROUP_CMYK ? 255-map->channel[k][255-v] : map->channel[k][v])/255.0;
+  }
 }
 /* Synthetic paths use the same half-byte rule as DeviceGray and DeviceRGB
    page operators. Inputs have already been clamped to the unit interval. */
@@ -431,6 +447,7 @@ static exr_status geometry(pdf_painter *r,const exr_vector_segment *segments,siz
     uint32_t color;
     exr_status fast_status=display_rgba(r,&paint->fill,paint->intent,&color,e);
     if(fast_status!=EXR_OK) return fast_status;
+    color=transfer_rgba(paint->transfer,color);
     if((color&255)==255 && exr_canvas_small_fill_direct(r->bitmap_canvas,segments,count,transform,color,&fast_status,e))
       return fast_status;
   }
@@ -449,6 +466,8 @@ static exr_status geometry(pdf_painter *r,const exr_vector_segment *segments,siz
     }
     style.fill=rgba(r,&paint->fill,paint->intent);style.stroke=rgba(r,&paint->stroke,paint->intent);
   }
+  style.fill=transfer_rgba(paint->transfer,style.fill);
+  style.stroke=transfer_rgba(paint->transfer,style.stroke);
   style.flags=flags&3;style.rule=rule;
   style.line=paint->line; style.dashes=paint->dashes; style.dash_count=paint->dash_count; style.dash_phase=paint->dash_phase; style.stroke_matrix=paint->matrix;
   /* Keep thin rules legible on the display bitmap. Only use a device
@@ -466,6 +485,10 @@ static exr_status geometry(pdf_painter *r,const exr_vector_segment *segments,siz
   if(status==EXR_OK && painting) {
     if(!display && r->sink.path_cmyk && (native_cmyk || !r->sink.base.path)) {
       double fill[4],stroke[4];cmyk_color(r->cmyk_profile,&paint->fill,fill);cmyk_color(r->cmyk_profile,&paint->stroke,stroke);
+      if(paint->transfer) {
+        transfer_components(paint->transfer,fill,EXR_GROUP_CMYK);
+        transfer_components(paint->transfer,stroke,EXR_GROUP_CMYK);
+      }
       status=r->sink.path_cmyk(r->sink.base.context,segments,count,transform,&style,fill,stroke,e);
     } else status=r->sink.base.path(r->sink.base.context,segments,count,transform,&style,e);
   }
@@ -554,10 +577,11 @@ static const unsigned char *glyph_coverage(pdf_painter *r,uint32_t color) {
 static uint32_t glyph_fill_color(pdf_painter *r,const exr_pdf_paint_state *paint,
                                  const unsigned char **out_cov,int geometric) {
   const exr_pdf_color *c=&paint->fill;
-  if(!r->glyph_ink.color || r->glyph_ink.space!=c->space ||
+  if(!r->glyph_ink.color || r->glyph_ink.space!=c->space || r->glyph_ink.transfer!=paint->transfer ||
      r->glyph_ink.values[0]!=c->values[0] || (c->space!=EXR_PDF_DEVICE_GRAY &&
      (r->glyph_ink.values[1]!=c->values[1] || r->glyph_ink.values[2]!=c->values[2]))) {
-    r->glyph_ink.color=rgba(r,c,paint->intent);
+    r->glyph_ink.transfer=paint->transfer;
+    r->glyph_ink.color=transfer_rgba(paint->transfer,rgba(r,c,paint->intent));
     r->glyph_ink.space=c->space;
     r->glyph_ink.coverage=NULL;
     memcpy(r->glyph_ink.values,c->values,(c->space==EXR_PDF_DEVICE_GRAY ? 1 : 3)*sizeof(double));
@@ -862,6 +886,38 @@ static int outside_tile(const exr_canvas *c,const double m[6]) {
   return x+fmax(0,m[0])+fmax(0,m[2])<left-1 || x+fmin(0,m[0])+fmin(0,m[2])>right+1 ||
          y+fmax(0,m[1])+fmax(0,m[3])<top-1 || y+fmin(0,m[1])+fmin(0,m[3])>bottom+1;
 }
+/* Map a straight RGBA plane or four native inks. An isolated layer
+   owns its surface and may be processed in-place before compositing. */
+static exr_status transfer_bitmap(pdf_painter *r,const exr_pdf_transfer *map,const exr_bitmap *src,
+                                  int inks,exr_bitmap *dst,exr_error *e) {
+  size_t bytes=(size_t)src->stride*src->height;
+  if(src->channels!=4 || bytes>EXR_MAX_INPUT || !exr_vector_work(r->work,bytes))
+    return exr_fail(e,EXR_LIMIT,"PDF transfer bitmap exceeds work or size limit");
+  if(dst!=src) {
+    /* A decoded image can be shared with other graphics states and
+       future renders. Make a temporary copy of its colour plane only. */
+    *dst=*src;
+    dst->pixels=exr_buffer_take(exr_pdf_buffer_pool(r->file),bytes,0);
+    if(!dst->pixels) return exr_fail(e,EXR_MEMORY,"PDF transfer bitmap allocation failed");
+  }
+  for(size_t y=0;y<src->height;y++) {
+    if(exr_control_cancel(r->control,e)!=EXR_OK) return EXR_CANCELLED;
+    const unsigned char *p=src->pixels+y*src->stride;
+    unsigned char *q=dst->pixels+y*dst->stride;
+    for(unsigned x=0;x<src->width;x++,p+=4,q+=4) {
+      if(inks) {
+        for(unsigned k=0;k<4;k++) q[k]=(unsigned char)(255-map->channel[k][255-p[k]]);
+      } else if(p[3]) {
+        for(unsigned k=0;k<3;k++) q[k]=map->channel[k][p[k]];
+        q[3]=p[3];
+      } else if(dst!=src) memcpy(q,p,4);
+    }
+  }
+  return EXR_OK;
+}
+static void drop_transfer_bitmap(pdf_painter *r,exr_bitmap *b) {
+  if(b->pixels) exr_buffer_put(exr_pdf_buffer_pool(r->file),b->pixels,(size_t)b->stride*b->height);
+}
 static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_pdf_file *resource_file,uint32_t resources,const exr_pdf_paint_state *paint,exr_error *e) {
   pdf_painter *r=context; exr_vector_texture *image=NULL; double matrix[6]; const double flip[6]={1,0,0,-1,0,1};
   exr_bitmap inks={0};int native=r->sink.image_cmyk && (!r->sink.image_space || r->sink.image_space(r->sink.base.context)==EXR_GROUP_CMYK);
@@ -886,7 +942,8 @@ static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_p
     multiply(page,flip,whole);
   }
   /* A filtered preview replaces its matrix with one aligned to the page grid. */
-  if(!native && r->bitmap_canvas && exr_pdf_image_use_preview(file,id,m))
+  /* Use full RGBA for transfer so a packed matte is removed first. */
+  if(!paint->transfer && !native && r->bitmap_canvas && exr_pdf_image_use_preview(file,id,m))
     status=exr_pdf_image_load_preview(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),tile ? whole : matrix,paint->intent,&image,r->work,r->control,e);
   else if(!native && tile)
     status=exr_pdf_image_load_tile(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),paint->intent,&image,r->work,r->control,e);
@@ -911,12 +968,24 @@ static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_p
     memcpy(matrix,whole,sizeof(matrix));matrix[4]-=tile->tile_x;matrix[5]-=tile->tile_y;
     tile->page_matrix=whole;
   }
-  if(status==EXR_OK && inks.pixels) status=r->sink.image_cmyk(r->sink.base.context,image,&inks,matrix,paint->fill.alpha,e);
+  exr_vector_texture mapped={0},*source=image;
+  exr_bitmap mapped_inks={0};
+  if(status==EXR_OK && paint->transfer) {
+    mapped=*image;
+    mapped.bitmap.pixels=NULL;
+    status=transfer_bitmap(r,paint->transfer,&image->bitmap,0,&mapped.bitmap,e);
+    if(status==EXR_OK && inks.pixels) status=transfer_bitmap(r,paint->transfer,&inks,1,&mapped_inks,e);
+    source=&mapped;
+  }
+  if(status==EXR_OK && inks.pixels) status=r->sink.image_cmyk(r->sink.base.context,source,
+    paint->transfer ? &mapped_inks : &inks,matrix,paint->fill.alpha,e);
   else if(status==EXR_OK && r->bitmap_canvas && (packed || (paint->image_cover && !mask.pixels)))
-    status=exr_canvas_image_excluding(r->bitmap_canvas,image,matrix,paint->fill.alpha,
+    status=exr_canvas_image_excluding(r->bitmap_canvas,source,matrix,paint->fill.alpha,
       mask.pixels ? NULL : paint->image_cover,packed,e);
-  else if(status==EXR_OK && r->sink.base.image) status=r->sink.base.image(r->sink.base.context,image,matrix,paint->fill.alpha,e);
+  else if(status==EXR_OK && r->sink.base.image) status=r->sink.base.image(r->sink.base.context,source,matrix,paint->fill.alpha,e);
   else if(status==EXR_OK) status=exr_fail(e,EXR_UNSUPPORTED,"Drawing consumer lacks RGB image support");
+  drop_transfer_bitmap(r,&mapped.bitmap);
+  drop_transfer_bitmap(r,&mapped_inks);
   if(tile) tile->page_matrix=NULL;
   if(mask.pixels) status=mask_end(r,&mask,status,e);
   exr_pdf_image_release_painted(file,image);free(inks.pixels);
@@ -1063,23 +1132,65 @@ static exr_status shading_event(void *context,const exr_bitmap *bitmap,const exr
     if(status==EXR_OK) { begun=1;status=exr_sink_alpha_source(&r->sink,EXR_ALPHA_IMAGE_SHAPE,e); }
   }
   if(status==EXR_OK) status=blend_state(r,begun ? EXR_BLEND_NORMAL : paint->blend,e);
+  exr_bitmap mapped={0},mapped_inks={0};
+  if(status==EXR_OK && paint->transfer) {
+    status=transfer_bitmap(r,paint->transfer,bitmap,0,&mapped,e);
+    if(status==EXR_OK && inks) status=transfer_bitmap(r,paint->transfer,inks,1,&mapped_inks,e);
+    bitmap=&mapped;
+    if(inks) inks=&mapped_inks;
+  }
   if(status==EXR_OK && inks && r->sink.image_cmyk) {
     if(!begun || !shade_empty_inks(r->bitmap_canvas,bitmap,inks,matrix)) {
       exr_image_layer layer={0};layer.bitmap=*bitmap;layer.interpolate=1;
       status=r->sink.image_cmyk(r->sink.base.context,&layer,inks,matrix,1,e);
     }
   } else if(status==EXR_OK) status=r->sink.shading(r->sink.base.context,bitmap,matrix,e);
+  drop_transfer_bitmap(r,&mapped);
+  drop_transfer_bitmap(r,&mapped_inks);
   if(begun) { exr_error cleanup={0};exr_status closed=r->sink.end_layer(r->sink.base.context,status==EXR_OK,status==EXR_OK ? e : &cleanup);if(status==EXR_OK) status=closed; }
   if(mask.pixels) status=mask_end(r,&mask,status,e);
   return status;
+}
+/* A transfer inherited by a transparency group is applied once to
+   the group's resolved colour. If the sink has no independent RGB surface,
+   keep the inherited state on the individual drawing operations. */
+static int defer_group_transfer(void *context,const exr_pdf_transfer *transfer) {
+  pdf_painter *r=context;
+  exr_canvas *canvas=r->bitmap_canvas ? r->bitmap_canvas : exr_canvas_sink_target(&r->sink);
+  if(!canvas || !r->group_depth || !canvas->layer_depth || canvas->composite || canvas->gray_groups || canvas->cmyk_groups)
+    return 0;
+  r->group_transfer[r->group_depth-1]=transfer;
+  return 1;
 }
 static exr_status end_layer_event(void *context,unsigned commit,exr_error *e) {
   pdf_painter *r=context;paint_mask mask;exr_status status;
   if(exr_pdf_diag_skip(EXR_DIAG_GROUP)) return EXR_OK;
   if(!r->group_depth) return exr_fail(e,EXR_FORMAT,"PDF paint group stack underflow");
   mask=r->group_masks[--r->group_depth];memset(r->group_masks+r->group_depth,0,sizeof(mask));
-  status=r->sink.end_layer ? r->sink.end_layer(r->sink.base.context,commit,e) : exr_fail(e,EXR_FORMAT,"Drawing consumer lacks isolated layers");
+  const exr_pdf_transfer *transfer=r->group_transfer[r->group_depth];
+  r->group_transfer[r->group_depth]=NULL;
+  status=EXR_OK;
+  if(commit && transfer) {
+    exr_canvas *canvas=r->bitmap_canvas ? r->bitmap_canvas : exr_canvas_sink_target(&r->sink);
+    exr_bitmap *surface=&canvas->bitmap;
+    status=transfer_bitmap(r,transfer,surface,0,surface,e);
+  }
+  if(status==EXR_OK) status=r->sink.end_layer ? r->sink.end_layer(r->sink.base.context,commit,e) :
+    exr_fail(e,EXR_FORMAT,"Drawing consumer lacks isolated layers");
+  else {
+    exr_error cleanup={0};
+    r->sink.end_layer(r->sink.base.context,0,&cleanup);
+  }
   return mask.pixels ? mask_end(r,&mask,status,e) : status;
+}
+typedef struct { const exr_paint_source *source; const exr_pdf_transfer *map; } transfer_source;
+static exr_status transfer_sample(void *context,double x,double y,unsigned space,double color[4],
+                                  double *shape,double *opacity,exr_error *e) {
+  const transfer_source *mapped=context;
+  const exr_paint_source *source=mapped->source;
+  exr_status status=source->sample(source->context,x,y,space,color,shape,opacity,e);
+  if(status==EXR_OK && *shape && *opacity) transfer_components(mapped->map,color,space);
+  return status;
 }
 static exr_status source_event(void *context,const exr_paint_source *source,const double matrix[6],
                                const exr_pdf_paint_state *paint,exr_error *e) {
@@ -1091,7 +1202,10 @@ static exr_status source_event(void *context,const exr_paint_source *source,cons
 #ifdef EXR_ENABLE_DIAG_BENCH
     double started=exr_pdf_diag_ms();
 #endif
-    status=r->sink.paint(r->sink.base.context,source,matrix,paint->fill.alpha,e);
+    /* Apply nonlinear curves after evaluating gradients and pattern tints. */
+    transfer_source mapped={source,paint->transfer};
+    exr_paint_source adjusted={sizeof(adjusted),transfer_sample,&mapped};
+    status=r->sink.paint(r->sink.base.context,paint->transfer ? &adjusted : source,matrix,paint->fill.alpha,e);
 #ifdef EXR_ENABLE_DIAG_BENCH
     diag_source_ms+=exr_pdf_diag_ms()-started;diag_sources++;
 #endif
@@ -1194,7 +1308,10 @@ static exr_status tiling_pattern(pdf_painter *r,const pattern_color *color,const
   r->tile=id;r->tile_bytes=bytes;
   /* A subpixel hatch repeatedly paints the same cell with different
      tints. Only cache the untinted cell within its top-level painter. */
-  int dot=bytes==4 && !r->parent && !depth;
+  /* A coloured cell can override TR within its own graphics state.
+     Uncoloured cells receive the transfer later, on the caller's tint. */
+  r->tile_transfer=type==1 ? paint->transfer : NULL;
+  int dot=bytes==4 && !r->parent && !depth && !r->tile_transfer;
   unsigned slot=0;
   if(dot) for(;slot<r->dot_count;slot++)
     if(r->dots[slot].id==id && r->dots[slot].resources==resources) break;
@@ -1211,7 +1328,7 @@ static exr_status tiling_pattern(pdf_painter *r,const pattern_color *color,const
       r->dot_count++;
     }
   }
-  r->tile=EXR_PDF_NONE;r->tile_bytes=0;
+  r->tile=EXR_PDF_NONE;r->tile_bytes=0;r->tile_transfer=NULL;
   int sparse=nx*ny>=8 && nx*ny<=256 && bytes<=65536;
   if(status==EXR_OK && (nx*ny>256 || sparse)) {
     /* Transparent trailing rows and columns cannot contribute to any
@@ -1238,7 +1355,9 @@ static exr_status tiling_pattern(pdf_painter *r,const pattern_color *color,const
     if(!sparse) { tile.live_nx=tile.nx;tile.live_ny=tile.ny; }
     tile.profile=r->cmyk_profile;
     exr_paint_source source={sizeof(source),exr_tile_sample,&tile};
-    status=source_event(r,&source,matrix,paint,e);
+    exr_pdf_paint_state state=*paint;
+    if(type==1) state.transfer=NULL;
+    status=source_event(r,&source,matrix,&state,e);
   }
   if(!hit) exr_buffer_put(exr_pdf_buffer_pool(r->file),tile.cell.pixels,bytes);
   return status;
@@ -1404,7 +1523,7 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
                                   const double initial[6],const exr_draw_sink_ex *sink,exr_pdf_program_fn program,void *program_context,
                                   exr_raster_work *work,size_t layer_budget,size_t *mask_bytes,exr_canvas *bitmap_canvas,
                                   const exr_control *control,exr_error *e) {
-  pdf_painter r={0}; exr_pdf_draw_callbacks callbacks={glyph_event,path_event,state_event,image_event,shading_event,begin_group_event,end_layer_event,image_space,NULL,NULL,0,NULL}; size_t i,local_mask_bytes=0; exr_raster_work local_work={0}; exr_status status;
+  pdf_painter r={0}; exr_pdf_draw_callbacks callbacks={glyph_event,path_event,state_event,image_event,shading_event,begin_group_event,end_layer_event,image_space,NULL,NULL,0,NULL,NULL,defer_group_transfer}; size_t i,local_mask_bytes=0; exr_raster_work local_work={0}; exr_status status;
   if(!file) return exr_fail(e,EXR_ARGUMENT,"Missing PDF paint input");
   status=exr_draw_sink_snapshot(sink,&r.sink,e);if(status!=EXR_OK) return status;
   if(!r.sink.base.path && !r.sink.base.image && !r.sink.base.clip && !r.sink.base.state && !r.sink.image_cmyk && !r.sink.path_cmyk && !r.sink.shading && !r.sink.paint) return exr_fail(e,EXR_ARGUMENT,"Missing PDF paint consumer");
@@ -1421,6 +1540,7 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
   if(initial) memcpy(r.initial,initial,sizeof(r.initial));
   memcpy(r.clip_matrix,r.initial,sizeof(r.initial));
   r.tile=EXR_PDF_NONE;r.parent=active_painter;active_painter=&r;
+  if(r.parent && r.parent->file==file) callbacks.initial_transfer=r.parent->tile_transfer;
   if(bitmap_canvas && !r.parent && (!control || (!control->cancelled && !control->progress))) {
     r.face_storage=exr_pdf_face_cache_slot(file,exr_pdf_book_faces_free);
     void **shapes_slot=exr_pdf_shape_cache_slot(file,free);

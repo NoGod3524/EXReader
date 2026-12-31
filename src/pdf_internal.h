@@ -365,8 +365,12 @@ int exr_pdf_colorspace_rgb8_batch_u8(const exr_pdf_colorspace *space,const doubl
   const unsigned char *raw_rgb,size_t count,unsigned char *rgb_u8,unsigned intent,exr_error *error,exr_status *out_status);
 int exr_pdf_colorspace_no_paint(const exr_pdf_colorspace *space);
 size_t exr_pdf_colorspace_cost(const exr_pdf_colorspace *space);
+/* One transfer function or four ordered output channels. The content
+   walker owns the immutable lookup tables throughout a paint callback. */
+typedef struct { unsigned char channel[4][256]; } exr_pdf_transfer;
 typedef struct {
   exr_pdf_color fill,stroke; exr_vector_stroke_style line;exr_blend_mode blend;
+  const exr_pdf_transfer *transfer;
   const double *dashes; size_t dash_count; double dash_phase,matrix[6];
   uint32_t smask; double smask_matrix[6]; /* 11.6.5.2 mask object and the CTM when it was set. */
   unsigned alpha_is_shape;
@@ -420,6 +424,8 @@ typedef struct {
   exr_pdf_source_fn source; /* Optional clip-wide procedural shading. */
   unsigned image_coverage; /* Internal fixed bitmap renderer can skip fully overwritten pixels. */
   const double *page; /* Initial translation before a tile origin was subtracted, or NULL. */
+  const exr_pdf_transfer *initial_transfer; /* Inherited by coloured pattern cells. */
+  int (*defer_group_transfer)(void *context,const exr_pdf_transfer *map);
 } exr_pdf_draw_callbacks;
 int exr_pdf_peek_image_cover(const exr_pdf_file *operands,double clip[4],double fill[4]);
 const unsigned char *exr_pdf_content_tail(const exr_pdf_file *arena,size_t *length);

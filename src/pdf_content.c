@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "pdf_internal.h"
+#include "pdf_function_internal.h"
 #include <float.h>
 #if (defined(__x86_64__) || defined(_M_X64)) && (defined(__SSE2__) || defined(_M_X64)) && \
     defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD==0 && !defined(__FMA__) && !defined(__FMA4__) && \
@@ -102,6 +103,8 @@ typedef struct {
   struct { const exr_pdf_font *font; exr_pdf_character ch; } simple[256];
   struct { const exr_pdf_font *font; double sx,sy; uint32_t cid; unsigned char valid; } empty_glyph[128];
   cached_color colors[128]; size_t color_count,color_bytes;exr_raster_work local_color_work,*color_work;
+  struct { uint32_t id; exr_pdf_transfer *map; } transfers[128];
+  size_t transfer_count;
   uint32_t default_resources;unsigned checked_defaults;
   const exr_pdf_colorspace *defaults[5];
 } content_reader;
@@ -753,6 +756,77 @@ static exr_status set_rendering_intent(content_reader *r,unsigned intent,exr_err
   }
   return EXR_OK;
 }
+/* PDF 32000-1 table 58. Convert each scalar function once for the
+   display's 256 input levels. Never retain a decoded function or let its
+   lifetime depend on q/Q or a Form invocation. */
+static exr_status transfer_channel(content_reader *r,uint32_t id,unsigned char table[256],exr_error *e) {
+  if(name_is(r->file,id,"Identity")) {
+    for(unsigned i=0;i<256;i++) table[i]=(unsigned char)i;
+    return EXR_OK;
+  }
+  const exr_pdf_value *v=exr_pdf_value_at(r->file,id);
+  if(!v || (v->kind!=EXR_PDF_DICT && v->kind!=EXR_PDF_STREAM))
+    return exr_fail(e,EXR_FORMAT,"PDF transfer entry must be a function or Identity");
+  exr_pdf_function *fn=NULL;
+  exr_status status=exr_pdf_function_open(r->file,id,1,r->control,&fn,e);
+  if(status!=EXR_OK) return status;
+  size_t cost=exr_pdf_function_cost(fn);
+  for(unsigned i=0;i<256;i++) {
+    double value[4];
+    if(!(i&31) && exr_control_cancel(r->control,e)!=EXR_OK) { status=EXR_CANCELLED;break; }
+    if(!exr_vector_work(r->color_work,cost)) {
+      status=exr_fail(e,EXR_LIMIT,"PDF transfer function exceeds work budget");break;
+    }
+    status=exr_pdf_function_eval(fn,i/255.0,value,e);
+    if(status!=EXR_OK) break;
+    table[i]=(unsigned char)floor(fmax(0,fmin(1,value[0]))*255+.5);
+  }
+  exr_pdf_function_free(fn);
+  return status;
+}
+static exr_status apply_transfer(content_reader *r,uint32_t dict,exr_error *e) {
+  uint32_t id,channels[4]; unsigned count=0;
+  if(resolved(r->file,exr_pdf_get(r->file,dict,"TR2"),&id,e)!=EXR_OK) return e->code;
+  const exr_pdf_value *v=exr_pdf_value_at(r->file,id);
+  int tr2=v && v->kind!=EXR_PDF_NULL;
+  if(!tr2) {
+    if(resolved(r->file,exr_pdf_get(r->file,dict,"TR"),&id,e)!=EXR_OK) return e->code;
+    v=exr_pdf_value_at(r->file,id);
+    if(!v || v->kind==EXR_PDF_NULL) return EXR_OK;
+  }
+  if(name_is(r->file,id,"Identity") || (tr2 && name_is(r->file,id,"Default"))) {
+    r->state.paint.transfer=NULL;
+    return EXR_OK;
+  }
+  for(size_t i=0;i<r->transfer_count;i++) if(r->transfers[i].id==id) {
+    r->state.paint.transfer=r->transfers[i].map;
+    return EXR_OK;
+  }
+  if(v->kind==EXR_PDF_ARRAY) {
+    for(uint32_t at=v->first;at!=EXR_PDF_NONE;at=exr_pdf_value_at(r->file,at)->next) {
+      if(count==4) return exr_fail(e,EXR_FORMAT,"Too many PDF transfer functions");
+      if(resolved(r->file,at,&channels[count],e)!=EXR_OK) return e->code;
+      count++;
+    }
+    if(count!=1 && count!=4) return exr_fail(e,EXR_FORMAT,"Expected one or four PDF transfer functions");
+  } else channels[count++]=id;
+  if(r->transfer_count==128) return exr_fail(e,EXR_LIMIT,"PDF transfer cache exceeds 128 entries");
+  exr_pdf_transfer *map=malloc(sizeof(*map));
+  if(!map) return exr_fail(e,EXR_MEMORY,"PDF transfer table allocation failed");
+  for(unsigned k=0;k<4;k++) {
+    unsigned source=count==1 ? 0 : k,prior=0;
+    while(prior<source && channels[prior]!=channels[source]) prior++;
+    if(prior<k) memcpy(map->channel[k],map->channel[prior],256);
+    else {
+      exr_status status=transfer_channel(r,channels[source],map->channel[k],e);
+      if(status!=EXR_OK) { free(map);return status; }
+    }
+  }
+  r->transfers[r->transfer_count].id=id;
+  r->transfers[r->transfer_count++].map=map;
+  r->state.paint.transfer=map;
+  return EXR_OK;
+}
 static exr_status apply_ext_state(content_reader *r,uint32_t dictionary,exr_error *error) {
   const char *keys[]={"LW","LC","LJ","ML","CA","ca"}; size_t i; uint32_t id; double value;
   for(i=0;i<6;i++) {
@@ -787,6 +861,7 @@ static exr_status apply_ext_state(content_reader *r,uint32_t dictionary,exr_erro
     if(v->kind!=EXR_PDF_BOOL) return exr_fail(error,EXR_FORMAT,"PDF AIS must be boolean");
     r->state.paint.alpha_is_shape=v->u.integer!=0;
   }
+  if(apply_transfer(r,dictionary,error)!=EXR_OK) return error->code;
   if(resolved(r->file,exr_pdf_get(r->file,dictionary,"SMask"),&id,error)!=EXR_OK) return error->code;
   if(id!=EXR_PDF_NONE && exr_pdf_value_at(r->file,id)->kind!=EXR_PDF_NULL) {
     if(name_is(r->file,id,"None")) r->state.paint.smask=EXR_PDF_NONE;
@@ -1223,7 +1298,13 @@ static exr_status stream_scope(content_reader *r,uint32_t id,uint32_t resources,
         paint_state(r,&r->event_paint);
         status=r->callbacks.begin_group(r->context,&r->event_paint,exr_pdf_group_flags(layer),error);
         if(status==EXR_OK && error->code!=EXR_OK) status=error->code;
-        if(status==EXR_OK) { started=1;r->state.paint.fill.alpha=r->state.paint.stroke.alpha=1;r->state.paint.blend=EXR_BLEND_NORMAL;r->state.paint.smask=EXR_PDF_NONE; }
+        if(status==EXR_OK) {
+          started=1;r->state.paint.fill.alpha=r->state.paint.stroke.alpha=1;
+          r->state.paint.blend=EXR_BLEND_NORMAL;r->state.paint.smask=EXR_PDF_NONE;
+          if(r->state.paint.transfer && r->callbacks.defer_group_transfer &&
+             r->callbacks.defer_group_transfer(r->context,r->state.paint.transfer))
+            r->state.paint.transfer=NULL;
+        }
       }
     }
   }
@@ -1830,6 +1911,7 @@ static exr_status walk_content(exr_pdf_file *file,uint32_t resources,const void 
   r->state.paint.line=(exr_vector_stroke_style){1,10,EXR_VECTOR_BUTT,EXR_VECTOR_MITER};
   identity(r->state.ctm); if(initial) memcpy(r->state.ctm,initial,sizeof(r->state.ctm)); identity(r->matrix); identity(r->line);
   if(callbacks->page) memcpy(r->state.paint.page,callbacks->page,sizeof(r->state.paint.page));
+  r->state.paint.transfer=callbacks->initial_transfer;
   r->state.paint.smask=EXR_PDF_NONE; r->state.paint.intent=1; /* relative colorimetric is the PDF default */
   status=graphics ? select_device(r,EXR_PDF_DEVICE_GRAY,&r->state.fill,&local) : EXR_OK;
   if(status==EXR_OK && r->state.fill.space) {
@@ -1843,6 +1925,7 @@ static exr_status walk_content(exr_pdf_file *file,uint32_t resources,const void 
   if(!fonts) exr_pdf_font_session_clear(&local_fonts);
   for(i=0;i<STREAM_DEPTH && r->forms[i];i++) free(r->forms[i]);
   for(i=0;i<r->color_count;i++) exr_pdf_colorspace_free(r->colors[i].space);
+  for(i=0;i<r->transfer_count;i++) free(r->transfers[i].map);
   while(r->profiles) { dash_profile *next=r->profiles->next; free(r->profiles); r->profiles=next; }
   free(r->path.segments); free(r); if(error) *error=local; return status;
 }

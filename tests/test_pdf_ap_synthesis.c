@@ -334,6 +334,102 @@ static void soft_masks(void) {
 }
 
 
+static void graphics_transfers(void) {
+  /* Set the colour before gs. Identity and Default reset an existing
+     map. TR2 takes precedence in either key order, even over invalid TR. */
+  page("","1 0 0 rg q /Inv gs 0 0 20 120 re f q /Reset gs 20 0 20 120 re f "
+       "/Force gs 40 0 20 120 re f Q 60 0 20 120 re f /Off gs 80 0 20 120 re f "
+       "Q 100 0 20 120 re f q /Inv2 gs 120 0 20 120 re f /Clear gs 140 0 20 120 re f "
+       "/Channels gs 160 0 20 120 re f /Half gs 180 0 20 120 re f Q",
+       "/ExtGState << /Inv << /TR 5 0 R >> /Reset << /TR 5 0 R /TR2 /Default >> "
+       "/Force << /TR2 5 0 R /TR /Invalid >> /Off << /TR /Identity >> /Inv2 << /TR2 5 0 R >> "
+       "/Clear << /TR2 /Identity /TR 5 0 R >> /Channels << /TR [/Identity 5 0 R /Identity 5 0 R] >> "
+       "/Half << /ca .5 /TR2 null /TR 5 0 R >> >>","","");
+  object(5,INVERT);
+  exr_bitmap b=render_page(1,1);
+  static const unsigned expected[]={0x00ffff,0xff0000,0x00ffff,0x00ffff,0xff0000,
+                                    0xff0000,0x00ffff,0xff0000,0xffff00,0x7fffff};
+  for(unsigned i=0;i<10;i++) near_color(&b,i*20+10,60,expected[i],1);
+  exr_bitmap_free(&b);
+
+  /* Repaint a cached image without TR, exercise an image mask, a stroke,
+     a Form, a tile, and a nonlinear transfer on an interpolated gradient. */
+  page("","/Inv gs q 40 0 0 40 0 70 cm /Im Do Q "
+       "q /Off gs 40 0 0 40 40 70 cm /Im Do Q "
+       "q 1 0 0 rg 40 0 0 40 80 70 cm BI /IM true /W 1 /H 1 /BPC 1 /F /AHx ID\n00>\nEI Q "
+       "q 0 0 1 RG 10 w 125 90 m 155 90 l S Q q 1 0 0 1 160 70 cm /G Do Q "
+       "q /Pattern cs /Tile scn 0 10 40 40 re f Q "
+       "q /Square gs 50 10 100 40 re W n /Ramp sh Q "
+       "q /Pattern cs /Shade scn 160 10 40 40 re f Q",
+       "/ExtGState << /Inv << /TR 5 0 R >> /Off << /TR2 /Default >> /Square << /TR 10 0 R >> >> "
+       "/XObject << /Im 6 0 R /G 7 0 R >> /Shading << /Ramp 8 0 R >> "
+       "/Pattern << /Tile 9 0 R /Shade << /PatternType 2 /Shading 8 0 R >> >>","","");
+  object(5,INVERT);
+  stream(6,"/Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 "
+           "/Filter /ASCIIHexDecode","ff0000>");
+  stream(7,"/Subtype /Form /BBox [0 0 40 40] " MASK_GROUP,"0 0 1 rg 0 0 40 40 re f");
+  object(8,"<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [50 30 150 30] /Extend [true true] "
+           "/Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> >>");
+  stream(9,"/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 "
+           "/Resources << >>","0 0 1 rg 0 0 10 10 re f");
+  stream(10,"/FunctionType 4 /Domain [0 1] /Range [0 1]","{ dup mul }");
+  b=render_page(1,1);
+  near_color(&b,20,90,0x00ffff,0);
+  near_color(&b,60,90,0xff0000,0);
+  near_color(&b,100,90,0x00ffff,0);
+  near_color(&b,140,90,0xffff00,0);
+  near_color(&b,180,90,0xffff00,0);
+  near_color(&b,20,30,0xffff00,0);
+  near_color(&b,74,30,0x0f0f0f,2);
+  near_color(&b,99,30,0x3e3e3e,2);
+  near_color(&b,124,30,0x8e8e8e,2);
+  near_color(&b,180,30,0,0);
+  exr_bitmap_free(&b);
+
+  /* The group resolves white plus 50% black to grey before squaring it.
+     A coloured pattern can explicitly reset its inherited map. */
+  page("","/S gs /G Do q /Pattern cs /P scn 80 0 40 120 re f Q .5 g 120 0 40 120 re f",
+       "/ExtGState << /S << /TR << /FunctionType 2 /Domain [0 1] /N 2 >> >> >> "
+       "/XObject << /G 5 0 R >> /Pattern << /P 6 0 R >>","","");
+  stream(5,"/Subtype /Form /BBox [0 0 80 120] " MASK_GROUP
+           " /Resources << /ExtGState << /Half << /ca .5 >> >> >>",
+         "1 g 0 0 80 120 re f /Half gs 0 g 0 0 80 120 re f");
+  stream(6,"/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 "
+           "/Resources << /ExtGState << /Off << /TR /Identity >> >> >>",
+         "/Off gs .5 g 0 0 10 10 re f");
+  b=render_page(1,1);
+  near_color(&b,40,60,0x3f3f3f,1);
+  near_color(&b,100,60,0x808080,1);
+  near_color(&b,140,60,0x404040,1);
+  exr_bitmap_free(&b);
+
+  /* The mask form's ordinary TR squares the grey. The mask dictionary
+     inverts its luminosity. The page's independent TR inverts only RGB. */
+  page("","/M gs 1 0 0 rg 0 0 200 120 re f",
+       "/ExtGState << /M << /TR2 5 0 R /SMask << /S /Luminosity /G 6 0 R /TR 5 0 R >> >> >>","","");
+  object(5,INVERT);
+  stream(6,"/BBox [0 0 200 120] " MASK_GROUP " /Resources << "
+           "/ExtGState << /Square << /TR << /FunctionType 2 /Domain [0 1] /N 2 >> >> >> "
+           "/Shading << /S << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 0 120] "
+           "/Function << /FunctionType 2 /Domain [0 1] /C0 [.5] /C1 [.5] /N 1 >> >> >> >>",
+         "/Square gs /S sh");
+  b=render_page(1,1);
+  near_color(&b,80,60,0x40ffff,1);
+  exr_bitmap_free(&b);
+
+  static const char *bad[]={
+    "/Unknown","[]","[/Identity /Identity]","[/Identity /Identity /Identity /Identity /Identity]",
+    "[/Identity 0 /Identity /Identity]",
+    "<< /FunctionType 2 /Domain [0 1] /C0 [1 0] /C1 [0 1] /N 1 >>"
+  };
+  for(unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++) {
+    char resources[256];
+    snprintf(resources,sizeof(resources),"/ExtGState << /M << /TR %s >> >>",bad[i]);
+    page("",MASK_PAINT,resources,"","");
+    reject(EXR_FORMAT);
+  }
+}
+
 static void calibrated_masks(void) {
   /* Device paints in a calibrated group are already in display RGB. */
   page("","/M gs 1 0 0 rg 0 0 200 120 re f",MASK_RES,"","");
@@ -678,6 +774,7 @@ int main(void) {
   tiles();shading_patterns();
   soft_masks();
   calibrated_masks();
+  graphics_transfers();
   masked_tiles();
   printf("%u PDF synthesis and graphics checks passed\n",checks);
   return 0;
