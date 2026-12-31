@@ -147,6 +147,7 @@ static void predefined(void) {
     {"UniJIS-UCS2-HW",264,0x65e5,3284,0xff08,674,7899,"日",{0xfb1bd305u,0x8e977bd2u}},
     {"UniKS-UTF16",34,0xd55c,3296,0xff08,271,8077,"한",{0xb3f86928u,0x641c9437u}},
     {"UniKS-UCS2",34,0xd55c,3296,0xff08,271,8077,"한",{0x70bf608fu,0xc3c1e304u}},
+    {"GBK2K",34,0xd6d0,4559,0xa3a8,269,580,"中",{0x31c1ae63u,0xa107c28au}},
     {"GBK-EUC",846,0xd6d0,4559,0xa3a8,269,580,"中",{0xe6f00b4cu,0xaef3d1f4u}},
     {"GB-EUC",846,0xb9fa,1875,0xa3a8,269,580,"国",{0x69c268e8u,0xf5fd9804u}},
     {"B5pc",34,0xa4a4,661,0xa15d,128,130,"中",{0x748e502fu,0xc2032a5au}},
@@ -203,6 +204,59 @@ static void predefined(void) {
     CHECK(hash==cases[i].hash[v]);
     release(&d);
   }
+}
+static void gbk2k(void) {
+  for(unsigned v=0;v<2;v++) {
+    document d=composite(v ? "GBK2K-V" : "GBK2K-H","/DW 950");
+    const unsigned char mixed[]={0xd6,0xd0,0xce,0xc4,0x81,0x30,0x84,0x36,'A',0xa4,0xa1};
+    size_t at=0;
+    exr_pdf_character ch;
+    OK(open_font(&d));
+    OK(exr_pdf_font_next(d.font,mixed,sizeof(mixed),&at,&ch,&error));
+    CHECK(at==2 && ch.cid==4559 && !strcmp(ch.text.utf8,"中"));
+    OK(exr_pdf_font_next(d.font,mixed,sizeof(mixed),&at,&ch,&error));
+    CHECK(at==4 && ch.cid==3795 && !strcmp(ch.text.utf8,"文"));
+    OK(exr_pdf_font_next(d.font,mixed,sizeof(mixed),&at,&ch,&error));
+    CHECK(at==8 && ch.cid==22354 && ch.text.code==0x81308436 && !strcmp(ch.text.utf8,"¥"));
+    OK(exr_pdf_font_next(d.font,mixed,sizeof(mixed),&at,&ch,&error));
+    CHECK(at==9 && ch.cid==34 && !strcmp(ch.text.utf8,"A"));
+    OK(exr_pdf_font_next(d.font,mixed,sizeof(mixed),&at,&ch,&error));
+    CHECK(at==sizeof(mixed) && ch.cid==(v ? 22359u : 356u) && !strcmp(ch.text.utf8,"ぁ"));
+    ch=one(&d,"\xa2\xe3",2); CHECK(ch.cid==22353 && !strcmp(ch.text.utf8,"€"));
+    ch=one(&d,"\x81\x39\xee\x39",4); CHECK(ch.cid==22529 && !strcmp(ch.text.utf8,"㐀"));
+    ch=one(&d,"\x82\x35\x8f\x33",4); CHECK(ch.cid==30284 && !strcmp(ch.text.utf8,"龦"));
+    ch=one(&d,"\x99\x33\xfc\x39",4); CHECK(ch.cid==30571 && !strcmp(ch.text.utf8,"\xf0\xac\xba\x93"));
+    invalid(&d,"\x80",1); invalid(&d,"\xff",1);
+    invalid(&d,"\x81\x30",2); invalid(&d,"\x81\x30\x81",3);
+    invalid(&d,"\x81\x30\x80\x30",4); invalid(&d,"\x81\x30\xff\x30",4);
+    invalid(&d,"\x81\x30\x81\x2f",4); invalid(&d,"\x81\x30\x81\x3a",4);
+    invalid(&d,"\x81\x2f\x81\x30",4); invalid(&d,"\x81\x3a\x81\x30",4);
+    /* Check every valid four-byte sequence, including holes. The reference
+       hashes Adobe GBK2K-H code, CID and GB1-UCS2 bytes (UniGB for the
+       supplement 6 additions). No vertical overrides are four bytes long. */
+    uint32_t h=2166136261u;
+    for(unsigned a=0x81;a<=0xfe;a++) for(unsigned b=0x30;b<=0x39;b++)
+      for(unsigned c=0x81;c<=0xfe;c++) for(unsigned e=0x30;e<=0x39;e++) {
+        const unsigned char raw[]={(unsigned char)a,(unsigned char)b,(unsigned char)c,(unsigned char)e};
+        uint32_t code=(a<<24)|(b<<16)|(c<<8)|e;
+        ch=one(&d,raw,4);
+        CHECK(ch.text.code==code);
+        if(!ch.cid) { CHECK(!strcmp(ch.text.utf8,"\xef\xbf\xbd")); continue; }
+        h=mix(mix(h,code),ch.cid);
+        for(size_t j=0;j<ch.text.size;j++) h=mix(h,(unsigned char)ch.text.utf8[j]);
+      }
+    CHECK(h==0x5fd5a09au);
+    release(&d);
+  }
+  document d=page("/Subtype /Type0 /Encoding /GBK2K-V /ToUnicode 7 0 R "
+                  "/DescendantFonts [<< /Subtype /CIDFontType0 /W [30284 [455]] >>]","",NULL,0,
+                  "begincmap /CMapType 2 def 3 begincodespacerange <00><7f> <81308130><fe39fe39> "
+                  "<8140><fefe> endcodespacerange 1 beginbfchar <82358f33> <0058> endbfchar endcmap",NULL,0);
+  OK(open_font(&d));
+  exr_pdf_character ch=one(&d,"\x82\x35\x8f\x33",4);
+  CHECK(ch.text.code==0x82358f33 && ch.cid==30284 && ch.width==455 && !strcmp(ch.text.utf8,"X"));
+  CHECK(!strcmp(one(&d,"\xd6\xd0",2).text.utf8,"中"));
+  release(&d);
 }
 static void collections(void) {
   static const struct { const char *ordering; unsigned cid; const char *expected; uint32_t hash; } rows[]={
@@ -1700,6 +1754,7 @@ static void vertical_languages(const char *dir) {
   unsigned char *fallback=fixture(dir,"fallback.ttf",&size);
   exr_font_input source={fallback,size,0};
   static const struct { const char *encoding; const char *code; const char *text; } rows[]={
+    {"GBK2K-V","\xbc\xd7","甲"},
     {"UniGB-UTF16-V","\x75\x32","甲"},
     {"UniCNS-UTF16-V","\x76\x7c","發"},
     {"UniJIS-UTF16-V","\x30\x02","。"},
@@ -1736,7 +1791,7 @@ int main(int argc,char **argv) {
 #ifdef EXR_SMALL_GLYPH_GRID
   small_glyph_grids(library);
 #endif
-  predefined(); collections(); overrides(); oversized_cid_cells(); adjusted_cjk_cells();
+  predefined(); gbk2k(); collections(); overrides(); oversized_cid_cells(); adjusted_cjk_cells();
   type1_cells(argv[1]);
   numeric_cells(argv[1]);
   public_cjk(library,argv[1]); substitute_cids(library,argv[1]); punctuation(library,argv[1]); embedded(library,argv[1]);

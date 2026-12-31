@@ -4,7 +4,7 @@ typedef struct { uint32_t first,last; unsigned bytes; size_t offset,length; } cm
 struct exr_pdf_cmap {
   cmap_range *spaces,*mappings; size_t space_count,space_capacity,count,capacity;
   const uint32_t *reverse; /* Borrowed only while reading an Identity CIDFont. */
-  int identity;
+  int identity,bytewise;
   exr_buffer strings;
 };
 typedef struct { exr_pdf_cmap *map; unsigned block,begun,ended,type,simple,ordered,next; size_t expected; } cmap_reader;
@@ -22,6 +22,34 @@ static const cmap_range *find_range(const cmap_range *ranges,size_t count,uint32
   }
   if(low && ranges[low-1].bytes==bytes && code<=ranges[low-1].last) return &ranges[low-1];
   return NULL;
+}
+/* GBK2K's two- and four-byte codespaces overlap as numeric prefixes,
+   but have disjoint second bytes. Preserve the usual interval checks
+   unless distinct byte ranges are required to resolve a prefix. */
+static int disjoint_prefix(const cmap_range *a,const cmap_range *b) {
+  int disjoint=0;
+  for(unsigned i=1;i<=b->bytes;i++) {
+    unsigned sb=8*(b->bytes-i),lo=(b->first>>sb)&255,hi=(b->last>>sb)&255;
+    if(lo>hi) return 0;
+    if(i<=a->bytes) {
+      unsigned sa=8*(a->bytes-i),first=(a->first>>sa)&255,last=(a->last>>sa)&255;
+      if(first>last) return 0;
+      if(first>hi || last<lo) disjoint=1;
+    }
+  }
+  return disjoint;
+}
+static int in_codespace(const exr_pdf_cmap *map,uint32_t first,uint32_t last,unsigned bytes) {
+  const cmap_range *space=find_range(map->spaces,map->space_count,first,bytes);
+  if(!space || last>space->last) return 0;
+  if(map->bytewise) for(unsigned shift=0;shift<8*bytes;shift+=8) {
+    unsigned a=first>>shift,b=last>>shift;
+    /* When a bfrange crosses a more significant byte, its lower bytes
+       must allow the full cycle, including the wrap from FF to 00. */
+    if((a>>8)!=(b>>8)) { a=0; b=255; }
+    if((a&255)<((space->first>>shift)&255) || (b&255)>((space->last>>shift)&255)) return 0;
+  }
+  return 1;
 }
 static int source(exr_pdf_file *arena,uint32_t id,uint32_t *code,unsigned *bytes) {
   const exr_pdf_value *v=exr_pdf_value_at(arena,id); size_t size,i; const unsigned char *data=exr_pdf_bytes(arena,id,&size);
@@ -237,9 +265,13 @@ static exr_status parse_map(const void *data,size_t size,unsigned code_bytes,int
   if(map->count) qsort(map->mappings,map->count,sizeof(*map->mappings),compare_range);
   for(i=0;i<map->space_count;i++) for(j=0;j<i;j++) {
     const cmap_range *a=&map->spaces[j],*b=&map->spaces[i]; unsigned shift=8*(b->bytes-a->bytes);
-    if(a->last>=(b->first>>shift) && a->first<=(b->last>>shift)) goto invalid;
+    if(a->last>=(b->first>>shift) && a->first<=(b->last>>shift)) {
+      if(!shift || !disjoint_prefix(a,b)) goto invalid;
+      map->bytewise=1;
+    }
   }
-  { size_t merged=0;
+  if(!map->bytewise) {
+    size_t merged=0;
     for(i=0;i<map->space_count;i++) {
       if(merged && map->spaces[merged-1].bytes==map->spaces[i].bytes && (uint64_t)map->spaces[merged-1].last+1==map->spaces[i].first)
         map->spaces[merged-1].last=map->spaces[i].last;
@@ -249,7 +281,7 @@ static exr_status parse_map(const void *data,size_t size,unsigned code_bytes,int
   }
   size_t kept=0;
   for(i=0;i<map->count;i++) {
-    const cmap_range *range=&map->mappings[i],*space;
+    const cmap_range *range=&map->mappings[i];
     if(!(i&1023)) { status=exr_control_poll(control,EXR_STAGE_READ,i,map->count,error); if(status!=EXR_OK) goto done; }
     if(kept && range->bytes==map->mappings[kept-1].bytes && range->first<=map->mappings[kept-1].last) {
       cmap_range *prev=&map->mappings[kept-1];
@@ -276,8 +308,7 @@ static exr_status parse_map(const void *data,size_t size,unsigned code_bytes,int
       if(a>b) *prev=*range;
       continue;
     }
-    space=find_range(map->spaces,map->space_count,range->first,range->bytes);
-    if(!space || space->last<range->last) goto invalid;
+    if(!in_codespace(map,range->first,range->last,range->bytes)) goto invalid;
     map->mappings[kept++]=*range;
   }
   map->count=kept;
@@ -320,7 +351,7 @@ exr_status exr_pdf_cmap_apply(const exr_pdf_cmap *map,exr_pdf_mapping *text,int 
   if(map->identity && map->count && text->code_bytes==2 && map->space_count==1 &&
      map->spaces[0].bytes==2 && text->code<=65535)
     return apply_target(map,text,mapped,error);
-  if(!find_range(map->spaces,map->space_count,text->code,text->code_bytes))
+  if(!in_codespace(map,text->code,text->code,text->code_bytes))
     return exr_fail(error,EXR_FORMAT,"PDF character code is outside ToUnicode codespaces");
   return apply_target(map,text,mapped,error);
 }
@@ -330,7 +361,7 @@ exr_status exr_pdf_cmap_next(const exr_pdf_cmap *map,const unsigned char *data,s
   if(!map || !data || !at || *at>=size || !out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF CMap character input/output");
   for(bytes=1;bytes<=4 && bytes<=size-*at;bytes++) {
     code=(code<<8)|data[*at+bytes-1];
-    if(find_range(map->spaces,map->space_count,code,bytes)) break;
+    if(in_codespace(map,code,code,bytes)) break;
   }
   if(bytes>4 || bytes>size-*at) return exr_fail(error,EXR_FORMAT,"PDF character code is outside ToUnicode codespaces");
   out->code=code; out->code_bytes=bytes;

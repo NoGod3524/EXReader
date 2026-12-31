@@ -208,7 +208,24 @@ static void complete_byte_tables(void) {
   exr_pdf_cmap_free(map);
   #undef SPACE
 }
+static void multibyte_prefixes(void) {
+  #define GBK2K_SPACE "3 begincodespacerange <00><7f> <81308130><fe39fe39> <8140><fefe> endcodespacerange "
+  exr_pdf_cmap *map=parse(START GBK2K_SPACE
+    "2 beginbfchar <8240> <0059> <82358f33> <0058> endbfchar " END);
+  mapped(map,"\x82\x40",2,0x8240,"Y",1);
+  mapped(map,"\x82\x35\x8f\x33",4,0x82358f33,"X",1);
+  size_t at=0;
+  exr_pdf_mapping out;
+  CHECK(exr_pdf_cmap_next(map,(const unsigned char *)"\x82\x35\x8f",3,&at,&out,&error)==EXR_FORMAT && !at);
+  bad(GBK2K_SPACE "1 beginbfchar <8235> <0041> endbfchar",EXR_FORMAT);
+  bad(GBK2K_SPACE "1 beginbfchar <82358030> <0041> endbfchar",EXR_FORMAT);
+  bad(GBK2K_SPACE "1 beginbfrange <82358f33> <82359034> <0041> endbfrange",EXR_FORMAT);
+  bad("2 begincodespacerange <8140><fefe> <81308130><fe40fe39> endcodespacerange",EXR_FORMAT);
+  #undef GBK2K_SPACE
+  exr_pdf_cmap_free(map);
+}
 int main(void) {
+  multibyte_prefixes();
   {
     #define ONE_MAP " 1 begincodespacerange <00><ff> endcodespacerange 1 beginbfchar <41><0041> endbfchar "
     exr_pdf_cmap *cid=parse(START "/CIDSystemInfo << /Registry (Adobe) def /Ordering (UCS) def /Supplement 0 def >> def " ONE_MAP END);
