@@ -48,8 +48,8 @@ Windows本地与CI各26项。默认/裁剪桌面安装消费、移动交叉编�
 WP6普通Latin表格专项已达到五轮交替首屏降低50%的出口，章内增量目标仍未完成。
 本批范围与证据见 `docs/validation/2026-10-20-wp6-compatibility.json`。
 上一批3.38.2的GCC/MSVC各152/152、CI七作业全部通过，平台SDK/许可、模拟器应用报告与短测重汇总已归档。
-WP7、WP8、WP12a的分支、独立目录和完整出口分别见 `docs/WP7-HANDOFF.md`、`docs/WP8-HANDOFF.md`、`docs/WP12A-HANDOFF.md`。
-轻量转换独立子包WP12-lite的范围、分支、工作目录与量化出口见 `docs/WP12-LITE-HANDOFF.md`；完整WP12高保真和迁移条件仍按下表跟踪。
+文字脚本见 [WP7](WP7-SCRIPTS.md)，彩色字体见 [COLR v1](WP8_COLR_V1.md) 和 [SVG](WP8_SVG_FONTS.md)。
+CBZ 和大媒体见 [WP12a 格式](WP12A-FORMATS.md) 与 [流式导入](WP12A-STREAMING.md)。[轻量转换](CONVERSION.md) 记录转换范围，完整 WP12 高保真和迁移条件仍按下表跟踪。
 
 ## 目标与完成定义
 

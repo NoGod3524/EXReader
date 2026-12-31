@@ -36,7 +36,7 @@ def build(report, out, hero=None):
     script = re.search(r'<script id="chart-code">.*?</script>', landing, re.S)[0]
     chart = chart.replace('href="evidence/head-to-head.json"', 'href="head-to-head.json"')
     # A standalone chart may live under build/ or on a different drive.
-    for href in (BENCH, "../PDFJS_PARITY_REPORT.md", "../docs/validation/" + AUDIT.name):
+    for href in (BENCH, "../docs/reports/PDFJS_PARITY_REPORT.md", "../docs/validation/" + AUDIT.name):
         target = (HERE / href).resolve()
         try:
             link = quote(Path(os.path.relpath(target, out)).as_posix())

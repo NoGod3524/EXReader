@@ -16,7 +16,7 @@ On Windows x64 with Python 3.10+ and Chrome or Edge, double-click **showcase/Sta
 
 The native path sends file bytes to a loopback Python server and opens them through ctypes in a fresh process. In WASM mode the document stays in the browser. The SDK accepts in-memory files up to 128 MiB, 10,000 PDF pages and bitmaps up to 16,384 pixels tall. The lab reports renderer errors and stops a native or WASM worker that exceeds its two-minute time budget.
 
-On another platform, point the same server at a local shared-library build. [Build and run instructions](../SHOWCASE_REPORT.md)
+On another platform, point the same server at a local shared-library build. [Build and run instructions](reports/SHOWCASE_REPORT.md)
 
 ~~~sh
 python showcase/server.py --open --port 0 --library /path/to/libexreader.so
@@ -39,7 +39,7 @@ On an Intel Core Ultra 7 256V, the native DLL rendered all 36 pages of the NIST 
 
 Both engines get the same bytes and render every page once at the same target width. Open time, first-page render time and full-deck time answer different questions. Divide the pdf.js deck time by the EXReader deck time to get the displayed speedup. The JSON includes raw page times, page dimensions, runtime identities and hashes of both first-page canvases.
 
-Native peak RSS includes Python and the DLL. Browser peak RSS samples the dedicated browser process tree, including workers. The charts show those scopes and the document-by-document results. The earlier native optimization audit compares two EXReader builds and has its own chart. [Head-to-head report](../SHOWCASE_REPORT.md) · [Raw browser runs](../showcase/evidence/head-to-head.json) · [Native audit](validation/audit-perf-20261210.json)
+Native peak RSS includes Python and the DLL. Browser peak RSS samples the dedicated browser process tree, including workers. The charts show those scopes and the document-by-document results. The earlier native optimization audit compares two EXReader builds and has its own chart. [Head-to-head report](reports/SHOWCASE_REPORT.md) · [Raw browser runs](../showcase/evidence/head-to-head.json) · [Native audit](validation/audit-perf-20261210.json)
 
 ## Where it fits
 

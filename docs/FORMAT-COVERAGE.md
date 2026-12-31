@@ -1,17 +1,17 @@
 # 格式覆盖实测 · 2026-11-07
 
-PDF 后续深化实测见 [PDF 深化报告](../evidence/pdf-deepening-20261107/REPORT.md)：新增跨页搜索、字符坐标入口和无文字层状态；4 类 × 2 个受控样本及本页真实 PDF 的补测结果分别列出。下文保留 #73 当时的观察值。
+PDF 后续深化实测见 [PDF 深化报告](https://github.com/NoGod3524/EXReader/blob/bd1ff5e6ea229481b2eba28b52648a9c664c1c3c/evidence/pdf-deepening-20261107/REPORT.md)：新增跨页搜索、字符坐标入口和无文字层状态；4 类 × 2 个受控样本及本页真实 PDF 的补测结果分别列出。下文保留 #73 当时的观察值。
 
 本批覆盖 **29 个文件 / 4 类格式**。SDK Release 源码为
 `000caeef67f52498b05c437384efcd3bfdb1b5d1`（本分支开始时的 HEAD），Windows AMD64、SDK 3.42.0 / ABI 1。
 通过公开 C API 真正打开、分页、绘制、查找、选择/命中，再换视口重复；不是根据解析器分支推断支持。
-证据与完整逐页数据见 [formats-20261107](../evidence/formats-20261107/)。
+证据与完整逐页数据见 [formats-20261107](https://github.com/NoGod3524/EXReader/tree/bd1ff5e6ea229481b2eba28b52648a9c664c1c3c/evidence/formats-20261107)。
 
 主布局为 720×1040、28px、边距 36、行高 1.5；替代布局为 480×800、36px。
 PDF/CBZ 最大边 720，另绘第一页的 2× 缩放。字体、DLL、输入文件和驱动均记录 SHA-256。
 本构建启用 PDF、JPX、PDF crypto、音频基本模块；关闭 MP3/AAC、ICC、WebP/TIFF/AVIF。
-精确配置在 [build.json](../evidence/formats-20261107/build.json)，ctypes 与原生结构尺寸/关键偏移核对见
-[abi.json](../evidence/formats-20261107/abi.json)。
+精确配置在 [build.json](https://github.com/NoGod3524/EXReader/blob/bd1ff5e6ea229481b2eba28b52648a9c664c1c3c/evidence/formats-20261107/build.json)，ctypes 与原生结构尺寸/关键偏移核对见
+[abi.json](https://github.com/NoGod3524/EXReader/blob/bd1ff5e6ea229481b2eba28b52648a9c664c1c3c/evidence/formats-20261107/abi.json)。
 
 “能打开”只指 open API 成功；“页数”对固定格式指目录页数，对流式格式指完整分页数。
 “首屏”给出实际像素尺寸与非白 RGBA 分量数；它证明产生画面，不是排版保真评分。
@@ -60,7 +60,7 @@ PDF/CBZ 最大边 720，另绘第一页的 2× 缩放。字体、DLL、输入文
 | 格式/形态 | 当前实测边界 |
 |---|---|
 | 流式 EPUB | 两书完整排版与图片可用，文字查找/命中可用；换宽度/字号重新分页。固定配置下可做像素回归。 |
-| 固定版式 EPUB | 两本 `rendition:layout=pre-paginated` 真书能经 publication/pager 读取，图片可见；固定页入口返回 FORMAT(5)。Haruko 从 14 页变成 15 页，未保持固定版式语义，只能按流式降级读取。**2026-11-10 更新（D1）**：pager 已按原生视口一页排版并统一缩放，支持 item 级 rendition、page-spread 展开与固定页 `position:absolute`；8 本扩充语料六项 6/6，见 [FIXED-LAYOUT.md](FIXED-LAYOUT.md)。本表其余数字仍为 2026-11-07 当时的测量。 |
+| 固定版式 EPUB | 两本 `rendition:layout=pre-paginated` 真书能经 publication/pager 读取，图片可见；固定页入口返回 FORMAT(5)。Haruko 从 14 页变成 15 页，未保持固定版式语义，只能按流式降级读取。**2026-11-10 更新（D1）**：pager 已按原生视口一页排版并统一缩放，支持 item 级 rendition、page-spread 展开与固定页 `position:absolute`；8 本扩充语料六项 6/6，见 [FIXED-LAYOUT.md](engine/FIXED-LAYOUT.md)。本表其余数字仍为 2026-11-07 当时的测量。 |
 | 含音频/视频 EPUB | Moby Dick 和 Creative Commons 样本的静态正文/图片可读。EPUB 交给 PCM 入口返回 FORMAT(5)；提取的 MP4/MP3 单独交给 PCM 入口也返回 FORMAT(5)。本构建未启用 MP3/AAC，不能把此结果推广为启用解码器后的结果；本轮未验证 SMIL 同步朗读或视频播放。 |
 | 文字 PDF | 固定页绘制、2× 缩放和文本查找/选择在 Malcolm X 279 页上可用。Binomial Distribution 及两份课程 syllabus 打开即 FORMAT(5)，不能概括为任意文字 PDF 均可读。 |
 | 扫描 PDF | Malcolm X 的 20 页图像版可完整绘制和缩放，文字字节/区域为 0，无法搜索选中。另一真实上游图像 PDF 能打开、列出 1 页，但绘制 UNSUPPORTED(11)；不是所有扫描 PDF 都可读。 |
@@ -74,7 +74,7 @@ PDF/CBZ 最大边 720，另绘第一页的 2× 缩放。字体、DLL、输入文
 `Sample-Text.pdf` / `Sample.pdf` 是额外压力控制，不充当正常真书样本。
 它们能打开，分别列出 4/5 页，首屏及首屏 2× 可绘制；完整逐页探测分别在
 **第 2/3 页**返回 FORMAT(5)，此前成功绘制 1/2 页。
-完整探测见 [stress-full-pages.json](../evidence/formats-20261107/stress-full-pages.json)。
+完整探测见 [stress-full-pages.json](https://github.com/NoGod3524/EXReader/blob/bd1ff5e6ea229481b2eba28b52648a9c664c1c3c/evidence/formats-20261107/stress-full-pages.json)。
 正式基线对两文件只尝试第一页，并记录 `max_render_pages=1`；不能把它们的 `status=ok` 解读为整份 PDF 通过。
 
 ## 样本来源与计数
@@ -100,7 +100,7 @@ PDF/CBZ 最大边 720，另绘第一页的 2× 缩放。字体、DLL、输入文
   清单记录原件哈希、连续区间、编码、规范化文本哈希，不以八个编码变体充当八本独立作品。
 
 样本及首屏 PNG 保存在库外；仓库只提交元数据、源/正文/像素哈希与日志。
-[source-inspection.json](../evidence/formats-20261107/source-inspection.json) 独立核对
+[source-inspection.json](https://github.com/NoGod3524/EXReader/blob/bd1ff5e6ea229481b2eba28b52648a9c664c1c3c/evidence/formats-20261107/source-inspection.json) 独立核对
 真实扫描件的零文字层、PDF 页数/含图页数、EPUB 固定版式声明、音视频成员和 TXT 中文/编码。
 加密另存具有随机性；复现相同源哈希需要保留库外原件，重新生成时应审阅新清单，不能静默替换旧输入。
 
@@ -110,8 +110,8 @@ PDF/CBZ 最大边 720，另绘第一页的 2× 缩放。字体、DLL、输入文
 两轮 29 样本对照：**0 页哈希变化、0 个状态/能力差异**。记录的页数合计 2,135，
 其中包含失败样本能列出的页目录，不能解读为 2,135 页均绘制通过。
 19 个样本完成声明的绘制范围，其中两份 Sample PDF 只绘第一页；另 10 个样本记录真实失败。
-见 [verification.json](../evidence/formats-20261107/verification.json) 和
-[idempotence.diff.json](../evidence/formats-20261107/idempotence.diff.json)。
+见 [verification.json](https://github.com/NoGod3524/EXReader/blob/bd1ff5e6ea229481b2eba28b52648a9c664c1c3c/evidence/formats-20261107/verification.json) 和
+[idempotence.diff.json](https://github.com/NoGod3524/EXReader/blob/bd1ff5e6ea229481b2eba28b52648a9c664c1c3c/evidence/formats-20261107/idempotence.diff.json)。
 
 哈希清单：两本流式 EPUB（409 页）、Malcolm X 文字/扫描 PDF（299 页）、三份 CBZ（25 页）、
 六份可解码 TXT（318 页），合计 13 个 / 1,051 页。
@@ -153,20 +153,20 @@ ctest --test-dir $formatBuild --output-on-failure --parallel 2
 
 ## 19 本 EPUB 与已有基线
 
-原 [baseline.json](../evidence/realbooks-baseline-20261107/baseline.json)、旧 `run_realbooks.py`、
+原 [baseline.json](https://github.com/NoGod3524/EXReader/blob/bd1ff5e6ea229481b2eba28b52648a9c664c1c3c/evidence/realbooks-baseline-20261107/baseline.json)、旧 `run_realbooks.py`、
 `corpus.json`、`layout.json` 均未改动。
 用原 `c665d1cb…` DLL（SHA-256 与历史基线完全相同）复跑：
 **19/19 本、11,128 页、8,694,817 字形、0 页哈希变化、页数变化 0 本**。
-见 [epub-historical.diff.json](../evidence/formats-20261107/epub-historical.diff.json)。
+见 [epub-historical.diff.json](https://github.com/NoGod3524/EXReader/blob/bd1ff5e6ea229481b2eba28b52648a9c664c1c3c/evidence/formats-20261107/epub-historical.diff.json)。
 
 任务起点 `000caeef…` 相对历史源码已有排版修改，不能冒称它与历史基线一致：
 **19/19 本、11,083 页、8,660,230 字形，14 本有像素变化、5 本页数变化，共 5,446 个公共页哈希变化**；
 另外少了 45 页，比较器另记 removed_pages。
-见 [epub-current.diff.json](../evidence/formats-20261107/epub-current.diff.json)。
+见 [epub-current.diff.json](https://github.com/NoGod3524/EXReader/blob/bd1ff5e6ea229481b2eba28b52648a9c664c1c3c/evidence/formats-20261107/epub-current.diff.json)。
 本次没有改引擎，也没有覆盖历史基线。当前源码的这些差异作为已有漂移暴露，后续应由排版变更独立审阅。
 
 同一当前 DLL 在本任务前后各跑完整 19 本：**11,083 页、页数变化 0 本、0 页哈希变化**。
-见 [epub-after.diff.json](../evidence/formats-20261107/epub-after.diff.json)。
+见 [epub-after.diff.json](https://github.com/NoGod3524/EXReader/blob/bd1ff5e6ea229481b2eba28b52648a9c664c1c3c/evidence/formats-20261107/epub-after.diff.json)。
 因此本次格式覆盖扩展没有造成 EPUB 排版变化；历史基线与后续源码之间的已有漂移仍需独立处理。
 
 ## README / 支持矩阵核对
@@ -188,6 +188,6 @@ README 关于 PDF 自有固定页、可选密码学、TXT UTF 编码及可选音
 ## ctest 与变更边界
 
 本地相同源码、crypto 开启的完整构建：**176/176 通过，0 失败**，耗时 363.18 秒。
-见 [ctest.log](../evidence/formats-20261107/ctest.log)。这是本配置的实际当前测试数，不把历史 169 项当作固定常数。
+见 [ctest.log](https://github.com/NoGod3524/EXReader/blob/bd1ff5e6ea229481b2eba28b52648a9c664c1c3c/evidence/formats-20261107/ctest.log)。这是本配置的实际当前测试数，不把历史 169 项当作固定常数。
 没有调用 CI、取消 workflow 或修改 workflow。
 变更仅增加 `tools/regress/`、本文和 `evidence/formats-20261107/`；没有修改 `src/`、`include/` 或宿主示例。

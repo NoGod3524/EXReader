@@ -1,4 +1,4 @@
-"""Reproducible first-page comparisons. Run from repository root, see PDFJS_PARITY_REPORT.md."""
+"""Reproducible first-page comparisons. Run from repository root, see docs/reports/PDFJS_PARITY_REPORT.md."""
 import argparse
 import ctypes as c
 from hashlib import sha256

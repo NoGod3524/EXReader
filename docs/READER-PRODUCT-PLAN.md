@@ -33,7 +33,7 @@ PR11 WebDAV 只读来源、PR13 GTK 固定页、PR14 修订历史/outbox，以�
 已通过十四项真实 UI 和全部保留回归，两作业同源成功。Windows 有界书架源码
 `f93ec5cd8154d82be63d8831e14547a27a597eca`、run `40043264202` 已独立通过：
 原 UI 158、产品 10、worker 5、有界书架 UI 13，覆盖 2202 本原书、50 行分页和
-150 行缓存。详见 [Windows 书架记录](READER-WINDOWS-SHELF.md)。
+150 行缓存。详见 [Windows 书架记录](reader/READER-WINDOWS-SHELF.md)。
 Android 有界书架源码 `ed0008d680a6838e2834dd2a8973dcf17a5d44d2` 的 run
 `40037805014` 已同次通过：目录 12、真实 UI 10、原目录 8、导入映射 14、真实 kill
 2、原 45+10+11 及 49 页严格出口、原 48+20 门禁与本包 19 证据探针。工件
@@ -50,35 +50,35 @@ Linux 77+59+33、Windows 76+59+33，两个同源工件未过期且 digest 与上
 各通过 32 项新增检查；PR20 的具型命令在源码 `32c31768`、run `40042300722`
 两平台各通过 33 项新增检查，并保留前序检查。产品 metadata、修订与 outbox 在
 同一产品库事务提交，SDK 数据库独立。宿主 UI 和移动调用仍需各自接入验证。
-[产品预集成](READER-PRODUCT-INTEGRATION.md)已在共同源码 `bad72dd6`、run
+[产品预集成](reader/READER-PRODUCT-INTEGRATION.md)已在共同源码 `bad72dd6`、run
 `40045484528` 通过 5/5 作业和云端严格汇总，确认 Windows／Linux 书架与共享同步
 模块的同源共存；尚无六目标同步闭环或平台安全凭据 UI 的验收。
-详见[桌面有界书架](READER-DESKTOP-SHELF.md)。
+详见[桌面有界书架](reader/READER-DESKTOP-SHELF.md)。
 Android 产品库从完整 SQL 生成资产，在现有 owner worker 上打开独立
 `reader-catalog.db`，拒绝改写 SDK 或未知数据库。导入映射和有界书架的独立结果见上方。
 后续原生 owner 源码 `8f7c011aafd4d7f900ef42106fa41e2150a66d58` 已在 run
 `40049878764` 完整通过17项桥接、两次中断恢复、原112项功能与87项门禁及新增19项证据门禁；
-产品库使用与桌面一致的已安装原生provider。详见 [Android原生owner](READER-ANDROID-NATIVE-OWNER.md)。
+产品库使用与桌面一致的已安装原生provider。详见 [Android原生owner](reader/READER-ANDROID-NATIVE-OWNER.md)。
 WebDAV [实施契约](WEBDAV-PROTOCOL.md)的网络与两端协议结果按各包证据分别登记。
 Apple owner 队列负责独立 `reader-catalog.db` 的生命周期，原生包、UI、Model 与
 Bounded 消费者使用同一完整 SQL。目录和导入映射的独立结果见
-[Apple 导入映射](READER-IMPORT-MAPPING-APPLE.md)；新的有界书架尚未纳入本候选。
+[Apple 导入映射](reader/READER-IMPORT-MAPPING-APPLE.md)；新的有界书架尚未纳入本候选。
 
 ### 最新产品候选接续
 
 共同产品metadata候选 `ae584ccf` 已通过Windows/Linux严格预集成及Android原生owner
 同源复验。其后的模块和界面按各自固定源码分别验收：
 
-- [真实WebDAV互操作](READER-WEBDAV-COMPAT.md)：Apache与Nextcloud各33项，
+- [真实WebDAV互操作](reader/READER-WEBDAV-COMPAT.md)：Apache与Nextcloud各33项，
   同源原生Windows/Linux回归通过，修复2000条真实目录的XML容量与百分号路径兼容。
-- [账号后台会话](READER-SYNC-SESSION.md)：Windows/Linux各20项，
+- [账号后台会话](reader/READER-SYNC-SESSION.md)：Windows/Linux各20项，
   真实HTTPS、256分片、取消重试和账号独占；尚未接入账号UI或SDK原件导出。
-- [阅读状态v2](READER-READING-V2.md)：`818e3629` 的Windows/Linux协议、
+- [阅读状态v2](reader/READER-READING-V2.md)：`818e3629` 的Windows/Linux协议、
   旧端拒收及SDK往返五作业同源严格通过；进度和点书签进入产品修订。
   按书标注keyset分页 `4e59a0b8` 的新增10项与全部保留套件同源五作业严格通过。
-- [GTK收藏整理](READER-GTK-COLLECTIONS.md)：`b9124fbd` 的27项新UI与全部保留
+- [GTK收藏整理](reader/READER-GTK-COLLECTIONS.md)：`b9124fbd` 的27项新UI与全部保留
   回归同次通过；已正常合入工作候选，支持子书架、标签、系列及显式恢复。
-- [SDK原件导出](READER-SOURCE-EXPORT.md)：`745c3483` 两平台各14项、五作业严格
+- [SDK原件导出](reader/READER-SOURCE-EXPORT.md)：`745c3483` 两平台各14项、五作业严格
   通过；侧载模块在SDK owner上完成分块读出、取消处理和不覆盖目标的原子发布。
 - 平台凭据独立交付 `e2247deb`、run `40057087875` 五平台成功；验证器`32f72ba7`
   的run`40060725476`通过96项拒绝回归并重新散列五ZIP，已正常合入工作候选。

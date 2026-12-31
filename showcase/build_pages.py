@@ -3,7 +3,7 @@ from pathlib import Path
 import shutil
 from zipfile import ZipFile
 
-from assets import FORM, GUIDES, LAB, SAMPLES, WASM
+from assets import FORM, GUIDES, LAB, REPORT_ALIASES, SAMPLES, WASM
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -40,8 +40,10 @@ def main():
         shutil.copyfile(ROOT / "wasm" / name, OUTPUT / "wasm" / name)
     shutil.copyfile(HERE / "runtime/notices.zip", OUTPUT / "wasm/notices.zip")
     for name in GUIDES:
-        (OUTPUT / name).parent.mkdir(exist_ok=True)
+        (OUTPUT / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, OUTPUT / name)
+    for alias, name in REPORT_ALIASES.items():
+        shutil.copyfile(OUTPUT / name, OUTPUT / alias)
     shutil.copytree(HERE / "quickstart", OUTPUT / "quickstart", dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("__pycache__"))
     # The static export flattens showcase/ by one level.
@@ -58,13 +60,13 @@ def main():
         **{f"../{name}": f"./{name}" for name in GUIDES if name != "THIRD_PARTY_NOTICES.md"},
     })
     write_page("index.html", "lab.html", {"landing.html": "./index.html", "../wasm/README.md": "./wasm/README.md",
-                                         "../PDFJS_PARITY_REPORT.md": "./PDFJS_PARITY_REPORT.md"})
+                                         "../docs/reports/PDFJS_PARITY_REPORT.md": "./docs/reports/PDFJS_PARITY_REPORT.md"})
     # Older browser-only archives have just the audit link. Newer captures
     # also link to the Node study, one level closer in the flattened export.
     chart = OUTPUT / "evidence/charts.html"
     html = chart.read_text(encoding="utf-8")
     html = html.replace(f'href="../../docs/validation/{AUDIT}"', f'href="./{AUDIT}"')
-    html = html.replace('href="../../PDFJS_PARITY_REPORT.md"', 'href="../PDFJS_PARITY_REPORT.md"')
+    html = html.replace('href="../../docs/reports/PDFJS_PARITY_REPORT.md"', 'href="../docs/reports/PDFJS_PARITY_REPORT.md"')
     chart.write_text(html, encoding="utf-8", newline="\n")
     (OUTPUT / "api").mkdir(exist_ok=True)
     (OUTPUT / "api/status.json").write_text('{"native": false}\n', encoding="utf-8")

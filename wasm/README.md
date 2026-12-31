@@ -2,7 +2,7 @@
 
 The checked-in [WASM module](exreader.wasm) and [Emscripten loader](exreader.js) expose the extended PDF reader. The direct engine and single Worker report **`extended === true`** with this pair. Use the Worker to keep rendering off the UI thread, or call the same engine directly from Node.
 
-[Render lab](../showcase/index.html) · [Type declarations](pdf.d.ts) · [Reader source](pdf.mjs) · [Browser results](../tools/hell_corpus/wild/integration/README.md#full-browser-runs) · [Delivery and parity](../PDFJS_PARITY_REPORT.md#web-artifacts) · [Native SDK](../README.md)
+[Render lab](../showcase/index.html) · [Type declarations](pdf.d.ts) · [Reader source](pdf.mjs) · [Browser results](../tools/hell_corpus/wild/integration/README.md#full-browser-runs) · [Delivery and parity](../docs/reports/PDFJS_PARITY_REPORT.md#web-artifacts) · [Native SDK](../README.md)
 
 ## Run the lab offline
 
@@ -42,7 +42,7 @@ Pass licensed font bytes as `{ fallback }` for unembedded fonts and for labels t
 | Brotli, Node defaults | 1,400,982 | 1,034,755 |
 | `exreader.js` | 27,755 | 28,272 |
 
-The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `4515c0b2ac630291d2c65ed45c417737151232017b34ec0c29584a85ca48e106`. The [parity report](../PDFJS_PARITY_REPORT.md#web-artifacts) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
+The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `4515c0b2ac630291d2c65ed45c417737151232017b34ec0c29584a85ca48e106`. The [parity report](../docs/reports/PDFJS_PARITY_REPORT.md#web-artifacts) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
 
 ## Font families and optional content
 
@@ -448,4 +448,4 @@ node tools/pdf_web_bench.mjs
 
 The runner writes `build/parity/web-bench.json`. Each sample has five pairs of fresh Node processes, alternating which engine runs first. For each engine, take the median of `openMs`, `renderMs` and `peakKiB` separately. Divide the memory figure by 1,024 for MiB. The first-page time ratio is the sum of the two PDF.js timing medians divided by the corresponding EXReader sum. Machine load affects these timings.
 
-[Parity study and known differences](../PDFJS_PARITY_REPORT.md) · [Reader CI](../.github/workflows/pdf-reader.yml) · [Project license](../LICENSE) · [Third-party notices](../THIRD_PARTY_NOTICES.md)
+[Parity study and known differences](../docs/reports/PDFJS_PARITY_REPORT.md) · [Reader CI](../.github/workflows/pdf-reader.yml) · [Project license](../LICENSE) · [Third-party notices](../THIRD_PARTY_NOTICES.md)
