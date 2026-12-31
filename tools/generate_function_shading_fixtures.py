@@ -113,7 +113,7 @@ def main():
 
     large_scalar = stream(b'/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [524288] /BitsPerSample 8', bytes([128])*524288)
     add(b'<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 16 0] /Function [6 0 R 6 0 R 6 0 R] >>',
-        (large_scalar,), None, 'aggregate-function-budget', status=6)
+        (large_scalar,), [128, 128, 128, 255], 'shared-sampled-components')
     add(base.replace(b'/Function 6 0 R', b'/Function [6 0 R 7 0 R 8 0 R]')+b'>>',
         (b'[6 0 R]', *scalar_domains[1:]), None, 'recursive-component-array', status=5)
     for kind in [1, 2, 3]:

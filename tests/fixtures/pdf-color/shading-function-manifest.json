@@ -676,6 +676,33 @@
       ]
     },
     {
+      "file": "shading-function-47.pdf",
+      "sha256": "60a5e8ee6a2cd017f218fc59211cc28d60afa52fa745faa5ba4caa840ef3d3c1",
+      "probe": [
+        8,
+        8
+      ],
+      "probe_type": "shared-sampled-components",
+      "rgba": [
+        128,
+        128,
+        128,
+        255
+      ],
+      "premultiplied": [
+        128,
+        128,
+        128,
+        255
+      ],
+      "white": [
+        128,
+        128,
+        128,
+        255
+      ]
+    },
+    {
       "file": "shading-function-52.pdf",
       "sha256": "f23d37b433fc6d41357ec0ecd999ca8e023cafa17092b608d7bb0c7aaa3b1662",
       "probe": [
@@ -894,11 +921,6 @@
       "file": "shading-function-46.pdf",
       "sha256": "e1246534a3e432aa92cb59e5b8dff1331a177947f92eb5eb2f16bcc50f30363f",
       "status": 5
-    },
-    {
-      "file": "shading-function-47.pdf",
-      "sha256": "60a5e8ee6a2cd017f218fc59211cc28d60afa52fa745faa5ba4caa840ef3d3c1",
-      "status": 6
     },
     {
       "file": "shading-function-48.pdf",

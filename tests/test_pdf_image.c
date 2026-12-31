@@ -1030,6 +1030,80 @@ static void cache_cases(const char *dir) {
   }
   exr_pdf_close(file);free(data);
 }
+static int cancel_function_step(void *context) {
+  unsigned *remaining=context;
+  return --*remaining==0;
+}
+static void shared_sample_tables(const char *dir) {
+  exr_pdf_file *file=NULL;exr_pdf_function *fn=NULL,*scalar=NULL;double out[4];
+  {
+    size_t n,count;
+    unsigned char *data=load(dir,"pdf-color/shading-function-47.pdf",&n);
+    exr_pdf_page_info *pages=NULL;exr_bitmap b={0};
+    OK(exr_pdf_open(data,n,&file,&error));OK(exr_pdf_pages(file,&pages,&count,&error));CHECK(count==1);
+    OK(exr_pdf_raster_page(file,pages,1,NULL,NULL,&b,&error));
+    CHECK(b.width==16 && b.height==16 && b.channels==4);
+    for(unsigned y=0;y<b.height;y++) for(unsigned x=0;x<b.width;x++) pixel(&b,x,y,128,128,128,255);
+    free(b.pixels);
+    exr_raster_work work={.limit=1};
+    exr_pdf_raster_config config={.width=16,.height=16,.channels=4,.work=&work};
+    CHECK(exr_pdf_raster_content(file,pages[0].resources,"/Sh sh",6,NULL,&config,NULL,&b,&error)==EXR_LIMIT && !b.pixels);
+    free(pages);exr_pdf_close(file);free(data);
+  }
+  /* Both 512 KiB tables have a nonconstant interior. Only their final
+     sample differs. Three references fit, two distinct tables do not. */
+  const char *dict="/FunctionType 0 /Domain [0 1] /Range [0 1] /BitsPerSample 8 /Size [524288] /Filter /RunLengthDecode";
+  unsigned char encoded[8195];
+  for(unsigned i=0;i<4096;i++) { encoded[i*2]=129;encoded[i*2+1]=i==2048 ? 20 : 128; }
+  encoded[8192]=128;
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Table 2 0 R /Shared [2 0 R 2 0 R 2 0 R] /Different [2 0 R 2 0 R 3 0 R] "
+                  "/Stitched 4 0 R /Heavy [5 0 R 5 0 R 5 0 R] /Oversize 6 0 R /Truncated 7 0 R >>");
+  sample_binary_stream(2,dict,encoded,8193);
+  encoded[8190]=130;encoded[8192]=0;encoded[8193]=129;encoded[8194]=128;
+  sample_binary_stream(3,dict,encoded,sizeof(encoded));
+  sample_object(4,"<< /FunctionType 3 /Domain [0 1] /Functions [2 0 R 2 0 R] /Bounds [.5] /Encode [0 1 1 0] >>");
+  sample_offsets[5]=sample_length;
+  sample_print("5 0 obj\n<< /FunctionType 3 /Domain [0 256] /Functions [");
+  for(unsigned i=0;i<256;i++) sample_print("2 0 R ");
+  sample_print("] /Bounds [");
+  for(unsigned i=1;i<256;i++) sample_print("%u ",i);
+  sample_print("] /Encode [");
+  for(unsigned i=0;i<256;i++) sample_print("0 1 ");
+  sample_print("] >>\nendobj\n");
+  sample_stream(6,"/FunctionType 0 /Domain [0 1] /Range [0 1] /BitsPerSample 8 /Size [1048576]","X");
+  sample_stream(7,"/FunctionType 0 /Domain [0 1] /Range [0 1] /BitsPerSample 8 /Size [524288]","X");
+  sample_end();
+  OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  uint32_t root=exr_pdf_root(file),shared=exr_pdf_get(file,root,"Shared");
+  OK(exr_pdf_function_open(file,exr_pdf_get(file,root,"Table"),1,NULL,&scalar,&error));
+  unsigned remaining=3;
+  exr_control control={.cancelled=cancel_function_step,.context=&remaining};
+  CHECK(exr_pdf_function_open_components(file,shared,1,3,&control,&fn,&error)==EXR_CANCELLED && !fn && !remaining);
+  remaining=100;
+  OK(exr_pdf_function_open_components(file,shared,1,3,&control,&fn,&error));
+  CHECK(exr_pdf_function_memory(fn)>exr_pdf_function_memory(scalar) && exr_pdf_function_memory(fn)<600*1024);
+  CHECK(exr_pdf_function_cost(fn)==3+3*exr_pdf_function_cost(scalar));
+  remaining=2;
+  CHECK(exr_pdf_function_eval(fn,.5,out,&error)==EXR_CANCELLED && !remaining);
+  exr_pdf_function_free(fn);exr_pdf_function_free(scalar);
+  const char *limits[]={"Different","Heavy"};
+  for(unsigned i=0;i<2;i++) {
+    CHECK(exr_pdf_function_open_components(file,exr_pdf_get(file,root,limits[i]),1,3,NULL,&fn,&error)==EXR_LIMIT && !fn);
+    CHECK(strstr(error.message,"payload exceeds 1 MiB"));
+  }
+  CHECK(exr_pdf_function_open(file,exr_pdf_get(file,root,"Oversize"),1,NULL,&fn,&error)==EXR_LIMIT && !fn);
+  CHECK(exr_pdf_function_open(file,exr_pdf_get(file,root,"Truncated"),1,NULL,&fn,&error)==EXR_FORMAT && !fn);
+  OK(exr_pdf_function_open(file,exr_pdf_get(file,root,"Stitched"),1,NULL,&fn,&error));
+  OK(exr_pdf_function_open_components(file,shared,1,3,NULL,&scalar,&error));
+  exr_pdf_close(file);
+  /* Both trees own their own copies and outlive the decoded stream. */
+  OK(exr_pdf_function_eval(fn,.75,out,&error));CHECK(fabs(out[0]-74./255)<1e-12);
+  exr_pdf_function_free(fn);
+  OK(exr_pdf_function_eval(scalar,.5,out,&error));
+  for(unsigned i=0;i<3;i++) CHECK(fabs(out[i]-74./255)<1e-12);
+  exr_pdf_function_free(scalar);
+}
 static void gradient_segments(void) {
   {
     exr_pdf_file *file=NULL; exr_pdf_function *fn=NULL; double out[4];
@@ -2242,6 +2316,7 @@ int main(int argc,char **argv) {
   size_t size,i; unsigned char *data; exr_pdf_file *file=NULL;
   nearest_pairs();
   CHECK(argc==2); cache_cases(argv[1]); packed_scan_preview();partial_scan_pixels(); large_fax_preview(); packed_mask_preview(); indexed_reduction(); default_cache_cases(); matte_cache_cases(); intent_cache_cases(argv[1]);
+  shared_sample_tables(argv[1]);
   jpeg_cases(argv[1]); cmyk_jpeg_cases(argv[1]); jpx_opacity_cases();
   data=load(argv[1],"pdf-images.pdf",&size); OK(exr_pdf_open(data,size,&file,&error)); decoded(file); rasterized(file); affine();
   { exr_vector_texture *texture=NULL; OK(exr_pdf_image_load(file,image(file,"HighMask"),resources(file),0,&texture,NULL,NULL,&error));

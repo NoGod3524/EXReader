@@ -3,8 +3,13 @@
 #include "pdf_calculator_internal.h"
 struct exr_pdf_function {
   unsigned type,inputs,outputs,count,has_range,bits,order;
+  uint32_t sample_id; /* EXR_PDF_NONE on a borrowed Type 0 table. */
   double domain[2*EXR_PDF_MAX_COLORANTS],range[8],exponent,first[4],last[4];
-  double *bounds,*encode;
+  union {
+    double *bounds; /* Type 3 */
+    struct exr_pdf_function *next_table; /* Type 0, local to open_function */
+  };
+  double *encode;
   struct exr_pdf_function **children;
   unsigned char *samples; size_t sample_count;
   size_t sizes[EXR_PDF_MAX_COLORANTS],strides[EXR_PDF_MAX_COLORANTS];
@@ -16,6 +21,7 @@ struct exr_pdf_function {
 typedef struct {
   exr_pdf_file *file; const exr_control *control; exr_error *error;
   uint32_t active[16]; size_t nodes,bytes;
+  exr_pdf_function *tables;
 } function_reader;
 static uint32_t get(function_reader *r,uint32_t dictionary,const char *key) {
   uint32_t value=EXR_PDF_NONE; const exr_pdf_value *v;
@@ -57,7 +63,10 @@ static int numbers(function_reader *r,uint32_t id,double *out,size_t size) {
 void exr_pdf_function_free(exr_pdf_function *f) {
   size_t i; if(!f) return;
   if(f->children) for(i=0;i<f->count;i++) exr_pdf_function_free(f->children[i]);
-  free(f->children); free(f->bounds); free(f->encode); free(f->samples); exr_pdf_calculator_free(f->calculator); free(f);
+  if(f->type==0) {
+    if(f->sample_id!=EXR_PDF_NONE) free(f->samples);
+  } else free(f->bounds);
+  free(f->children); free(f->encode); exr_pdf_calculator_free(f->calculator); free(f);
 }
 static exr_status open_function(function_reader *r,uint32_t id,unsigned inputs,unsigned outputs,unsigned depth,exr_pdf_function **out) {
   exr_pdf_function *f=NULL; const exr_pdf_value *value; uint32_t ids[64],field; size_t i,count; int stream; exr_status status=EXR_FORMAT;
@@ -93,6 +102,7 @@ static exr_status open_function(function_reader *r,uint32_t id,unsigned inputs,u
     f->bytes+=extra; r->bytes+=extra; f->cost=exr_pdf_calculator_cost(f->calculator)+2*outputs+2*inputs;
   } else if(f->type==0) {
     const unsigned char *samples; size_t size,needed,extra=2*inputs*sizeof(double),corners=1; uint64_t packed;
+    exr_pdf_function *owner;
     if(!stream || !f->has_range || !array(r,get(r,id,"Size"),ids,64,&count) || count!=inputs) goto bad;
     f->sample_count=1;
     for(i=0;i<inputs;i++) {
@@ -109,7 +119,13 @@ static exr_status open_function(function_reader *r,uint32_t id,unsigned inputs,u
        (value->u.integer!=1 && value->u.integer!=2 && value->u.integer!=4 && value->u.integer!=8 &&
         value->u.integer!=12 && value->u.integer!=16 && value->u.integer!=24 && value->u.integer!=32)) goto bad;
     f->bits=(unsigned)value->u.integer; packed=(uint64_t)f->sample_count*outputs*f->bits;
-    if(extra>(size_t)1024*1024-r->bytes || (packed+7)/8>(size_t)1024*1024-r->bytes-extra) { status=exr_fail(r->error,EXR_LIMIT,"PDF function payload exceeds 1 MiB"); goto done; }
+    /* Within one graph the same resolved stream denotes the same immutable
+       bytes. Only share the table, preserving every node's validation,
+       interpolation cost and cancellation checks, including stitched leaves. */
+    for(owner=r->tables;owner && owner->sample_id!=id;owner=owner->next_table) {}
+    if(extra>(size_t)1024*1024-r->bytes || (!owner && (packed+7)/8>(size_t)1024*1024-r->bytes-extra)) {
+      status=exr_fail(r->error,EXR_LIMIT,"PDF function payload exceeds 1 MiB"); goto done;
+    }
     needed=(size_t)((packed+7)/8);
     field=get(r,id,"Order"); value=exr_pdf_value_at(r->file,field);
     if(field!=EXR_PDF_NONE && (!value || value->kind!=EXR_PDF_INT || (value->u.integer!=1 && value->u.integer!=3))) goto bad;
@@ -126,8 +142,15 @@ static exr_status open_function(function_reader *r,uint32_t id,unsigned inputs,u
     field=get(r,id,"Decode"); if(field!=EXR_PDF_NONE && !numbers(r,field,f->decode,2*outputs)) goto bad;
     status=exr_pdf_stream_data(r->file,id,&samples,&size,r->error); if(status!=EXR_OK) goto done;
     if(size!=needed && !(size==needed+1 && samples[needed]=='\n')) goto bad;
-    f->samples=malloc(needed); if(!f->samples) goto memory;
-    memcpy(f->samples,samples,needed); f->bytes+=needed+extra; r->bytes+=needed+extra;
+    if(owner) {
+      /* No child escapes the graph. Its first occurrence owns the copy. */
+      f->sample_id=EXR_PDF_NONE;f->samples=owner->samples;
+    } else {
+      f->samples=malloc(needed); if(!f->samples) goto memory;
+      memcpy(f->samples,samples,needed);extra+=needed;
+      f->sample_id=id;f->next_table=r->tables;r->tables=f;
+    }
+    f->bytes+=extra; r->bytes+=extra;
     f->cost=32*inputs+corners*(4*inputs+8*outputs)+4*outputs;
   } else if(f->type==2) {
     double endpoint[2];
