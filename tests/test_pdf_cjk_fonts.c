@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "exreader.h"
 #include "../src/pdf_face_internal.h"
+#include "../src/pdf_latin.h"
 #include "../src/pdf_glyph_grid.h"
 #include "../src/canvas_internal.h"
 #include <float.h>
@@ -1746,6 +1747,71 @@ static unsigned char *reviewed_period_font(const char *dir,int advance,size_t *s
   put16(hmtx,(unsigned)advance);
   return data;
 }
+static void tex_enclosing_ring(void) {
+  static const char unicode[]="begincmap /CMapType 2 def "
+    "1 begincodespacerange <00> <ff> endcodespacerange "
+    "3 beginbfchar <43> <0046> <44> <fffd> <45> <> endbfchar endcmap";
+  static const char dict[]="/Subtype /Type1 /BaseFont /ABCDEF+CMSY10 /ToUnicode 7 0 R "
+    "/FirstChar 65 /LastChar 69 /Widths [500 500 500 500 500] "
+    "/Encoding << /Differences [65 /circlecopyrt /copyright /circlecopyrt /circlecopyrt /circlecopyrt] >>";
+  document d=page(dict,"",NULL,0,unicode,NULL,0);
+  OK(open_font(&d));
+  exr_pdf_character c=one(&d,"A",1);
+  CHECK(!c.unicode_mapped && !strcmp(c.text.utf8,"\xe2\x83\x9d"));
+  c=one(&d,"B",1);
+  CHECK(!strcmp(c.text.utf8,"\xc2\xa9"));
+  c=one(&d,"C",1);
+  CHECK(c.unicode_mapped && !strcmp(c.text.utf8,"F"));
+  c=one(&d,"D",1);
+  CHECK(c.unicode_mapped && !strcmp(c.text.utf8,"\xef\xbf\xbd"));
+  c=one(&d,"E",1);
+  CHECK(c.unicode_mapped && !c.text.size);
+  release(&d);
+  d=page("/Subtype /Type1 /BaseFont /Helvetica /Encoding << /Differences [65 /circlecopyrt] >>",
+         "",NULL,0,NULL,NULL,0);
+  OK(open_font(&d));
+  c=one(&d,"A",1);
+  CHECK(!strcmp(c.text.utf8,"\xef\xbf\xbd"));
+  release(&d);
+}
+static uint64_t latin_key(unsigned ch) {
+  for(unsigned i=0;i<PDF_LATIN_BOLD;i++)
+    if(latin_buckets[i].text==ch) return latin_keys[i];
+  CHECK(0);return 0;
+}
+static void latin_subsets(void) {
+  /* Use source characters unrelated to any particular PDF byte encoding.
+     x and y also occur in Cyrillic. A later unambiguous z forces Latin. */
+  uint64_t keys[]={latin_key('A'),latin_key('B'),latin_key('x'),latin_key('y'),
+                   latin_key('z'),latin_key('0'),latin_key('1'),latin_key('9')};
+  unsigned char text[COUNT(keys)]={0};
+  CHECK(pdf_latin_order(keys,COUNT(keys),0,text));
+  CHECK(!memcmp(text,"ABxyz019",COUNT(keys)));
+  const char *run=NULL;
+  CHECK(pdf_latin_scalar(text[0],0,&run)=='A' && !run);
+  CHECK(!pdf_latin_scalar(text[0],1,&run) && !run);
+  CHECK(!pdf_latin_scalar(128,1,&run) && !run);
+  CHECK(!pdf_latin_scalar(128,0,&run) && run && !strcmp(run,"ch"));
+  CHECK(pdf_latin_order(keys+2,1,0,text) && !text[0]);
+  keys[4]=latin_key('2');
+  CHECK(!pdf_latin_order(keys,COUNT(keys),0,text));
+  keys[4]=latin_key('z');
+  CHECK(!pdf_latin_order(keys,COUNT(keys),1,text));
+  CHECK(!pdf_latin_order(keys,PDF_LATIN_LIMIT+1,0,text));
+  FT_Vector points[]={{0,0},{0,900},{400,900},{400,0}};
+  unsigned char tags[]={1,1,1,1};
+  unsigned short ends[]={3};
+  FT_Outline outline={1,4,points,tags,ends,0};
+  uint64_t h=pdf_latin_key(&outline,640);
+  points[1].x++;
+  CHECK(h!=pdf_latin_key(&outline,640));
+  points[1].x--;
+  CHECK(h!=pdf_latin_key(&outline,641));
+  tags[1]=0;
+  CHECK(h!=pdf_latin_key(&outline,640));
+  keys[4]=h;
+  CHECK(!pdf_latin_order(keys,COUNT(keys),0,text));
+}
 static void explicit_conflicts(const char *dir) {
   size_t size,slow_size,fallback_size;
   unsigned char *data=reviewed_period_font(dir,569,&size);
@@ -1849,7 +1915,7 @@ int main(int argc,char **argv) {
   recovery(library,argv[1]); standard(library,argv[1]); type1_reuse(library,argv[1]);
   language_mappings(); vertical_languages(argv[1]); embedded_composite(library,argv[1]);
   compare_colored_direct(library,argv[1]); rejected_fallback(library,argv[1]);
-  explicit_conflicts(argv[1]);
+  tex_enclosing_ring(); latin_subsets(); explicit_conflicts(argv[1]);
   FT_Done_FreeType(library);
   printf("%u PDF CJK, subset and Standard-14 checks passed\n",checks);
   return 0;

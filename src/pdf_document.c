@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "pdf_raster_internal.h"
 #include "pdf_face_internal.h"
+#include "pdf_latin.h"
 #include FT_TRUETYPE_TABLES_H
 #include <stdio.h>
 #ifdef EXR_ENABLE_DIAG_BENCH
@@ -239,6 +240,7 @@ typedef struct {
   text_reference *reference;
   unsigned identity_profile;
   exr_pdf_cjk *japan;
+  unsigned char *latin;
   int prepared;
 } text_subset;
 /* Keep these faces separate from the subset slots used by character
@@ -268,6 +270,7 @@ static void release_lookup(text_lookup *l) {
   }
   for(unsigned i=0;i<l->subset_count;i++) {
     free(l->subsets[i].japan);
+    free(l->subsets[i].latin);
     if(l->subsets[i].face) FT_Done_Face(l->subsets[i].face);
   }
   for(unsigned i=0;i<l->reference_count;i++) {
@@ -277,21 +280,44 @@ static void release_lookup(text_lookup *l) {
   }
   if(l->library) FT_Done_FreeType(l->library);
 }
-static int load_shape(text_lookup *l,FT_Face face,FT_UInt id,uint64_t *hash) {
+static int read_outline(text_lookup *l,FT_Face face,FT_UInt id) {
   if(!id || l->glyphs>=131072 || l->points>=8000000) return 0;
   l->glyphs++;
   if(FT_Load_Glyph(face,id,FT_LOAD_NO_SCALE|FT_LOAD_IGNORE_TRANSFORM) ||
      face->glyph->format!=FT_GLYPH_FORMAT_OUTLINE) return 0;
   FT_Outline *o=&face->glyph->outline;
-  if(o->n_points<=0 || o->n_contours<=0) return 0;
+  if((unsigned)o->n_points>8000000-l->points) { l->points=8000000;return 0; }
   l->points+=(unsigned)o->n_points;
-  uint64_t h=(unsigned)o->n_contours;
-  for(int i=0;i<o->n_points;i++) {
-    h=h*65599+(uint32_t)o->points[i].x;
-    h=h*65599+(uint32_t)o->points[i].y;
-    h=h*5+FT_CURVE_TAG(o->tags[i]);
+  return 1;
+}
+static int load_shape(text_lookup *l,FT_Face face,FT_UInt id,uint64_t *hash) {
+  if(!read_outline(l,face,id)) return 0;
+  FT_Outline *o=&face->glyph->outline;
+  if(o->n_points<=0 || o->n_contours<=0) return 0;
+  *hash=pdf_outline_key(o);return 1;
+}
+static int prepare_latin(text_lookup *l,text_subset *subset,const exr_pdf_font_info *info,
+                         const char *name,exr_error *error) {
+  FT_Face face=subset->face;
+  int bold=!strcmp(name,"Calibri-Bold");
+  if(info->kind!=EXR_PDF_TRUETYPE || info->encoding_name || !(info->flags&4) ||
+     name==info->base_name || (!bold && strcmp(name,"Calibri")) ||
+     face->units_per_EM!=2048 || FT_HAS_GLYPH_NAMES(face) || face->num_charmaps!=1 ||
+     !face->charmap || face->charmap->encoding!=FT_ENCODING_APPLE_ROMAN ||
+     FT_Get_CMap_Format(face->charmap)!=6 || face->num_glyphs<5 ||
+     face->num_glyphs>PDF_LATIN_LIMIT) return 1;
+  uint64_t keys[PDF_LATIN_LIMIT];
+  for(FT_UInt id=1;id<(FT_UInt)face->num_glyphs;id++) {
+    if((id&15)==1 && exr_control_cancel(l->control,error)!=EXR_OK) return 0;
+    if(!read_outline(l,face,id)) return 1;
+    keys[id-1]=pdf_latin_key(&face->glyph->outline,face->glyph->advance.x);
   }
-  *hash=h;return 1;
+  unsigned count=(unsigned)face->num_glyphs;
+  unsigned char *map=calloc(count,1);
+  if(!map) { exr_fail(error,EXR_MEMORY,"PDF subset map allocation failed");return 0; }
+  if(pdf_latin_order(keys,count-1,bold,map+1)) subset->latin=map;
+  else free(map);
+  return 1;
 }
 #include "pdf_identity_data.h"
 enum { JP_MODERN=1,JP_LEGACY,JP_ADOBE };
@@ -790,6 +816,7 @@ static text_subset *text_subset_face(text_lookup *l,const exr_pdf_text_glyph *g,
   }
   if(prepare && subset->face && !subset->prepared) {
     subset->prepared=1;
+    if(!prepare_latin(l,subset,info,name,error)) return NULL;
     if(exr_pdf_unmapped_identity(g->font)) {
       subset->identity_profile=identity_profile(l,subset->face,name,cff);
       if(subset->identity_profile==JP_ADOBE) {
@@ -850,6 +877,8 @@ static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,uint32_
   if(info->kind==EXR_PDF_TRUETYPE && !id && subset->face->charmap &&
      subset->face->charmap->encoding==FT_ENCODING_MS_SYMBOL)
     id=FT_Get_Char_Index(subset->face,0xf000+g->character.cid);
+  if(subset->latin && id<(unsigned long)subset->face->num_glyphs)
+    return pdf_latin_scalar(subset->latin[id],g->character.unicode_mapped,run);
   if(!g->character.unicode_mapped && checked_space(subset->face,id,g->character.cid,name,info->kind)) return 32;
   if(!g->character.unicode_mapped || g->character.text.size==3) {
     uint32_t cp=reviewed_outline(l,subset->face,id,g->character.cid,name,run);

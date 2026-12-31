@@ -80,6 +80,7 @@ WP6已验收，冻结 SDK 候选的 WP16 五项登记出口已闭合，同源四
 | --- | --- | --- | --- |
 | 对象与流解码 | 支持 | 交叉引用/对象流/压缩流，嵌套与长度上限 | `native-pdf-objects` |
 | 字符映射继承 | 部分 | ToUnicode 可继承基流或 Adobe GB1、Japan1、CNS1、Korea1 的 UCS2 映射。子映射优先，编码空间须一致，递归链最多 8 层。嵌入 Encoding 可复用 GBK2K 或 UniJIS-UTF8 的横排、竖排表并局部覆盖 CID | `native-pdf-cmap`、`native-pdf-font`、`native-pdf-cjk-fonts` |
+| 缺少 Unicode 映射的拉丁文字 | 部分支持 | 对失去字形名的符号 TrueType 子集，先保留显式映射。仅在 Calibri 6.27 常规或粗体参考表能验证全部字形轮廓、字宽和原始字形顺序时恢复可唯一确定的 ASCII 文字与连字。歧义保留为缺字。TeX CMSY 的独立版权圆环按组合圆圈 U+20DD 提取 | `native-pdf-cjk-fonts`、`tools/generate_pdf_latin.py` |
 | 字体 | 支持 | Type1/TrueType/Type0/Type3、CID、编码表和字形名。GBK2K-H/V 支持单字节、双字节和四字节编码。UniJIS-UTF8-H/V 逐字符解码并保留 ToUnicode 所需的原始字节。竖排字形使用对应 CID，提取保留原文，并优先使用显式 ToUnicode | `native-pdf-font`、`native-pdf-cjk-fonts`、`native-pdf-cmap`、`native-pdf-type3` |
 | JPEG 2000 内嵌透明度 | 部分 | 开启 JPX 时支持 `SMaskInData` 1 和 2，使用一个共用透明度通道。模式 2 在颜色转换前还原预混颜色。缺失的灰度或 RGB 声明可从 JP2 头读取。暂不支持逐色通道透明度或索引图的内嵌透明度 | `native-pdf-jpx`、`native-pdf-image` |
 | 路径/图像/内联图 | 部分 | 常见图像过滤器、平铺与渐变图案。支持范围受颜色空间、绘制预算和图案类型限制 | `native-pdf-graphics`、`native-pdf-image`、`native-pdf-inline`、[图案复测](../tests/check_pdf_gradients.py) |

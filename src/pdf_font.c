@@ -217,6 +217,9 @@ static size_t legacy_text(const exr_pdf_font *font,const char *glyph,unsigned co
     };
     if(family_is(name,"CMSY") || family_is(name,"CMBSY")) {
       if(!strcmp(glyph,"circleminus")) cp=0x2296;
+      /* LCDF texglyphlist: the separate enclosing ring in TeX's copyright mark. */
+      else if(font->info.kind==EXR_PDF_TYPE1 && family_is(name,"CMSY") &&
+              !strcmp(glyph,"circlecopyrt")) cp=0x20dd;
       else if(!strncmp(glyph,"angbracket",10) || !strncmp(glyph,"floor",5) ||
               !strncmp(glyph,"ceiling",7)) cp=extension_symbol(glyph,code);
     }
