@@ -706,10 +706,12 @@ static exr_status frame_cmyk(exr_bitmap *target,const exr_bitmap *source,double 
        identical output, including translucent groups. Compare adjacent
        pixels in bulk before changing the destination. The first pixel
        still takes the ordinary ICC and compositing path. */
+    const float *inks=source_state->cmyk_pixels+
+      (source_state->repeated_ink_rows ? 0 : y*source->width*6);
     unsigned char *repeat=NULL;
     if(scan) {
       size_t tx=left+(size_t)origin_x,n=width-1;
-      const float *q=source_state->cmyk_pixels+(y*source->width+left)*6;
+      const float *q=inks+left*6;
       unsigned char *dst=target->pixels+ty*target->stride+tx*4;
       if(!memcmp(q,q+6,6*sizeof(float)) && !memcmp(dst,dst+4,n*4) &&
          (!clip_row || !memcmp(clip_row+tx,clip_row+tx+1,n)) &&
@@ -718,7 +720,7 @@ static exr_status frame_cmyk(exr_bitmap *target,const exr_bitmap *source,double 
     size_t stop=repeat ? left+1 : right;
     for(x=left;x<stop;x++) {
       size_t tx=x+(size_t)origin_x;
-      const float *q=source_state->cmyk_pixels+((size_t)y*source->width+x)*6;
+      const float *q=inks+x*6;
       double covered=clip_row ? clip_row[tx]/255. : 1,base_alpha,alpha,src[4],back[5],out[5],obj;
       if(!q[source_state->isolated ? 4 : 5] && !(target_state && (target_state->knockout || target_state->shape))) continue;
       double shape=source_state->shape ? source_state->shape[y*source->width+x] : 1,object_opacity=opacity;unsigned k;

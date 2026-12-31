@@ -93,13 +93,28 @@ static exr_status acquire_mask(exr_canvas *c,const exr_clip_mask *match,exr_clip
 static exr_status new_mask(exr_canvas *c,exr_clip_mask **out,exr_error *e) {
   return acquire_mask(c,NULL,out,e);
 }
+/* A full-height rectangle on a fresh private ink plane leaves every
+   row identical. The complete allocation and work charge are retained.
+   Expand once before any general writer or child can use the plane. */
+static void expand_ink_rows(exr_canvas *c) {
+  exr_composite_state *s=c->composite;
+  if(!s || !s->repeated_ink_rows) return;
+  size_t stride=(size_t)c->bitmap.width*6;
+  for(unsigned y=1;y<c->bitmap.height;y++)
+    memcpy(s->cmyk_pixels+y*stride,s->cmyk_pixels,stride*sizeof(float));
+  s->repeated_ink_rows=0;
+}
 /* The soft mask rides on the composite state so every pixel writer applies it. */
-static exr_composite_state *masked_state(exr_canvas *c) {
+static exr_composite_state *paint_state(exr_canvas *c) {
   exr_composite_state *s=c->composite ? c->composite : ((c->soft_mask || c->gray_groups || (c->alpha_flags&EXR_ALPHA_CONSTANT_SHAPE)) ? &c->mask_state : NULL);
   if(!s) return NULL;
   s->gray=c->gray_groups!=0;s->alpha_flags=c->alpha_flags;
   s->soft_mask=c->soft_mask;s->soft_mask_width=c->soft_mask_width;s->soft_mask_height=c->soft_mask_height;
   return s;
+}
+static exr_composite_state *masked_state(exr_canvas *c) {
+  expand_ink_rows(c);
+  return paint_state(c);
 }
 static void clear_soft_mask(exr_canvas *c) {
   if(c->soft_mask_owned) {
@@ -213,6 +228,14 @@ static int repeat_rectangle(exr_canvas *c,const exr_vector_polyline *path,uint32
   size_t width=(size_t)(right-left);
   size_t cost=(s ? 20+s->depth*4 : 0)+(c->blend==EXR_BLEND_NORMAL ? 1 : c->blend<EXR_BLEND_HUE ? 24 : 64);
   if(!exr_vector_work(&c->work,4+(bottom-top)*(width*(4+cost)+32))) return 0;
+  /* Horizontal coverage may vary, including fractional edges. Only
+     postpone replication when the vertical coverage is exactly one
+     and the existing rows are known to agree, including unpainted x. */
+  int repeat_inks=!preview && s->isolated && !s->knockout && c->layer_depth &&
+    !c->layers[c->layer_depth-1].composite && box[1]<=0 && box[3]>=b->height &&
+    (!s->right || s->repeated_ink_rows);
+  if(repeat_inks) bottom=1;
+  else expand_ink_rows(c);
   double first=fmin(box[2],left+1)-fmax(box[0],left);
   double last=fmin(box[2],right)-fmax(box[0],right-1);
   for(int y=top,end;y<bottom;y=end) {
@@ -243,6 +266,7 @@ static int repeat_rectangle(exr_canvas *c,const exr_vector_polyline *path,uint32
     }
     if(plane && end>y+1 && s->bottom<(unsigned)end) s->bottom=(unsigned)end;
   }
+  if(repeat_inks && s->right) { s->repeated_ink_rows=1;s->bottom=b->height; }
   return 1;
 }
 static exr_status fill(exr_canvas *c,const exr_vector_polyline *path,exr_fill_rule rule,uint32_t color,
@@ -252,7 +276,7 @@ static exr_status fill(exr_canvas *c,const exr_vector_polyline *path,exr_fill_ru
   if(status!=EXR_OK) return status;
   mark_path(c,path);
   exr_solid_clip cs;
-  exr_composite_state *state=masked_state(c);
+  exr_composite_state *state=paint_state(c);
   /* Convert the exact byte-quantized RGB used by exr_pixel_object once
      per solid path. Edge coverage affects opacity, never the source ink. */
   double converted[4];
@@ -262,9 +286,11 @@ static exr_status fill(exr_canvas *c,const exr_vector_polyline *path,exr_fill_ru
     exr_device_cmyk_from_rgb(c->cmyk_profile,rgb,converted);
     inks=converted;
   }
-  if(count!=4 || !repeat_rectangle(c,path,color,inks,state))
+  if(count!=4 || !repeat_rectangle(c,path,color,inks,state)) {
+    expand_ink_rows(c);
     status=exr_vector_fill_blend_ex(&c->bitmap,edges,count,rule,color,inks,(color&255)/255.,c->clip,
       c->blend,state,&c->vector_scratch,NULL,solid_clip_info(c->clip,&cs),&c->work,&c->control,e);
+  }
   if(edges!=small) free(edges);
   return status;
 }
@@ -2491,6 +2517,7 @@ exr_status exr_canvas_begin_group(exr_canvas *c,double opacity,exr_blend_mode mo
   if(!pixels || (needs_state && (!state || (preview && !state->pixels) || (cmyk && !state->cmyk_pixels) || (track_shape && !state->shape)))) {
     free(pixels);composite_free(state);free(layer.pending_groups);return finish(c,exr_fail(e,EXR_MEMORY,"Group working buffer allocation failed"),e);
   }
+  expand_ink_rows(c);
   next=c->bitmap;next.channels=4;next.width=(uint32_t)region_width;next.height=(uint32_t)region_height;next.stride=(uint32_t)(region_width*4);next.pixels=pixels;
   if(state) {
     state->cmyk_profile=c->cmyk_profile;

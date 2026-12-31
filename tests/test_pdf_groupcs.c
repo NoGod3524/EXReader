@@ -184,6 +184,55 @@ static void repeated_ink_rows(void) {
     exr_canvas_free(c);
   }
 }
+static int keep_painting(void *context) { (void)context;return 0; }
+static void repeated_ink_planes(void) {
+  /* Compare private page rendering with the row-by-row path used when
+     a caller requests cancellation checks. Start with fractional-width
+     vertical strips, then make the rows diverge in different ways. */
+  static const char *tail[]={"","1 0 0 0 k 3 2 11 8 re f","0 1 0 0 k 1 1 m 15 7 l 4 11 l h f",
+    "1 0 0 0 k 0 1 0 0 K 3 2 10 8 re B","/Child Do","","/Child Do"};
+  for(unsigned i=0;i<sizeof(tail)/sizeof(tail[0]);i++) {
+    char pdf[4096],paint[384];size_t used=0,offset[7],xref;
+    const char *page=i==5 ? "1.125 .75 13.75 14.25 re W n /F Do" : "/F Do";
+    const char *child="0 1 0 0 k 0 2 16 8 re f";
+    int count=snprintf(paint,sizeof(paint),"/A gs 1 1 0 1 k .25 0 10.5 16 re f 0 0 0 0 k 3.5 0 12.5 16 re f %s",tail[i]);
+    CHECK(count>0 && (size_t)count<sizeof(paint));
+#define PUT(...) do { int n=snprintf(pdf+used,sizeof(pdf)-used,__VA_ARGS__); \
+    CHECK(n>0 && (size_t)n<sizeof(pdf)-used);used+=(size_t)n; } while(0)
+    PUT("%%PDF-1.7\n");
+    offset[1]=used;PUT("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    offset[2]=used;PUT("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
+    offset[3]=used;PUT("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 16 16] /Contents 4 0 R "
+      "/Resources << /XObject << /F 5 0 R >> >> >>\nendobj\n");
+    offset[4]=used;PUT("4 0 obj\n<< /Length %zu >>\nstream\n%s\nendstream\nendobj\n",strlen(page),page);
+    offset[5]=used;PUT("5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 16 16] "
+      "/Group << /S /Transparency /I true /CS /DeviceCMYK /K %s >> /Resources << /ExtGState << /A << /ca .5 >> >> "
+      "/XObject << /Child 6 0 R >> >> /Length %zu >>\nstream\n%s\nendstream\nendobj\n",i==6?"true":"false",strlen(paint),paint);
+    offset[6]=used;PUT("6 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 16 16] "
+      "/Group << /S /Transparency /I %s /CS /DeviceCMYK >> /Length %zu >>\nstream\n%s\nendstream\nendobj\n",
+      i==6?"true":"false",strlen(child),child);
+    xref=used;PUT("xref\n0 7\n0000000000 65535 f \n");
+    for(unsigned j=1;j<=6;j++) PUT("%010zu 00000 n \n",offset[j]);
+    PUT("trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n",xref);
+#undef PUT
+    exr_fixed_document *d=NULL;exr_fixed_render_options options={0};exr_bitmap a={0},b={0};
+    OK(exr_fixed_open_memory(EXR_PDF,pdf,used,NULL,&d,&error));options.channels=4;
+    OK(exr_fixed_render_ex(d,0,2,&options,&a,&error));
+    options.control.cancelled=keep_painting;
+    OK(exr_fixed_render_ex(d,0,2,&options,&b,&error));
+    CHECK(a.width==32 && a.height==32 && b.width==a.width && b.height==a.height);
+    CHECK(a.pixels[16*a.stride+16*4+3]>0);
+    for(unsigned y=0;y<a.height;y++) CHECK(!memcmp(a.pixels+y*a.stride,b.pixels+y*b.stride,a.width*4));
+    exr_bitmap_free(&a);exr_bitmap_free(&b);
+    if(!i) {
+      options.control.cancelled=NULL;options.layer_budget=32*32*28-1;
+      CHECK(exr_fixed_render_ex(d,0,2,&options,&a,&error)==EXR_LIMIT && !a.pixels);
+      options.layer_budget=0;options.work_budget=32*32*30;
+      CHECK(exr_fixed_render_ex(d,0,2,&options,&a,&error)==EXR_LIMIT && !a.pixels);
+    }
+    exr_fixed_free(d);
+  }
+}
 static int cancel_mask(void *context) { (void)context;return 1; }
 static void cmyk_soft_masks(void) {
   /* Two translucent ink sources must blend in CMYK before conversion. The
@@ -266,7 +315,7 @@ static void cmyk_soft_masks(void) {
 int main(int argc,char **argv) {
   exr_bitmap page; const unsigned char *p;
   CHECK(argc==2); directory=argv[1];
-  group_flags();mixed_groups();rejected_groups();canvas_boundaries();repeated_ink_rows();cmyk_soft_masks();
+  group_flags();mixed_groups();rejected_groups();canvas_boundaries();repeated_ink_rows();repeated_ink_planes();cmyk_soft_masks();
   page=render("groupgray.pdf");
   p=page.pixels+8*page.stride+8*4;
   CHECK(p[0]==p[1] && p[1]==p[2]);          /* grey, not red */

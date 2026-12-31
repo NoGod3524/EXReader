@@ -33,6 +33,7 @@ typedef struct exr_composite_state {
   uint32_t left,top,right,bottom;unsigned depth;unsigned knockout,isolated,gray;
   unsigned alpha_flags;
   unsigned backdrop_transparent; /* Non-isolated child of an isolated knockout. */
+  unsigned repeated_ink_rows; /* Private isolated CMYK plane currently represented by row zero. */
   /* Working buffers may cover only a sub-rectangle of the canvas. */
   int origin_x,origin_y;
   /* Graphics-state soft mask: one byte per page pixel, 255 = fully visible. */
