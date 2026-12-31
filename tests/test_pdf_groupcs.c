@@ -144,6 +144,46 @@ static void canvas_boundaries(void) {
     CHECK(exr_canvas_end_layer(c,0,&error)!=EXR_OK);CHECK(!exr_canvas_bitmap(c));exr_canvas_free(c);
   }
 }
+/* A varied reference row repeats the four backdrops above it. Compare
+   against those flat rows after the same translucent inks are applied.
+   The last row changes ink only at the right edge. */
+static void repeated_ink_rows(void) {
+  static const unsigned char bg[4][4]={{241,220,210,255},{44,91,123,95},{44,91,123,222},{0,0,0,0}};
+  const double rich[4]={.75,.6,.4,.8},white[4]={0},black[4]={0,0,0,1};
+  for(unsigned trial=0;trial<3;trial++) {
+    exr_path_segment box[5]={{.verb=EXR_PATH_MOVE,.points={{0,0}}},
+      {.verb=EXR_PATH_LINE,.points={{19,0}}},{.verb=EXR_PATH_LINE,.points={{19,6}}},
+      {.verb=EXR_PATH_LINE,.points={{0,6}}},{.verb=EXR_PATH_CLOSE}};
+    exr_canvas_config cfg={0};exr_canvas *c=NULL;exr_draw_style style=exr_draw_style_defaults();
+    cfg.width=19;cfg.height=6;cfg.channels=4;
+    OK(exr_canvas_create(&cfg,&c,&error));
+    const exr_bitmap *b=exr_canvas_bitmap(c);CHECK(b);
+    for(unsigned y=0;y<6;y++) for(unsigned x=0;x<19;x++)
+      memcpy(b->pixels+y*b->stride+x*4,bg[y<4 ? y : y==4 ? x%4 : 2],4);
+    if(trial==2) {
+      box[1].points[0].x=box[2].points[0].x=18.5;
+      OK(exr_canvas_clip(c,box,5,NULL,EXR_FILL_NONZERO,&error));
+      box[1].points[0].x=box[2].points[0].x=19;
+    }
+    OK(exr_canvas_begin_group(c,.625,trial==1 ? EXR_BLEND_MULTIPLY : EXR_BLEND_NORMAL,
+      EXR_GROUP_ISOLATED|EXR_GROUP_CMYK,&error));
+    style.fill=0x00000080;OK(exr_canvas_path_cmyk(c,box,5,NULL,&style,rich,rich,&error));
+    style.fill=0xffffff80;OK(exr_canvas_path_cmyk(c,box,5,NULL,&style,white,white,&error));
+    box[0].points[0].x=box[3].points[0].x=18;box[0].points[0].y=box[1].points[0].y=4;
+    style.fill=0x000000ff;OK(exr_canvas_path_cmyk(c,box,5,NULL,&style,black,black,&error));
+    OK(exr_canvas_end_layer(c,1,&error));b=exr_canvas_bitmap(c);CHECK(b);
+    const unsigned char *mixed=b->pixels+4*b->stride,*edge=mixed+b->stride;
+    for(unsigned x=0;x<18;x++) {
+      for(unsigned y=0;y<4;y++) CHECK(!memcmp(b->pixels+y*b->stride+4*x,mixed+4*y,4));
+      CHECK(!memcmp(mixed+4*x,mixed+4*(x%4),4));
+      CHECK(!memcmp(edge+4*x,mixed+4*2,4));
+    }
+    CHECK(!memcmp(edge+4*18,mixed+4*18,4));
+    CHECK(memcmp(edge+4*18,edge+4*17,4));
+    if(trial==2) CHECK(memcmp(b->pixels+4*18,b->pixels+4*17,4));
+    exr_canvas_free(c);
+  }
+}
 static int cancel_mask(void *context) { (void)context;return 1; }
 static void cmyk_soft_masks(void) {
   /* Two translucent ink sources must blend in CMYK before conversion. The
@@ -226,7 +266,7 @@ static void cmyk_soft_masks(void) {
 int main(int argc,char **argv) {
   exr_bitmap page; const unsigned char *p;
   CHECK(argc==2); directory=argv[1];
-  group_flags();mixed_groups();rejected_groups();canvas_boundaries();cmyk_soft_masks();
+  group_flags();mixed_groups();rejected_groups();canvas_boundaries();repeated_ink_rows();cmyk_soft_masks();
   page=render("groupgray.pdf");
   p=page.pixels+8*page.stride+8*4;
   CHECK(p[0]==p[1] && p[1]==p[2]);          /* grey, not red */

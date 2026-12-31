@@ -693,14 +693,30 @@ static exr_status frame_cmyk(exr_bitmap *target,const exr_bitmap *source,double 
   size_t y,x,left=source_state->left,top=source_state->top,right=source_state->right,bottom=source_state->bottom;
   unsigned cost=mode==EXR_BLEND_NORMAL ? 1 : mode<EXR_BLEND_HUE ? 24 : 64;
   int dst_cmyk=target_state && target_state->cmyk_pixels;
+  size_t width=right>left ? right-left : 0;
+  int scan=!target_state && target->channels==4 && source_state->isolated && !source_state->shape && width>=8;
   double last_ink[4]={0},rgb[3]={0};int cached=0;
   if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
   for(y=top;y<bottom;y++) {
     size_t ty=y+(size_t)origin_y;
     const unsigned char *clip_row=exr_clip_row(clip,ty);
     if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
-    if(!exr_vector_work(work,(right>left ? right-left : 0)*(size_t)(cost+64))) return exr_fail(e,EXR_LIMIT,"Layer composite work budget exceeded");
-    for(x=left;x<right;x++) {
+    if(!exr_vector_work(work,width*(size_t)(cost+64))) return exr_fail(e,EXR_LIMIT,"Layer composite work budget exceeded");
+    /* Equal isolated inks, clip coverage and plain RGBA backdrops give
+       identical output, including translucent groups. Compare adjacent
+       pixels in bulk before changing the destination. The first pixel
+       still takes the ordinary ICC and compositing path. */
+    unsigned char *repeat=NULL;
+    if(scan) {
+      size_t tx=left+(size_t)origin_x,n=width-1;
+      const float *q=source_state->cmyk_pixels+(y*source->width+left)*6;
+      unsigned char *dst=target->pixels+ty*target->stride+tx*4;
+      if(!memcmp(q,q+6,6*sizeof(float)) && !memcmp(dst,dst+4,n*4) &&
+         (!clip_row || !memcmp(clip_row+tx,clip_row+tx+1,n)) &&
+         !memcmp(q+6,q+12,(n-1)*6*sizeof(float))) repeat=dst;
+    }
+    size_t stop=repeat ? left+1 : right;
+    for(x=left;x<stop;x++) {
       size_t tx=x+(size_t)origin_x;
       const float *q=source_state->cmyk_pixels+((size_t)y*source->width+x)*6;
       double covered=clip_row ? clip_row[tx]/255. : 1,base_alpha,alpha,src[4],back[5],out[5],obj;
@@ -767,7 +783,7 @@ static exr_status frame_cmyk(exr_bitmap *target,const exr_bitmap *source,double 
           for(k=0;k<3;k++) dst[k]=unit_byte(rgb[k]);
           dst[3]=255;
           if(source_state->isolated && !clip_row && !source_state->shape) {
-            while(x+1<right && !memcmp(q,q+6,5*sizeof(float))) {
+            while(x+1<stop && !memcmp(q,q+6,5*sizeof(float))) {
               memcpy(dst+4,dst,4);dst+=4;q+=6;x++;
             }
           }
@@ -785,6 +801,10 @@ static exr_status frame_cmyk(exr_bitmap *target,const exr_bitmap *source,double 
           write_rgba(target,target_state,tx,ty,out,alpha,covered*shape);
         }
       }
+    }
+    if(repeat) {
+      uint32_t pixel;memcpy(&pixel,repeat,4);
+      for(size_t i=1;i<width;i++) memcpy(repeat+4*i,&pixel,4);
     }
   }
   return EXR_OK;
