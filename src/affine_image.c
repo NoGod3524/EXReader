@@ -772,14 +772,18 @@ static inline void axis_flat_blend_run(exr_bitmap *target,int y,int start,int en
     else { exr_pixel(target,k,y,rgba,255); last_dst=cur; memcpy(&last_out,d,4); }
   }
 }
-static int has_flat_footprints(const exr_bitmap *source) {
-  /* A few adjacent pairs keep continuously varying images on the regular path. */
+static int has_flat_footprints(const exr_bitmap *source,double step) {
+  /* Quantised gradients often have equal neighbours but too few long runs
+     to justify a run search over the separable filter. Probe the support
+     of four output pixels (3.5 steps between the outer subpixel taps)
+     on two rows. With step <= 2 the probe spans at most eight texels. */
   unsigned matches=0;
   if(source->width<128 || source->height<128) return 0;
+  size_t span=4*(size_t)ceil(3.5*step);
   for(unsigned i=1;i<=4;i++) {
     unsigned x=source->width*i/5,y=source->height*i/5;
     const unsigned char *p=source->pixels+(size_t)y*source->stride+(size_t)x*4;
-    if(p[3]==255 && !memcmp(p,p+4,4) && !memcmp(p,p+source->stride,4)) matches++;
+    if(p[3]==255 && !memcmp(p,p+4,span ? span : 4) && !memcmp(p,p+source->stride,span+4)) matches++;
   }
   return matches>=2;
 }
@@ -968,11 +972,12 @@ static int axis_paint(exr_bitmap *target,const exr_bitmap *source,const exr_vect
   /* Equal opaque texels resolve to their bytes at any scale. Up to two texels
      per pixel the footprint check stays short; taller footprints fall back
      per row in axis_flat_row_paint. */
+  int separable=!mt && source->channels==4 && alpha==1 && width>=128 &&
+    fegetround()==FE_TONEAREST && _MM_GET_ROUNDING_MODE()==_MM_ROUND_NEAREST;
   int flat=alpha==1 && inv[0]>0 && inv[0]*source->width<=2 && fabs(inv[3])*source->height<=2 &&
     (!mt || (mask_mode==1 && !mask.interpolate && mt->bitmap.width==source->width && mt->bitmap.height==source->height)) &&
-    has_flat_footprints(source) && fegetround()==FE_TONEAREST;
-  int separable=!flat && !mt && source->channels==4 && alpha==1 && width>=128 &&
-    fegetround()==FE_TONEAREST && _MM_GET_ROUNDING_MODE()==_MM_ROUND_NEAREST;
+    has_flat_footprints(source,separable ? inv[0]*source->width : 0) && fegetround()==FE_TONEAREST;
+  if(flat) separable=0;
   /* X taps are invariant across scanlines. Preserve the original double
      fractions for the rounding guard and for partial coverage. */
   float *horizontal=separable ? malloc(width*4*sizeof(float)) : NULL;

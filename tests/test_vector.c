@@ -1017,6 +1017,44 @@ static void unit_image_equivalence(void) {
     CHECK(exr_vector_image(&actual,&input,m,1,1,NULL,&u,NULL,&error)==EXR_LIMIT);
   }
 }
+/* A nearest opaque alpha mask is an identity. It keeps the reference on
+   the original four-sample path, adding 12 work units to the image's 24.
+   Short plateaus in a low-contrast gradient and wide bands should both
+   match it, including at half-byte ties and partially covered edges. */
+static void interpolated_runs(void) {
+  enum { SW=320,SH=160,S=SW*4+3,W=164,H=84,D=W*4+5 };
+  static unsigned char src[SH*S+1],a[H*D+1],b[sizeof(a)],mask[W*H];
+  unsigned char opaque[]={255,255,255,255};
+  exr_vector_texture unit={.bitmap={1,1,4,opaque,4}};
+  exr_vector_texture image={.bitmap={SW,SH,S,src+1,4},.interpolate=1},ref=image;
+  exr_bitmap actual={W,H,D,a+1,4},reference={W,H,D,b+1,4},clip={W,H,W,mask,1};
+  ref.mask=&unit;ref.mask_mode=2;
+  for(size_t i=0;i<sizeof(mask);i++) mask[i]=i%9 ? 255 : (unsigned char)(i%251);
+  for(unsigned trial=0;trial<32;trial++) {
+    unsigned run=trial&8 ? 32 : 4;
+    for(unsigned y=0;y<SH;y++) for(unsigned x=0;x<SW;x++) {
+      unsigned char *p=image.bitmap.pixels+y*S+x*4;
+      unsigned u=(x+1)/run,v=(y+1)/run;
+      p[0]=(unsigned char)(120+u%4);p[1]=(unsigned char)(94+v%5);
+      p[2]=(unsigned char)(180+(u^v)%7);p[3]=255;
+    }
+    /* A translucent texel partway through a row forces a lossless retry. */
+    if(trial&4) image.bitmap.pixels[81*S+155*4+3]=117;
+    double m[6]={trial&1 ? 161.5 : 160,0,0,trial&2 ? -80 : 80,
+                 trial&1 ? .375 : 2,trial&2 ? 82.125 : 2};
+    const exr_bitmap *coverage=trial&16 ? &clip : NULL;
+    for(unsigned pass=0;pass<3;pass++) {
+      unsigned ca=0,cb=0;exr_control ac={.cancelled=cancel,.context=&ca},bc={.cancelled=cancel,.context=&cb};
+      exr_raster_work u={0},v={0};
+      exr_status expected=pass==0 ? EXR_OK : pass==1 ? EXR_LIMIT : EXR_CANCELLED;
+      if(pass==1) { u.limit=24*W*55;v.limit=36*W*55; }
+      for(size_t i=0;i<sizeof(a);i++) a[i]=b[i]=(unsigned char)(31*i+trial);
+      CHECK(exr_vector_texture_paint(&actual,&image,m,1,coverage,&u,pass==2 ? &ac : NULL,&error)==expected);
+      CHECK(exr_vector_texture_paint(&reference,&ref,m,1,coverage,&v,pass==2 ? &bc : NULL,&error)==expected);
+      CHECK(3*u.used==2*v.used && ca==cb && !memcmp(a,b,sizeof(a)));
+    }
+  }
+}
 /* A white clip disables row copying. A cancellation callback also forces
    the general four-tap sampler for paired masks. Use different backgrounds
    on every destination row to detect invalid copies of blended pixels. */
@@ -1648,7 +1686,7 @@ int main(void) {
   prepared_crossings_equivalence();
   softlight_fast_equivalence();span_state_equivalence();diagonal_group_budget();diagonal_groups();
   narrow_rows();segment_charges();compact_fill_edges();axis_fill_edges_differential();subdivision_boundaries();
-  composite_rows(); scanline_reference();unit_image_equivalence();quarter_turns();
+  composite_rows(); scanline_reference();unit_image_equivalence();quarter_turns();interpolated_runs();
   exr_vector_edge edges[8]; exr_bitmap gray=bitmap(1,255),rgba=bitmap(4,0),clip=bitmap(1,255); size_t i;exr_raster_work work={0}; unsigned x,y;
   curves(); strokes(); dashes(); mask_fill_equivalence(); compound_spans(); stable_clip_rows(); rectangle_fill_equivalence(); rectangle_area(); rectangle(edges,1,1,5,5,0); OK(exr_vector_fill(&gray,edges,4,EXR_VECTOR_NONZERO,0x000000ff,NULL,&work,NULL,&error)); CHECK(work.used>0);
   for(y=0;y<8;y++) for(x=0;x<8;x++) CHECK(pixel(&gray,x,y,0)==(x>=1 && x<5 && y>=1 && y<5 ? 0 : 255));
