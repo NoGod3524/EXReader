@@ -3554,6 +3554,9 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
         let clip_flag = matches!(tr, 4..=7);
         let draw_flags =
             (if fill_flag { DRAW_FILL } else { 0 }) | (if stroke_flag { DRAW_STROKE } else { 0 });
+        // Hidden text, such as the recognized words of a scan, only moves
+        // the text matrix. It needs advances, but no outlines.
+        let visible = clip_flag || (draw_flags != 0 && self.oc_hidden == 0);
 
         // Build a synthetic mini content stream for hayro-interpret to lay out and
         // extract glyph outlines with full TrueType/OpenType/Type1/CFF/CID/CMap/fallback support.
@@ -3637,6 +3640,7 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
         let mut collector = GlyphOutlineCollector {
             outlines,
             true_type: self.embedded_true_type(font_dict, font_id)?,
+            advances_only: !visible,
             ..Default::default()
         };
         hayro_interpret::interpret(
@@ -3650,7 +3654,9 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
             let metrics = self.vertical_metrics(font_dict, font_id)?;
             glyph_metrics::fit_vertical(font_dict, &metrics, &mut collector, self.env.control)?;
         }
-        let substitute = if let Some((bytes, index)) = carrier {
+        let substitute = if !visible {
+            false
+        } else if let Some((bytes, index)) = carrier {
             glyph_metrics::fit_host_cids(
                 bytes.as_ref().as_ref(),
                 index,
@@ -3670,10 +3676,7 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
             self.state.text.clip_union_open = true;
         }
 
-        if draw_flags == 0 && !clip_flag {
-            return Ok(());
-        }
-        if self.oc_hidden > 0 && !clip_flag {
+        if !visible {
             return Ok(());
         }
 
@@ -4145,6 +4148,7 @@ struct GlyphOutlineCollector {
     vertical: bool,
     fractional: bool,
     outline_only: bool,
+    advances_only: bool,
 }
 
 impl<'a> HayroDevice<'a> for GlyphOutlineCollector {
@@ -4163,7 +4167,9 @@ impl<'a> HayroDevice<'a> for GlyphOutlineCollector {
                 if let (Some(width), Some(tt)) = (&mut advance, &self.true_type) {
                     *width = tt.exact_width(g.char_code(), *width);
                 }
-                let (outline, overlap) = if let Some(tt) = &self.true_type
+                let (outline, overlap) = if self.advances_only {
+                    (BezPath::new(), false)
+                } else if let Some(tt) = &self.true_type
                     && !self.vertical
                 {
                     let width = if tt.simple_widths.is_some() {
