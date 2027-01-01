@@ -14,7 +14,7 @@ Windows x64 安装 Python 3.10 或更高版本以及 Chrome 或 Edge 后，双�
 2. 选择 **Native DLL** 或 **WebAssembly**，点击 **Race EXReader vs pdf.js**。
 3. 同步翻页，打开 **Pixel-diff overlay** 查看逐像素差异。WASM 模式下点击 **Extract page text** 可读取当前页的文字。
 
-原生模式把文件字节发往本机回环地址，由独立 Python 进程通过 ctypes 调用 DLL。WASM 模式在浏览器里处理文件。引擎的内存输入上限为 128 MiB，最多 10,000 页，位图高度最多为 16,384 像素。工作台会显示各引擎的错误，原生或 WASM 任务超出两分钟后会终止。其他系统可用自己的共享库启动服务。[启动与构建](../SHOWCASE_REPORT.md)
+原生模式把文件字节发往本机回环地址，由独立 Python 进程通过 ctypes 调用 DLL。WASM 模式在浏览器里处理文件。引擎的内存输入上限为 128 MiB，最多 10,000 页，位图高度最多为 16,384 像素。工作台会显示各引擎的错误，原生或 WASM 任务超出两分钟后会终止。其他系统可用自己的共享库启动服务。[启动与构建](reports/SHOWCASE_REPORT.md)
 
 ~~~sh
 python showcase/server.py --open --port 0 --library /path/to/libexreader.so
@@ -35,7 +35,7 @@ Python 示例默认加载随附的 Windows DLL，第二个参数可以指定其�
 
 在 Intel Core Ultra 7 256V 上，以 640 像素宽度渲染 NIST 技术文档全部 36 页，原生 DLL 用时 **429.7 ms**，浏览器中的 pdf.js 用时 **957.6 ms**。按四次运行的中位数计算，EXReader 在这份文档上的全稿渲染加速为 **2.23 倍**。[逐次实测记录](../showcase/evidence/head-to-head.json)
 
-两边从同一份内存数据开始，以相同目标宽度依次渲染全部页面。打开、首页渲染、全稿渲染分别计时。倍数是 pdf.js 的全稿耗时除以 EXReader 的耗时，小于 1 表示该次运行中 pdf.js 更快。原生内存记录 Python 与 DLL 所在进程的峰值工作集，浏览器内存按间隔采样整个专用浏览器进程树。JSON 保留逐页用时、画布尺寸、输入和首页图像的哈希。此前原生优化的前后对照单独绘图。[实测报告](../SHOWCASE_REPORT.md) · [原始数据](../showcase/evidence/head-to-head.json) · [原生优化数据](validation/audit-perf-20261210.json)
+两边从同一份内存数据开始，以相同目标宽度依次渲染全部页面。打开、首页渲染、全稿渲染分别计时。倍数是 pdf.js 的全稿耗时除以 EXReader 的耗时，小于 1 表示该次运行中 pdf.js 更快。原生内存记录 Python 与 DLL 所在进程的峰值工作集，浏览器内存按间隔采样整个专用浏览器进程树。JSON 保留逐页用时、画布尺寸、输入和首页图像的哈希。此前原生优化的前后对照单独绘图。[实测报告](reports/SHOWCASE_REPORT.md) · [原始数据](../showcase/evidence/head-to-head.json) · [原生优化数据](validation/audit-perf-20261210.json)
 
 ## 格式与边界
 

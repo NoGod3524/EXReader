@@ -58,4 +58,4 @@ this module. Product mapping is a later root-owned transaction.
 
 The package is exercised by `tests/reader_batch_import` and
 `.github/workflows/reader-batch-import.yml` on Windows, Linux and macOS.
-See `docs/READER-BATCH-IMPORT.md`.
+See `docs/reader/READER-BATCH-IMPORT.md`.

@@ -22,7 +22,7 @@ Yinuo Xu
 
 **How does it compare with pdf.js on speed?**
 
-The report gives open time, first-page time and full-deck time for each document. Each pair gets a fresh browser, engine order alternates, and a deck includes every page once. Native goes through the exported DLL functions via ctypes. pdf.js uses its browser worker and Canvas 2D. Data transfer for previews and pixel analysis happen after rendering. A smaller ratio than one means pdf.js finished sooner. [Measurements and environment](../SHOWCASE_REPORT.md) · [Raw samples](../showcase/evidence/head-to-head.json)
+The report gives open time, first-page time and full-deck time for each document. Each pair gets a fresh browser, engine order alternates, and a deck includes every page once. Native goes through the exported DLL functions via ctypes. pdf.js uses its browser worker and Canvas 2D. Data transfer for previews and pixel analysis happen after rendering. A smaller ratio than one means pdf.js finished sooner. [Measurements and environment](reports/SHOWCASE_REPORT.md) · [Raw samples](../showcase/evidence/head-to-head.json)
 
 **What about the 62× figure in the native audit?**
 

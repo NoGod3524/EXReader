@@ -57,8 +57,6 @@ line whitespace and page-edge whitespace only. Every changed page is listed
 with text hashes; complete unified text diffs stay in the output folder.
 Unavailable tools produce SKIP; conversion errors produce ERROR.
 
-Full local reports (including failing XML and source text contexts) stay under
-ignored `build/`. Committed evidence removes those XML contexts and contains only
-counts, hashes and statuses. `tests/docx/evidence/profile.txt` retains full XML for
-a controlled, nonprivate EXReader export. Existing product failures are reported
-as failures; this task changes no product implementation or existing assertions.
+Keep full local reports under the ignored `build/` directory. Share only counts,
+hashes and statuses for private documents. The [W3 verification results](https://github.com/NoGod3524/EXReader/blob/51116ec0df2694d3a37524803980bd1b4d1e7711/tests/docx/RESULTS.md)
+include a controlled sample and the XML behind its failed checks.

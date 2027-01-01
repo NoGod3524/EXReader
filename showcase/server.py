@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 import webbrowser
 from zipfile import ZipFile
 
-from assets import BENCH, FORM, GUIDES, LAB, SAMPLES, WASM
+from assets import BENCH, FORM, GUIDES, LAB, REPORT_ALIASES, SAMPLES, WASM
 from memory import Peak
 
 HERE = Path(__file__).resolve().parent
@@ -119,6 +119,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local_host():
             return self.obj({"error": "Loopback host required"}, 403)
         key = urlsplit(self.path).path.removeprefix("/")
+        key = REPORT_ALIASES.get(key, key)
         if key in ("", "showcase/", "lab"):
             self.send_response(302)
             self.send_header("Location", "/showcase/landing.html" if not key else "/showcase/index.html")

@@ -4,9 +4,9 @@
 
 **EXReader 是一款轻量、跨平台的 C11 文档引擎，采用 MIT 许可，可用于原生和 WebAssembly 应用。** 它可以把 PDF 渲染成 RGBA 图像，在图上叠加可选文字，或根据窗口大小为 EPUB 分页。
 
-[EXReader 2.0 apps (中文)](docs/EXREADER-2.md) · [Candidate review](PRODUCTION_READINESS_REPORT.md) · [Offline install checks](docs/RELEASE_READINESS.md) · [New PDF corpus](docs/validation/INDEPENDENT_ENGINE_BENCHMARK.md) · [Integration feedback](CONTRIBUTING.md)
+[Documentation](docs/README.md) · [EXReader 2.0 apps (中文)](docs/EXREADER-2.md) · [Candidate review](docs/reports/PRODUCTION_READINESS_REPORT.md) · [Offline install checks](docs/RELEASE_READINESS.md) · [New PDF corpus](docs/validation/INDEPENDENT_ENGINE_BENCHMARK.md) · [Integration feedback](CONTRIBUTING.md)
 
-[EXReader 2.0 客户端上手指南](docs/EXREADER-2.md) · [候选版本评审](PRODUCTION_READINESS_REPORT.md) · [离线安装验证](docs/RELEASE_READINESS.md) · [新增 PDF 测试集](docs/validation/INDEPENDENT_ENGINE_BENCHMARK.md) · [接入反馈](CONTRIBUTING.md)
+[项目目录与文档](docs/README.md) · [EXReader 2.0 客户端上手指南](docs/EXREADER-2.md) · [候选版本评审](docs/reports/PRODUCTION_READINESS_REPORT.md) · [离线安装验证](docs/RELEASE_READINESS.md) · [新增 PDF 测试集](docs/validation/INDEPENDENT_ENGINE_BENCHMARK.md) · [接入反馈](CONTRIBUTING.md)
 
 On the Windows candidate, 1,649 of 2,000 new PDFs rendered every page. Test your own documents and keep a fallback, especially for engineering drawings and textbooks. Earlier performance tables below describe their original builds and samples.
 
@@ -71,13 +71,13 @@ Timing starts after imports and initialization. PDF.js includes page acquisition
 
 导入和初始化后开始计时。PDF.js 的计时包含获取页面和用 `@napi-rs/canvas` 1.0.13 回读像素。峰值常驻内存（RSS）包含 Node 及其依赖库。浏览器实验室会在你的设备上重新测试整份文档。
 
-[Reproduce the Node study](wasm/README.md#reproduce-the-node-benchmark) · [Benchmark source](tools/pdf_web_bench.mjs) · [Earlier browser study on a different build](SHOWCASE_REPORT.md)
+[Reproduce the Node study](wasm/README.md#reproduce-the-node-benchmark) · [Benchmark source](tools/pdf_web_bench.mjs) · [Earlier browser study on a different build](docs/reports/SHOWCASE_REPORT.md)
 
-[复现 Node 测试](wasm/README.md#reproduce-the-node-benchmark) · [基准测试源码](tools/pdf_web_bench.mjs) · [其他构建的早期浏览器测试](SHOWCASE_REPORT.md)
+[复现 Node 测试](wasm/README.md#reproduce-the-node-benchmark) · [基准测试源码](tools/pdf_web_bench.mjs) · [其他构建的早期浏览器测试](docs/reports/SHOWCASE_REPORT.md)
 
-The table below records the earlier [parity build](https://github.com/NoGod3524/EXReader/blob/f9ec4f5a532eacf902a9b61d7b4d953c23f1e08c/PDFJS_PARITY_REPORT.md). The [follow-up](PDFJS_PARITY_REPORT.md#first-page-comparison) matched normalized text on all 40 pages, including 36 without text, and matched every pixel on 34. For the current module size and corpus checks, see [Web delivery](wasm/README.md#size-and-streaming-checks) and [EXReader and PDF.js](#exreader-and-pdfjs).
+The table below records the earlier [parity build](https://github.com/NoGod3524/EXReader/blob/f9ec4f5a532eacf902a9b61d7b4d953c23f1e08c/PDFJS_PARITY_REPORT.md). The [follow-up](docs/reports/PDFJS_PARITY_REPORT.md#first-page-comparison) matched normalized text on all 40 pages, including 36 without text, and matched every pixel on 34. For the current module size and corpus checks, see [Web delivery](wasm/README.md#size-and-streaming-checks) and [EXReader and PDF.js](#exreader-and-pdfjs).
 
-下表记录[早期对照构建](https://github.com/NoGod3524/EXReader/blob/f9ec4f5a532eacf902a9b61d7b4d953c23f1e08c/PDFJS_PARITY_REPORT.md)的结果。[后续复测](PDFJS_PARITY_REPORT.md#first-page-comparison)中，40 页的归一化文字全部一致，其中 36 页没有文字， 34 页逐像素一致。当前模块大小和测试集验证见 [Web 分发](wasm/README.md#size-and-streaming-checks)和 [EXReader 与 PDF.js 对比](#exreader-and-pdfjs)。
+下表记录[早期对照构建](https://github.com/NoGod3524/EXReader/blob/f9ec4f5a532eacf902a9b61d7b4d953c23f1e08c/PDFJS_PARITY_REPORT.md)的结果。[后续复测](docs/reports/PDFJS_PARITY_REPORT.md#first-page-comparison)中，40 页的归一化文字全部一致，其中 36 页没有文字， 34 页逐像素一致。当前模块大小和测试集验证见 [Web 分发](wasm/README.md#size-and-streaming-checks)和 [EXReader 与 PDF.js 对比](#exreader-and-pdfjs)。
 
 | Check<br>测试项 | Verified scope<br>已验证范围 |
 | --- | --- |
@@ -276,9 +276,9 @@ See the [SDK quickstart](tools/release/README.md) for shared libraries and minim
 
 共享库发布包与三平台最小接入命令见 [SDK 快速开始](tools/release/README.md)。
 
-The default branch is `main`. The pre-SDK archive `codex/framework` is closed to new commits. Follow the [progress ledger](docs/reader-total-progress/) and [PDF comparison report](PDFJS_PARITY_REPORT.md) for supporting evidence.
+The default branch is `main`. The pre-SDK archive `codex/framework` is closed to new commits. Follow the [progress ledger](docs/reader-total-progress/) and [PDF comparison report](docs/reports/PDFJS_PARITY_REPORT.md) for supporting evidence.
 
-默认分支为 `main`；`codex/framework` 为 SDK 化之前的归档历史，不再接受新提交。台账与证据入口见 [docs/reader-total-progress/](docs/reader-total-progress/) 与 [PDF 对照报告](PDFJS_PARITY_REPORT.md)。
+默认分支为 `main`；`codex/framework` 为 SDK 化之前的归档历史，不再接受新提交。台账与证据入口见 [docs/reader-total-progress/](docs/reader-total-progress/) 与 [PDF 对照报告](docs/reports/PDFJS_PARITY_REPORT.md)。
 
 EXReader is a **native C11 reading engine and embeddable SDK** for desktop and mobile apps. The current development version is **3.42.0**, with ABI epoch 1 and library schema 7. The MIT-licensed core builds as static components or a DLL, SO or dylib. C/C++, Swift and JNI hosts use its C interface.
 
@@ -460,9 +460,9 @@ The [full-page validation](tools/hell_corpus/wild/integration/README.md) covered
 | Text conversion<br>文字转换 | C exports TXT, HTML, FB2, RTF, EPUB and DOCX. Unicode and escaped text round-trip. Complex layout and images are omitted.<br>C 输出 TXT、HTML、FB2、RTF、EPUB、DOCX；覆盖 Unicode 与文本转义往返，不保留复杂排版和图片 |
 | Tools and optional modules<br>工具与可选模块 | `exreader-convert` converts text and preserves supported packaged resources. Separate tools cover legacy UI migration, OPDS 1/2 and Tesseract OCR. Full-fidelity conversion, end-to-end OCR text layers and host service integration remain open.<br>`exreader-convert` 提供轻量正文转换和声明范围的资源包 preserve；旧 UI 迁移、OPDS1/2、Tesseract OCR 分别提供独立工具或模块，完整高保真转换、OCR 文字层闭环及宿主服务接入仍待推进 |
 
-Text and fonts cover Unicode 17 graphemes, line breaking and bidi, Latin, CJK, Arabic, Hebrew and selected Indic and Southeast Asian scripts. The engine supports vertical writing, ruby, fallback and variable fonts. See [WP7](docs/WP7-SCRIPTS.md) for additional scripts and [WP8](docs/WP8-HANDOFF.md) for tested COLR v1 and SVG font subsets. CSS and script coverage remain incomplete.
+Text and fonts cover Unicode 17 graphemes, line breaking and bidi, Latin, CJK, Arabic, Hebrew and selected Indic and Southeast Asian scripts. The engine supports vertical writing, ruby, fallback and variable fonts. See [WP7](docs/WP7-SCRIPTS.md) for additional scripts and the tested subsets for [COLR v1](docs/WP8_COLR_V1.md) and [SVG fonts](docs/WP8_SVG_FONTS.md). CSS and script coverage remain incomplete.
 
-文字与字体覆盖 Unicode 17 字素/断行/双向分析、拉丁/中日韩/阿拉伯/希伯来及声明的 Indic/东南亚脚本，支持竖排、ruby、字体回退和可变字体。新增脚本见 [WP7](docs/WP7-SCRIPTS.md)，COLR v1 和 SVG 字体按 [WP8 声明子集](docs/WP8-HANDOFF.md) 验收；完整 CSS 和所有文字脚本仍有未覆盖项。
+文字与字体覆盖 Unicode 17 字素/断行/双向分析、拉丁/中日韩/阿拉伯/希伯来及声明的 Indic/东南亚脚本，支持竖排、ruby、字体回退和可变字体。新增脚本见 [WP7](docs/WP7-SCRIPTS.md)，彩色字体的已测范围见 [COLR v1](docs/WP8_COLR_V1.md) 和 [SVG 字体](docs/WP8_SVG_FONTS.md)；完整 CSS 和所有文字脚本仍有未覆盖项。
 
 PDF supports fixed-page rendering, text geometry, search and selection, standard password authentication, annotations, metadata and selected form edits. [Coverage](docs/SUPPORT_MATRIX.md) varies by colour, transparency group, image filter and edit type. Incremental updates preserve history and cannot remove sensitive data permanently. See [WP12A](docs/WP12A-FORMATS.md) and the [streaming notes](docs/WP12A-STREAMING.md) for additional CBZ images and streaming original files.
 

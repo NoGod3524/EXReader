@@ -129,7 +129,7 @@ async function checkLanding(page, base) {
   await checkMeasurements(page);
   // The earlier dataset retains the medians in the dated parity report.
   await page.selectOption("#dataset", "parity");
-  const report = await readFile("PDFJS_PARITY_REPORT.md", "utf8");
+  const report = await readFile("docs/reports/PDFJS_PARITY_REPORT.md", "utf8");
   const data = JSON.parse(await page.textContent("#parity"));
   const lines = report.split("\n");
   for (const key of ["atlas", "shs", "stream"]) {
@@ -362,6 +362,16 @@ export async function testShowcase(browser, origin) {
       }
     });
     const base = origin + "/build/pages-showcase/";
+    for (const name of ["PDFJS_PARITY_REPORT.md", "SHOWCASE_REPORT.md"]) {
+      const source = await readFile("docs/reports/" + name);
+      for (const site of [base, local.origin + "/"]) {
+        for (const path of [name, "docs/reports/" + name]) {
+          const response = await page.request.get(site + path);
+          assert.equal(response.status(), 200, site + path);
+          assert.deepEqual(await response.body(), source, site + path);
+        }
+      }
+    }
     await checkLanding(page, base);
     await checkReader(page);
     const bundled = (await readdir("build/pages-showcase/pdfjs/standard_fonts")).filter(s => /\.(ttf|pfb)$/.test(s));

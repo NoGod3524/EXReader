@@ -1,5 +1,7 @@
 # WP13 Windows native host
 
+[Evidence review](validation/wp13-windows-evidence-review.json) · [Worker ownership review](validation/wp13-windows-worker-review.json)
+
 Status: H8 default bounded EPUB adoption passed again on common host source
 `e25959e1285b5ebf9a4bf5b27c596d12702dc695`, run
 [39881691924](https://github.com/NoGod3524/EXReader/actions/runs/39881691924), attempt 1.

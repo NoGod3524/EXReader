@@ -106,7 +106,7 @@ R1分支 `codex/r1-reading-core` 从 S=`686ce2fe` 追加阅读 preset、安装�
 | 最终 SDK 基线 K2 与共同源码 S | K2=`d46ff370`；S=`686ce2fe6c3463ef1b917569677ee9933e22faa9`；12 组/35 上游作业与严格汇总 [39850404743](https://github.com/NoGod3524/EXReader/actions/runs/39850404743) 通过，44 上游工件有效 | A/B/C 已收口；产品整体、S 的 WP16 长测、真实语料和新性能预算尚未完成 |
 
 主要证据见 [冻结 SDK 记录](validation/2026-10-22-reliability-cloud.json)、
-[表格间距](WP5_BORDER_SPACING.md)、[AcroForm](WP9_ACROFORM.md)、[Apple 审计](WP13-APPLE-REVIEW.md)，
+[表格间距](WP5_BORDER_SPACING.md)、[AcroForm](engine/WP9_ACROFORM.md)、[Apple 审计](WP13-APPLE-REVIEW.md)，
 Android 与 OPDS 的独立验证见 [Android 审计](WP13-ANDROID-REVIEW.md)和 [OPDS](WP15-OPDS.md)。
 
 最新 A/B 固定交付、云端核对和 C 接续要求见 [A/B 到齐登记](https://github.com/NoGod3524/EXReader/blob/8c25d2f67c5846b548a2aafa0060f06036c1d364/docs/handoffs/2026-10-22-AB-delivered.md)。
@@ -133,7 +133,7 @@ Android 与 OPDS 的独立验证见 [Android 审计](WP13-ANDROID-REVIEW.md)和 
 | 许可证、版本与发布流程统一 | MIT主许可证、第三方材料、版本/ABI/schema及About已统一；默认分支门禁已启用，run39908781291原样核验并导出run39902467216的三平台六包、清单及SHA256SUMS | 尚未创建tag/Release；实际发布另行批准，见[R6记录](R6-READING-RELEASE.md) |
 
 相关入口：[兼容语料清单与缺口](COMPAT-CORPUS-PARALLEL.md)、[整本文档检查](CORPUS_VALIDATION.md)、
-[色彩差分](COLOR_MATRIX.md)、[性能记录](PERFORMANCE.md)、[可靠性交付](RELIABILITY-HANDOFF.md)、
+[色彩差分](engine/COLOR_MATRIX.md)、[性能记录](PERFORMANCE.md)、[可靠性交付](RELIABILITY-HANDOFF.md)、
 [第三方许可](../THIRD_PARTY_NOTICES.md)。历史失败、取消和原预期保留，不能删除困难样本或用事后预期提高通过率。
 
 ### GitHub About（已更新）
@@ -153,7 +153,7 @@ FAAD2 默认关闭，阅读 preset 也不链接它；只有显式 `EXR_ENABLE_AA
 | 包 | 独立职责 | 汇合依赖 |
 | --- | --- | --- |
 | [A：Android 修复](WP13-ANDROID-REVIEW.md) | 声明范围独立验收通过，交付 `31b36f30`；已纳入 S 并复验 | 已收口，支持边界保留 |
-| [B：AcroForm 语料](WP9_ACROFORM.md) | 独立文件出口通过，交付 `97e33452`；已纳入 S 并复验 | 已收口，可选编辑支持边界保留 |
+| [B：AcroForm 语料](engine/WP9_ACROFORM.md) | 独立文件出口通过，交付 `97e33452`；已纳入 S 并复验 | 已收口，可选编辑支持边界保留 |
 | [C：SDK 集成](PARALLEL-INTEGRATION.md) | 阶段一至四完成；K2、H、S 及 12 组/35 作业严格汇总均已登记 | 联合验收通过；完整发布制度和性能路线另行推进 |
 
 C 已合入固定交付，重验并冻结 K2=`d46ff370`，冻结非 OPDS 祖先 H=`d10fa590` 后完成 OPDS 合入。
