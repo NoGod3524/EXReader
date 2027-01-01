@@ -1593,7 +1593,7 @@ pub struct PdfCanvas<'a> {
     span_bytes: usize,
     spare: Vec<Vec<u8>>,
     stroke_masks: raster::StrokeMasks,
-    glyph_masks: raster::GlyphMasks,
+    pub(crate) glyph_masks: raster::GlyphMasks,
     layer_budget: usize,
     layer_bytes: usize,
     work: usize,

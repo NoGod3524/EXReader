@@ -86,6 +86,7 @@ pub(crate) struct InterpretOptions<'a> {
     pub native_reader: bool,
     pub tile: Option<ImageGrid>,
     pub settings: &'a InterpreterSettings,
+    pub font_checks: Option<&'a crate::render::FontChecks>,
     pub control: Option<&'a Control<'a>>,
 }
 
@@ -189,6 +190,7 @@ pub(crate) fn interpret_page(
         op_count: 0,
         control: options.control,
         font_checks: &mut font_checks,
+        known_checks: options.font_checks,
         vertical_metrics: HashMap::new(),
         host_hints: None,
         visiting_forms: HashSet::new(),
@@ -661,7 +663,9 @@ struct SharedEnv<'a, 'doc> {
     active_tile_bytes: usize,
     op_count: usize,
     control: Option<&'a Control<'a>>,
+    // Fonts of this page, then those of the whole document.
     font_checks: &'a mut HashMap<ObjectIdentifier, Result<()>>,
+    known_checks: Option<&'a crate::render::FontChecks>,
     vertical_metrics: HashMap<ObjectIdentifier, Arc<Metrics>>,
     host_hints: Option<glyph_metrics::HostHints>,
     visiting_forms: HashSet<ObjectIdentifier>,
@@ -3135,7 +3139,16 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
         {
             return cached.clone();
         }
-        let check = validate_font_dict(font_dict, self.env.native_reader);
+        let shared = font_id.zip(self.env.known_checks);
+        let check = if let Some(known) = shared.and_then(|(id, checks)| checks.get(id)) {
+            known
+        } else {
+            let check = validate_font_dict(font_dict, self.env.native_reader);
+            if let Some((id, checks)) = shared {
+                checks.insert(id, check.clone());
+            }
+            check
+        };
         if let Some(id) = font_id {
             self.env.font_checks.insert(id, check.clone());
         }

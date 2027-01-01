@@ -188,6 +188,7 @@ pub struct PdfDocument {
     decrypted_bytes: Option<Vec<u8>>,
     ocg: Mutex<OcgCache>,
     page_cache: Option<render::PageCache>,
+    fonts: render::SharedFonts,
     /// Pages whose content passed strict validation for text extraction.
     checked: Vec<OnceLock<()>>,
     native_reader: bool,
@@ -415,6 +416,7 @@ impl PdfDocument {
             decrypted_bytes,
             ocg: Mutex::new(OcgCache::default()),
             page_cache: None,
+            fonts: render::SharedFonts::default(),
         })
     }
 
@@ -648,6 +650,7 @@ impl PdfDocument {
                 .page_cache
                 .as_ref()
                 .map_or(0, render::PageCache::memory_size)
+            + self.fonts.memory_size()
             + self.raw_bytes.capacity()
             + self.decrypted_bytes.as_ref().map_or(0, Vec::capacity)
             + self.title.capacity()
@@ -688,6 +691,7 @@ impl PdfDocument {
                 native_reader: self.native_reader,
                 tile: None,
                 settings: &self.interpreter_settings,
+                font_checks: overlay.is_none().then_some(&self.fonts.checks),
                 control,
             },
         )
@@ -763,6 +767,8 @@ impl PdfDocument {
                 control,
                 // Overlay PDFs own separate xrefs and may reuse object IDs.
                 cache.filter(|_| overlay.is_none()),
+                &self.fonts,
+                overlay.is_none().then_some(&self.fonts.checks),
             )
         };
         if let Some(cache) = &self.page_cache {

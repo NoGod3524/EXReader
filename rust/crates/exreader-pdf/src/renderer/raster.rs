@@ -9,7 +9,8 @@
 //! upright embedded masks use signed cell areas. Other small glyphs use
 //! denser span sampling. Both methods keep the same phase across tile boundaries.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use exreader_core::error::{Error, Limits, Result};
 use exreader_core::scanlines::{self, RawEdge};
@@ -761,17 +762,65 @@ struct GlyphKey {
     sample: [u64; 2],
 }
 
+type GlyphPath = Arc<[PathEl]>;
+
 struct GlyphMask {
-    path: Box<[PathEl]>,
+    path: GlyphPath,
     coverage: Vec<u8>,
 }
 
-/// Raw coverage only. Color, transfer curves, clipping and compositing
-/// are applied independently at each placement on the canvas.
+/// Masks share the outline of a glyph between its subpixel positions.
 #[derive(Default)]
-pub(super) struct GlyphMasks(std::collections::HashMap<GlyphKey, GlyphMask>);
+struct Generation {
+    masks: HashMap<GlyphKey, GlyphMask>,
+    outlines: HashMap<(usize, [u64; 2]), Vec<GlyphPath>>,
+    bytes: usize,
+}
+
+impl Generation {
+    fn find(&self, key: &GlyphKey, elements: &[PathEl]) -> Option<&Vec<u8>> {
+        // The sample only selects a bucket. Compare the actual outline:
+        // two fonts can use the same glyph id for different ink.
+        let mask = self.masks.get(key)?;
+        (&*mask.path == elements).then_some(&mask.coverage)
+    }
+
+    fn insert(&mut self, key: GlyphKey, elements: &[PathEl], coverage: Vec<u8>) {
+        const ENTRY: usize = size_of::<(GlyphKey, GlyphMask)>();
+        let outlines = self.outlines.entry((key.count, key.sample)).or_default();
+        let path = if let Some(path) = outlines.iter().find(|path| &***path == elements) {
+            path.clone()
+        } else {
+            let path: GlyphPath = elements.into();
+            self.bytes += size_of_val(elements) + ENTRY;
+            outlines.push(path.clone());
+            path
+        };
+        self.bytes += coverage.len() + ENTRY;
+        if let Some(old) = self.masks.insert(key, GlyphMask { path, coverage }) {
+            self.bytes -= old.coverage.len() + ENTRY;
+        }
+    }
+}
+
+/// Budget of each generation, including its outlines.
+const GLYPH_BYTES: usize = 2 * 1024 * 1024;
+
+/// Raw coverage only. Color, transfer curves, clipping and compositing
+/// are applied independently at each placement on the canvas, so the pages
+/// of a document can share one set. The older generation is dropped when
+/// the recent one is full. A mask still in use moves to the recent one.
+#[derive(Default)]
+pub(crate) struct GlyphMasks {
+    recent: Generation,
+    older: Generation,
+}
 
 impl GlyphMasks {
+    pub(crate) fn bytes(&self) -> usize {
+        self.recent.bytes + self.older.bytes
+    }
+
     pub(super) fn coverage(
         &mut self,
         kind: GlyphKind,
@@ -791,8 +840,8 @@ impl GlyphMasks {
         if rule != PdfFillRule::NonZero
             || xy != 0.
             || yx != 0.
-            || !(2..=96).contains(&elements.len())
-            || region.area() > 1024
+            || !(2..=256).contains(&elements.len())
+            || region.area() > 4096
             || !matrix.iter().all(|v| v.is_finite())
         {
             return render();
@@ -812,23 +861,16 @@ impl GlyphMasks {
             count: elements.len(),
             sample: [sample.x.to_bits(), sample.y.to_bits()],
         };
-        // The sample only selects a bucket. Compare the actual outline:
-        // two fonts can use the same glyph id for different ink.
-        if let Some(mask) = self.0.get(&key)
-            && &*mask.path == elements
-        {
-            return Ok(mask.coverage.clone());
+        if let Some(coverage) = self.recent.find(&key, elements) {
+            return Ok(coverage.clone());
         }
-        let coverage = render()?;
-        // At most 512 small masks and 49,152 path elements per canvas.
-        if self.0.len() < 512 {
-            self.0.insert(
-                key,
-                GlyphMask {
-                    path: elements.into(),
-                    coverage: coverage.clone(),
-                },
-            );
+        let coverage = match self.older.find(&key, elements) {
+            Some(coverage) => coverage.clone(),
+            None => render()?,
+        };
+        self.recent.insert(key, elements, coverage.clone());
+        if self.recent.bytes > GLYPH_BYTES {
+            self.older = std::mem::take(&mut self.recent);
         }
         Ok(coverage)
     }
@@ -1216,7 +1258,34 @@ mod tests {
                 }
             }
         }
-        assert_eq!(masks.0.len(), 16);
+        assert_eq!(masks.recent.masks.len(), 16);
+        // Both shapes have the same sample point, but remain distinct.
+        let outlines: Vec<_> = masks.recent.outlines.values().flatten().collect();
+        assert_eq!(outlines.len(), 2);
+    }
+
+    #[test]
+    fn glyph_masks_keep_entries_in_use_within_the_byte_budget() {
+        let mut masks = GlyphMasks::default();
+        let region = Bounds::full(64, 64);
+        let rule = PdfFillRule::NonZero;
+        let m = [0.01, 0., 0., -0.01, 2., 60.];
+        for glyph in 1..2000 {
+            for id in [glyph, 0] {
+                let size = 1000. + f64::from(id);
+                let path = kurbo::Rect::new(0., 0., size, size).to_path(0.1);
+                assert_eq!(
+                    masks
+                        .coverage(GlyphKind::TrueType, region, &path, m, rule)
+                        .unwrap(),
+                    truetype_fill(region, &path, m, rule).unwrap()
+                );
+            }
+            assert!(masks.bytes() <= 2 * GLYPH_BYTES + 8192);
+        }
+        assert!(!masks.older.masks.is_empty());
+        let used = [1000f64.to_bits(); 2];
+        assert!(masks.recent.masks.keys().any(|key| key.sample == used));
     }
 
     #[test]

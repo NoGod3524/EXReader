@@ -15,7 +15,9 @@ use crate::renderer::interpreter::{InterpretOptions, PageTarget, interpret_page}
 use crate::renderer::surface::{PdfCanvas, PdfCanvasConfig, PdfDevice, PdfFillRule};
 
 mod cache;
+mod shared;
 pub(crate) use cache::{ImageKey, MAX_IMAGE_BYTES, PageCache};
+pub(crate) use shared::{FontChecks, SharedFonts};
 
 /// Render a page or viewport tile to a straight-RGBA or grayscale [`Bitmap`].
 pub fn render_page_or_tile(
@@ -37,6 +39,8 @@ pub fn render_page_or_tile(
         interpreter_settings,
         control,
         None,
+        &SharedFonts::default(),
+        None,
     )
 }
 
@@ -51,6 +55,8 @@ pub(crate) fn render_with_policy(
     interpreter_settings: &InterpreterSettings,
     control: Option<&Control<'_>>,
     cache: Option<&PageCache>,
+    fonts: &SharedFonts,
+    font_checks: Option<&FontChecks>,
 ) -> Result<Bitmap> {
     poll_control(control, Stage::Render, 0, 1)?;
     let format = PixelFormat::from_channels(options.channels)?;
@@ -122,11 +128,12 @@ pub(crate) fn render_with_policy(
     crop_path.close_path();
     canvas.clip(&crop_path, view.matrix, PdfFillRule::NonZero, false)?;
 
+    canvas.glyph_masks = fonts.take_glyphs();
     let target = match cache {
         Some(cache) => PageTarget::Cached(&mut canvas, cache),
         None => PageTarget::Device(&mut canvas),
     };
-    interpret_page(
+    let result = interpret_page(
         page,
         view.matrix,
         target,
@@ -134,9 +141,12 @@ pub(crate) fn render_with_policy(
             native_reader,
             tile: grid,
             settings: interpreter_settings,
+            font_checks,
             control,
         },
-    )?;
+    );
+    fonts.put_glyphs(std::mem::take(&mut canvas.glyph_masks));
+    result?;
     check_cancelled(control)?;
 
     let bitmap = canvas.take()?;
