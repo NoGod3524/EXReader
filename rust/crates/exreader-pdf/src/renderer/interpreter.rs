@@ -634,7 +634,7 @@ impl<'doc> SharedEnv<'_, 'doc> {
             return bound.cache.clone();
         }
         let cache = InterpreterCache::new();
-        self.outlines.select(None, false);
+        self.outlines.clear();
         self.bound_fonts = Some(BoundFonts {
             program: face.0.clone(),
             index: face.1,
