@@ -1,0 +1,3160 @@
+{
+  "primary": "0189379881d80b4d0dec852f60bce948b47d7478",
+  "navigation": {
+    "node": "v24.19.0",
+    "pdfVersion": "6.5.438",
+    "files": [
+      {
+        "file": "structure.pdf",
+        "sha256": "38482eb6335a23d4f934493783beb50e45be33c09fd21bb9562d21cadf1230bb"
+      },
+      {
+        "file": "UniJIS-UTF16-H.pdf",
+        "sha256": "5bc004be148c2b92369b2f3b92ad82add763dec872a0b004c908763bd35f9574"
+      },
+      {
+        "file": "UniJIS-UTF8-H.pdf",
+        "sha256": "ade136a451b3ec28e4f551de4ee86ef4eca79768f3e2836dcabc4d18a419fbc5"
+      },
+      {
+        "file": "GBK-EUC-H.pdf",
+        "sha256": "da58513f868a6b1e89300c3a7c828932e313f151ecbc64644b40aa7b592e412c"
+      },
+      {
+        "file": "GBK2K-H.pdf",
+        "sha256": "ee05a20b37112859f242379951a342fa8f11db4fdf15c391ffd4bf9cbe924750"
+      }
+    ],
+    "native": [
+      {
+        "file": "structure.pdf",
+        "text": "Title",
+        "ink": 132,
+        "shaRGBA": "882034f21bd7095ff0deea88eed3f1a2a8d162b870be57a7de684680b9540e63"
+      },
+      {
+        "file": "UniJIS-UTF16-H.pdf",
+        "text": "日本",
+        "ink": 748,
+        "shaRGBA": "7cb597a05f916e4fecb6fb852430eaa68000a51d408bc1b13bfb7f88a804c500"
+      },
+      {
+        "file": "UniJIS-UTF8-H.pdf",
+        "text": "日本",
+        "ink": 748,
+        "shaRGBA": "7cb597a05f916e4fecb6fb852430eaa68000a51d408bc1b13bfb7f88a804c500"
+      },
+      {
+        "file": "GBK-EUC-H.pdf",
+        "text": "中文",
+        "ink": 679,
+        "shaRGBA": "d30af70e7d438b87c9ced22a61f9312bfaf984a5d88ac750474a0c4fe1dc63fb"
+      },
+      {
+        "file": "GBK2K-H.pdf",
+        "text": "中文",
+        "ink": 679,
+        "shaRGBA": "d30af70e7d438b87c9ced22a61f9312bfaf984a5d88ac750474a0c4fe1dc63fb"
+      }
+    ],
+    "pdfjs": [
+      {
+        "file": "structure.pdf",
+        "text": "Title",
+        "ink": 175,
+        "outline": [
+          {
+            "action": null,
+            "dest": [
+              {
+                "num": 3,
+                "gen": 0
+              },
+              {
+                "name": "XYZ"
+              },
+              12,
+              90,
+              1.5
+            ],
+            "url": null,
+            "title": "Go",
+            "color": {
+              "0": 0,
+              "1": 0,
+              "2": 0
+            },
+            "bold": false,
+            "italic": false,
+            "items": []
+          }
+        ],
+        "structure": {
+          "children": [
+            {
+              "role": "H1",
+              "children": [
+                {
+                  "type": "content",
+                  "id": "p3R_mc0"
+                }
+              ],
+              "alt": "Heading one",
+              "lang": "en-US"
+            }
+          ],
+          "role": "Root"
+        }
+      },
+      {
+        "file": "UniJIS-UTF16-H.pdf",
+        "text": "日本",
+        "ink": 754,
+        "outline": null,
+        "structure": null
+      },
+      {
+        "file": "UniJIS-UTF8-H.pdf",
+        "text": "日本",
+        "ink": 754,
+        "outline": null,
+        "structure": null
+      },
+      {
+        "file": "GBK-EUC-H.pdf",
+        "text": "中文",
+        "ink": 380,
+        "outline": null,
+        "structure": null
+      },
+      {
+        "file": "GBK2K-H.pdf",
+        "text": "中文",
+        "ink": 380,
+        "outline": null,
+        "structure": null
+      }
+    ],
+    "destinations": [
+      [
+        "XYZ",
+        12,
+        90,
+        1.5
+      ],
+      [
+        "XYZ",
+        null,
+        0,
+        null
+      ],
+      [
+        "Fit"
+      ],
+      [
+        "FitH",
+        null
+      ],
+      [
+        "FitV",
+        0
+      ],
+      [
+        "FitR",
+        5,
+        7,
+        100,
+        150
+      ],
+      [
+        "FitB"
+      ],
+      [
+        "FitBH",
+        72
+      ],
+      [
+        "FitBV",
+        45
+      ],
+      [
+        "XYZ",
+        -5,
+        27,
+        0
+      ]
+    ],
+    "modesHash": "c03e39b2151576a37a7804e445f24eccb38d26a446fe0da569736ad8a8dbd5b4",
+    "nativeTagAssertions": {
+      "originRole": "MyHeading",
+      "mappedRole": "H1",
+      "language": "en-US",
+      "replacement": "Heading one",
+      "body": "Title",
+      "mcid": 0,
+      "range": [
+        0,
+        5
+      ]
+    },
+    "extendedTagAssertions": {
+      "sha": "cac304611251a15d291417b5b13c9f63687e04cf383bf3280803a1656315f1fb",
+      "chain": "Accent > Lead > H2",
+      "language": "zh-Hans",
+      "root": "en-GB",
+      "emptyLanguage": true,
+      "emptyReplacement": true,
+      "cycleFallback": "A"
+    },
+    "passed": true
+  },
+  "exports": {
+    "tested": 542,
+    "contract": 396,
+    "previous": 533,
+    "missing": [],
+    "added": [
+      "exr_pdf_annotation_appearance_defaults",
+      "exr_pdf_annotation_write_ex",
+      "exr_pdf_document_navigation_snapshot",
+      "exr_pdf_navigation_destination",
+      "exr_pdf_navigation_items",
+      "exr_pdf_navigation_mcids",
+      "exr_pdf_navigation_snapshot_free",
+      "exr_pdf_navigation_snapshot_read",
+      "exr_pdf_navigation_tag"
+    ],
+    "dllHash": "E4BCA3F87BA17206D43B603B68F9B4040134F24BB87B197C919B7474B946C267",
+    "compiler": "16.2.0",
+    "fontHash": "2C76254F6FC379FDDFCE0A7E84FB5385BB135D3E399294F6EEB6680D0365B74B",
+    "script": "tag-interop"
+  },
+  "markup": {
+    "version": "6.5.438",
+    "node": "v24.19.0",
+    "files": [
+      {
+        "file": "step-ink",
+        "sha256": "3719dd138c0dc7d07b2072f0b46b0865c48d701f591b1d5e6013cde849171afc",
+        "size": 1520,
+        "notes": [
+          {
+            "type": "Ink",
+            "rect": [
+              10,
+              94,
+              108,
+              146
+            ],
+            "contents": "two strokes",
+            "ap": true,
+            "strokes": [
+              [
+                14,
+                108,
+                48,
+                139,
+                99,
+                102
+              ],
+              [
+                19,
+                124,
+                79,
+                119
+              ]
+            ]
+          }
+        ],
+        "coverage": [
+          [
+            766,
+            757
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "ink": [
+          766,
+          757
+        ],
+        "direct": {
+          "kinds": [
+            "Ink"
+          ],
+          "text": [
+            "two strokes"
+          ],
+          "digest": "7fbebb1b4cc1818563717d463f611fdabb535f172827c94ff26c963f0a55366f",
+          "coverage": [
+            766,
+            0,
+            0,
+            0
+          ]
+        },
+        "poppler": {
+          "digest": "30e20de3c57c27abfe56285ec6a015c00d3d7be23752244a0554e4632b18788f",
+          "coverage": [
+            781,
+            0,
+            0,
+            0
+          ]
+        },
+        "nativeHash": "7fbebb1b4cc1818563717d463f611fdabb535f172827c94ff26c963f0a55366f",
+        "worker": {
+          "kinds": [
+            "Ink"
+          ],
+          "text": [
+            "two strokes"
+          ],
+          "digest": "7fbebb1b4cc1818563717d463f611fdabb535f172827c94ff26c963f0a55366f",
+          "coverage": [
+            766,
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      {
+        "file": "step-cjk",
+        "sha256": "df3572c5d28f27000685bc5e398d275a79194292591b7e54b3776e7bfd05c4a6",
+        "size": 3716,
+        "notes": [
+          {
+            "type": "Ink",
+            "rect": [
+              10,
+              94,
+              108,
+              146
+            ],
+            "contents": "two strokes",
+            "ap": true,
+            "strokes": [
+              [
+                14,
+                108,
+                48,
+                139,
+                99,
+                102
+              ],
+              [
+                19,
+                124,
+                79,
+                119
+              ]
+            ]
+          },
+          {
+            "type": "FreeText",
+            "rect": [
+              125,
+              96,
+              226,
+              146
+            ],
+            "contents": "中文",
+            "ap": true
+          }
+        ],
+        "coverage": [
+          [
+            766,
+            757
+          ],
+          [
+            226,
+            221
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "ink": [
+          992,
+          978
+        ],
+        "direct": {
+          "kinds": [
+            "FreeText",
+            "Ink"
+          ],
+          "text": [
+            "two strokes",
+            "中文"
+          ],
+          "digest": "c62575cfd10c8a4d9a22ea0430f304267361a6c914cb16a996aca0f853f8f38c",
+          "coverage": [
+            766,
+            226,
+            0,
+            0
+          ]
+        },
+        "poppler": {
+          "digest": "0c91f6ee91ef70d31a12727362f4bda70a655fe7660ddf9aac16eb5f4e58af7a",
+          "coverage": [
+            781,
+            231,
+            0,
+            0
+          ]
+        },
+        "nativeHash": "c62575cfd10c8a4d9a22ea0430f304267361a6c914cb16a996aca0f853f8f38c",
+        "worker": {
+          "kinds": [
+            "FreeText",
+            "Ink"
+          ],
+          "text": [
+            "two strokes",
+            "中文"
+          ],
+          "digest": "c62575cfd10c8a4d9a22ea0430f304267361a6c914cb16a996aca0f853f8f38c",
+          "coverage": [
+            766,
+            226,
+            0,
+            0
+          ]
+        }
+      },
+      {
+        "file": "step-stamp",
+        "sha256": "a8fae5466b604a93231568916ab69cde310452ddb7915a09fa5e736c53f26d79",
+        "size": 14102,
+        "notes": [
+          {
+            "type": "Ink",
+            "rect": [
+              10,
+              94,
+              108,
+              146
+            ],
+            "contents": "two strokes",
+            "ap": true,
+            "strokes": [
+              [
+                14,
+                108,
+                48,
+                139,
+                99,
+                102
+              ],
+              [
+                19,
+                124,
+                79,
+                119
+              ]
+            ]
+          },
+          {
+            "type": "FreeText",
+            "rect": [
+              125,
+              96,
+              226,
+              146
+            ],
+            "contents": "中文",
+            "ap": true
+          },
+          {
+            "type": "Stamp",
+            "rect": [
+              10,
+              12,
+              100,
+              58
+            ],
+            "contents": "Reviewed",
+            "ap": true
+          }
+        ],
+        "coverage": [
+          [
+            766,
+            757
+          ],
+          [
+            226,
+            221
+          ],
+          [
+            1175,
+            1180
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "ink": [
+          2167,
+          2158
+        ],
+        "direct": {
+          "kinds": [
+            "FreeText",
+            "Ink",
+            "Stamp"
+          ],
+          "text": [
+            "Reviewed",
+            "two strokes",
+            "中文"
+          ],
+          "digest": "5870d260332dc5a773bb7fc37a08727ca71e03e3530b7c9dfeebb3c006a9af52",
+          "coverage": [
+            766,
+            226,
+            1175,
+            0
+          ]
+        },
+        "poppler": {
+          "digest": "0ff94dc943553d874055ef4ee2bdae2e5687a1e023bb88bee7dbe529b0f4d868",
+          "coverage": [
+            781,
+            231,
+            959,
+            0
+          ]
+        },
+        "nativeHash": "5870d260332dc5a773bb7fc37a08727ca71e03e3530b7c9dfeebb3c006a9af52",
+        "worker": {
+          "kinds": [
+            "FreeText",
+            "Ink",
+            "Stamp"
+          ],
+          "text": [
+            "Reviewed",
+            "two strokes",
+            "中文"
+          ],
+          "digest": "5870d260332dc5a773bb7fc37a08727ca71e03e3530b7c9dfeebb3c006a9af52",
+          "coverage": [
+            766,
+            226,
+            1175,
+            0
+          ]
+        }
+      },
+      {
+        "file": "step-image",
+        "sha256": "13da09754024f3d504b4fae031643f4849f093c217c3e89b21f680c109fe8189",
+        "size": 15392,
+        "notes": [
+          {
+            "type": "Ink",
+            "rect": [
+              10,
+              94,
+              108,
+              146
+            ],
+            "contents": "two strokes",
+            "ap": true,
+            "strokes": [
+              [
+                14,
+                108,
+                48,
+                139,
+                99,
+                102
+              ],
+              [
+                19,
+                124,
+                79,
+                119
+              ]
+            ]
+          },
+          {
+            "type": "FreeText",
+            "rect": [
+              125,
+              96,
+              226,
+              146
+            ],
+            "contents": "中文",
+            "ap": true
+          },
+          {
+            "type": "Stamp",
+            "rect": [
+              10,
+              12,
+              100,
+              58
+            ],
+            "contents": "Reviewed",
+            "ap": true
+          },
+          {
+            "type": "Stamp",
+            "rect": [
+              135,
+              12,
+              207,
+              60
+            ],
+            "contents": "Draft image",
+            "ap": true
+          }
+        ],
+        "coverage": [
+          [
+            766,
+            757
+          ],
+          [
+            226,
+            221
+          ],
+          [
+            1175,
+            1180
+          ],
+          [
+            2592,
+            2592
+          ]
+        ],
+        "ink": [
+          4759,
+          4750
+        ],
+        "stamp": [
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ],
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        ],
+        "direct": {
+          "kinds": [
+            "FreeText",
+            "Ink",
+            "Stamp",
+            "Stamp"
+          ],
+          "text": [
+            "Draft image",
+            "Reviewed",
+            "two strokes",
+            "中文"
+          ],
+          "digest": "c99793dec72daac606856907dfaab1396bb1a87fbba7f7cb5f7e9506e6a6c3db",
+          "coverage": [
+            766,
+            226,
+            1175,
+            2592
+          ],
+          "stamp": [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        },
+        "poppler": {
+          "digest": "196b9c8411a0e27f99fe9d5414630b0b77facf2c606536bd564000d8d1bcbe93",
+          "coverage": [
+            781,
+            231,
+            959,
+            2592
+          ],
+          "stamp": [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        },
+        "nativeHash": "c99793dec72daac606856907dfaab1396bb1a87fbba7f7cb5f7e9506e6a6c3db",
+        "worker": {
+          "kinds": [
+            "FreeText",
+            "Ink",
+            "Stamp",
+            "Stamp"
+          ],
+          "text": [
+            "Draft image",
+            "Reviewed",
+            "two strokes",
+            "中文"
+          ],
+          "digest": "c99793dec72daac606856907dfaab1396bb1a87fbba7f7cb5f7e9506e6a6c3db",
+          "coverage": [
+            766,
+            226,
+            1175,
+            2592
+          ],
+          "stamp": [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        }
+      },
+      {
+        "file": "step-update",
+        "sha256": "f6476d4e9688be3fb3d1050a76d530ed921b3478d8fdaeff3904f2c85d78c284",
+        "size": 26711,
+        "notes": [
+          {
+            "type": "Ink",
+            "rect": [
+              10,
+              94,
+              108,
+              146
+            ],
+            "contents": "two strokes",
+            "ap": true,
+            "strokes": [
+              [
+                14,
+                108,
+                48,
+                139,
+                99,
+                102
+              ],
+              [
+                19,
+                124,
+                79,
+                119
+              ]
+            ]
+          },
+          {
+            "type": "FreeText",
+            "rect": [
+              125,
+              96,
+              226,
+              146
+            ],
+            "contents": "Test (A) \\ two",
+            "ap": true
+          },
+          {
+            "type": "Stamp",
+            "rect": [
+              10,
+              12,
+              100,
+              58
+            ],
+            "contents": "Reviewed",
+            "ap": true
+          },
+          {
+            "type": "Stamp",
+            "rect": [
+              135,
+              12,
+              207,
+              60
+            ],
+            "contents": "Draft image",
+            "ap": true
+          }
+        ],
+        "coverage": [
+          [
+            766,
+            757
+          ],
+          [
+            214,
+            213
+          ],
+          [
+            1175,
+            1180
+          ],
+          [
+            2592,
+            2592
+          ]
+        ],
+        "ink": [
+          4747,
+          4742
+        ],
+        "stamp": [
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ],
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        ],
+        "direct": {
+          "kinds": [
+            "FreeText",
+            "Ink",
+            "Stamp",
+            "Stamp"
+          ],
+          "text": [
+            "Draft image",
+            "Reviewed",
+            "Test (A) \\ two",
+            "two strokes"
+          ],
+          "digest": "19a2b0c8f87e52a5bce4fe9ebe4d6da4dbd044fb7409e66d5847c8ef30e69473",
+          "coverage": [
+            766,
+            214,
+            1175,
+            2592
+          ],
+          "stamp": [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        },
+        "poppler": {
+          "digest": "2b30d2a04d7b9e41291f5394da0da58f857229b4b38f19110b9752f81a653cce",
+          "coverage": [
+            781,
+            224,
+            959,
+            2592
+          ],
+          "stamp": [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        },
+        "nativeHash": "19a2b0c8f87e52a5bce4fe9ebe4d6da4dbd044fb7409e66d5847c8ef30e69473",
+        "worker": {
+          "kinds": [
+            "FreeText",
+            "Ink",
+            "Stamp",
+            "Stamp"
+          ],
+          "text": [
+            "Draft image",
+            "Reviewed",
+            "Test (A) \\ two",
+            "two strokes"
+          ],
+          "digest": "19a2b0c8f87e52a5bce4fe9ebe4d6da4dbd044fb7409e66d5847c8ef30e69473",
+          "coverage": [
+            766,
+            214,
+            1175,
+            2592
+          ],
+          "stamp": [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        }
+      },
+      {
+        "file": "remove-pen",
+        "sha256": "36a9f04c5f8a4f585c366447d6045d7a179b6ef51637d63b4cb729d6cb0c7121",
+        "size": 26963,
+        "notes": [
+          {
+            "type": "FreeText",
+            "rect": [
+              125,
+              96,
+              226,
+              146
+            ],
+            "contents": "Test (A) \\ two",
+            "ap": true
+          },
+          {
+            "type": "Stamp",
+            "rect": [
+              10,
+              12,
+              100,
+              58
+            ],
+            "contents": "Reviewed",
+            "ap": true
+          },
+          {
+            "type": "Stamp",
+            "rect": [
+              135,
+              12,
+              207,
+              60
+            ],
+            "contents": "Draft image",
+            "ap": true
+          }
+        ],
+        "coverage": [
+          [
+            0,
+            0
+          ],
+          [
+            214,
+            213
+          ],
+          [
+            1175,
+            1180
+          ],
+          [
+            2592,
+            2592
+          ]
+        ],
+        "ink": [
+          3981,
+          3985
+        ],
+        "stamp": [
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ],
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        ],
+        "direct": {
+          "kinds": [
+            "FreeText",
+            "Stamp",
+            "Stamp"
+          ],
+          "text": [
+            "Draft image",
+            "Reviewed",
+            "Test (A) \\ two"
+          ],
+          "digest": "cbd0893bef4653774e70a9a3172f1ae2e7dc76ccc33ababd347098c3950c179b",
+          "coverage": [
+            0,
+            214,
+            1175,
+            2592
+          ],
+          "stamp": [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        },
+        "poppler": {
+          "digest": "0314cb53e29f5c58eef02f26316e1b4de386538ae2936a34f9dc95720ae7c77d",
+          "coverage": [
+            0,
+            224,
+            959,
+            2592
+          ],
+          "stamp": [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        },
+        "nativeHash": "cbd0893bef4653774e70a9a3172f1ae2e7dc76ccc33ababd347098c3950c179b",
+        "worker": {
+          "kinds": [
+            "FreeText",
+            "Stamp",
+            "Stamp"
+          ],
+          "text": [
+            "Draft image",
+            "Reviewed",
+            "Test (A) \\ two"
+          ],
+          "digest": "cbd0893bef4653774e70a9a3172f1ae2e7dc76ccc33ababd347098c3950c179b",
+          "coverage": [
+            0,
+            214,
+            1175,
+            2592
+          ],
+          "stamp": [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        }
+      },
+      {
+        "file": "remove-note",
+        "sha256": "63c432e1b61d7ae88b4828dbec5276f76a0e6db6e8a18f81eb0c8fec24d0038a",
+        "size": 27209,
+        "notes": [
+          {
+            "type": "Stamp",
+            "rect": [
+              10,
+              12,
+              100,
+              58
+            ],
+            "contents": "Reviewed",
+            "ap": true
+          },
+          {
+            "type": "Stamp",
+            "rect": [
+              135,
+              12,
+              207,
+              60
+            ],
+            "contents": "Draft image",
+            "ap": true
+          }
+        ],
+        "coverage": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            1175,
+            1180
+          ],
+          [
+            2592,
+            2592
+          ]
+        ],
+        "ink": [
+          3767,
+          3772
+        ],
+        "stamp": [
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ],
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        ],
+        "direct": {
+          "kinds": [
+            "Stamp",
+            "Stamp"
+          ],
+          "text": [
+            "Draft image",
+            "Reviewed"
+          ],
+          "digest": "08c2f24770f5e87fe07d864a98f35a39001b43529a9aa19caab0c6c353c6d994",
+          "coverage": [
+            0,
+            0,
+            1175,
+            2592
+          ],
+          "stamp": [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        },
+        "poppler": {
+          "digest": "7ae7bdd983b37b12c9f8aa8a9dfdac9392135f91006cd904021ad251c339fdd6",
+          "coverage": [
+            0,
+            0,
+            959,
+            2592
+          ],
+          "stamp": [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        },
+        "nativeHash": "08c2f24770f5e87fe07d864a98f35a39001b43529a9aa19caab0c6c353c6d994",
+        "worker": {
+          "kinds": [
+            "Stamp",
+            "Stamp"
+          ],
+          "text": [
+            "Draft image",
+            "Reviewed"
+          ],
+          "digest": "08c2f24770f5e87fe07d864a98f35a39001b43529a9aa19caab0c6c353c6d994",
+          "coverage": [
+            0,
+            0,
+            1175,
+            2592
+          ],
+          "stamp": [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        }
+      },
+      {
+        "file": "remove-approved",
+        "sha256": "ea6a28acba061aaa78965c0baabf2415ef30cfa5fef04595e5c52a4790663183",
+        "size": 27448,
+        "notes": [
+          {
+            "type": "Stamp",
+            "rect": [
+              135,
+              12,
+              207,
+              60
+            ],
+            "contents": "Draft image",
+            "ap": true
+          }
+        ],
+        "coverage": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            2592,
+            2592
+          ]
+        ],
+        "ink": [
+          2592,
+          2592
+        ],
+        "stamp": [
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ],
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        ],
+        "direct": {
+          "kinds": [
+            "Stamp"
+          ],
+          "text": [
+            "Draft image"
+          ],
+          "digest": "557d233da24d36bc31e158f37f2406229c3977b912aabd66f31fb5b79c10ddfd",
+          "coverage": [
+            0,
+            0,
+            0,
+            2592
+          ],
+          "stamp": [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        },
+        "poppler": {
+          "digest": "9f5417055489145ad1d1d06f939bf514ebc7c721c0f227a087053208de2dd821",
+          "coverage": [
+            0,
+            0,
+            0,
+            2592
+          ],
+          "stamp": [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        },
+        "nativeHash": "557d233da24d36bc31e158f37f2406229c3977b912aabd66f31fb5b79c10ddfd",
+        "worker": {
+          "kinds": [
+            "Stamp"
+          ],
+          "text": [
+            "Draft image"
+          ],
+          "digest": "557d233da24d36bc31e158f37f2406229c3977b912aabd66f31fb5b79c10ddfd",
+          "coverage": [
+            0,
+            0,
+            0,
+            2592
+          ],
+          "stamp": [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        }
+      },
+      {
+        "file": "remove-image",
+        "sha256": "26b51a43c2060f56fb788931d80d5e77f1174886743d89b089d4020ee17d0046",
+        "size": 27680,
+        "notes": [],
+        "coverage": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "ink": [
+          0,
+          0
+        ],
+        "direct": {
+          "kinds": [],
+          "text": [],
+          "digest": "c4091db183efc400377abbe2c82f580d2d99445a7a7221f7efecd249f4405184",
+          "coverage": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "poppler": {
+          "digest": "c4091db183efc400377abbe2c82f580d2d99445a7a7221f7efecd249f4405184",
+          "coverage": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "nativeHash": "c4091db183efc400377abbe2c82f580d2d99445a7a7221f7efecd249f4405184",
+        "worker": {
+          "kinds": [],
+          "text": [],
+          "digest": "c4091db183efc400377abbe2c82f580d2d99445a7a7221f7efecd249f4405184",
+          "coverage": [
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      }
+    ],
+    "pass": true,
+    "poppler": "pdftoppm version 26.11.0"
+  },
+  "markupWithoutEmbeddedFont": {
+    "version": "6.5.438",
+    "node": "v24.19.0",
+    "files": [
+      {
+        "file": "step-ink",
+        "sha256": "3719dd138c0dc7d07b2072f0b46b0865c48d701f591b1d5e6013cde849171afc",
+        "size": 1520,
+        "notes": [
+          {
+            "type": "Ink",
+            "rect": [
+              10,
+              94,
+              108,
+              146
+            ],
+            "contents": "two strokes",
+            "ap": true,
+            "strokes": [
+              [
+                14,
+                108,
+                48,
+                139,
+                99,
+                102
+              ],
+              [
+                19,
+                124,
+                79,
+                119
+              ]
+            ]
+          }
+        ],
+        "coverage": [
+          [
+            766,
+            757
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "ink": [
+          766,
+          757
+        ]
+      },
+      {
+        "file": "step-cjk",
+        "sha256": "df3572c5d28f27000685bc5e398d275a79194292591b7e54b3776e7bfd05c4a6",
+        "size": 3716,
+        "notes": [
+          {
+            "type": "Ink",
+            "rect": [
+              10,
+              94,
+              108,
+              146
+            ],
+            "contents": "two strokes",
+            "ap": true,
+            "strokes": [
+              [
+                14,
+                108,
+                48,
+                139,
+                99,
+                102
+              ],
+              [
+                19,
+                124,
+                79,
+                119
+              ]
+            ]
+          },
+          {
+            "type": "FreeText",
+            "rect": [
+              125,
+              96,
+              226,
+              146
+            ],
+            "contents": "中文",
+            "ap": true
+          }
+        ],
+        "coverage": [
+          [
+            766,
+            757
+          ],
+          [
+            226,
+            221
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "ink": [
+          992,
+          978
+        ]
+      },
+      {
+        "file": "step-stamp",
+        "sha256": "0d5f051b899265019d4ce609808dc3844d5a9e785151f39250b852b6ccdba0a0",
+        "size": 4971,
+        "notes": [
+          {
+            "type": "Ink",
+            "rect": [
+              10,
+              94,
+              108,
+              146
+            ],
+            "contents": "two strokes",
+            "ap": true,
+            "strokes": [
+              [
+                14,
+                108,
+                48,
+                139,
+                99,
+                102
+              ],
+              [
+                19,
+                124,
+                79,
+                119
+              ]
+            ]
+          },
+          {
+            "type": "FreeText",
+            "rect": [
+              125,
+              96,
+              226,
+              146
+            ],
+            "contents": "中文",
+            "ap": true
+          },
+          {
+            "type": "Stamp",
+            "rect": [
+              10,
+              12,
+              100,
+              58
+            ],
+            "contents": "Reviewed",
+            "ap": true
+          }
+        ],
+        "coverage": [
+          [
+            766,
+            757
+          ],
+          [
+            226,
+            221
+          ],
+          [
+            1204,
+            1235
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "ink": [
+          2196,
+          2213
+        ]
+      },
+      {
+        "file": "step-image",
+        "sha256": "fd81049074354f3c1dd81158886a63c4925bb60db4c5c8cb5ff63ee553462c7e",
+        "size": 6259,
+        "notes": [
+          {
+            "type": "Ink",
+            "rect": [
+              10,
+              94,
+              108,
+              146
+            ],
+            "contents": "two strokes",
+            "ap": true,
+            "strokes": [
+              [
+                14,
+                108,
+                48,
+                139,
+                99,
+                102
+              ],
+              [
+                19,
+                124,
+                79,
+                119
+              ]
+            ]
+          },
+          {
+            "type": "FreeText",
+            "rect": [
+              125,
+              96,
+              226,
+              146
+            ],
+            "contents": "中文",
+            "ap": true
+          },
+          {
+            "type": "Stamp",
+            "rect": [
+              10,
+              12,
+              100,
+              58
+            ],
+            "contents": "Reviewed",
+            "ap": true
+          },
+          {
+            "type": "Stamp",
+            "rect": [
+              135,
+              12,
+              207,
+              60
+            ],
+            "contents": "Draft image",
+            "ap": true
+          }
+        ],
+        "coverage": [
+          [
+            766,
+            757
+          ],
+          [
+            226,
+            221
+          ],
+          [
+            1204,
+            1235
+          ],
+          [
+            2592,
+            2592
+          ]
+        ],
+        "ink": [
+          4788,
+          4805
+        ],
+        "stamp": [
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ],
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        ]
+      },
+      {
+        "file": "step-update",
+        "sha256": "ef14d30abd0877259d1b1816cb3bc8f756f94a9509efa291dc71f857766dc3d0",
+        "size": 7464,
+        "notes": [
+          {
+            "type": "Ink",
+            "rect": [
+              10,
+              94,
+              108,
+              146
+            ],
+            "contents": "two strokes",
+            "ap": true,
+            "strokes": [
+              [
+                14,
+                108,
+                48,
+                139,
+                99,
+                102
+              ],
+              [
+                19,
+                124,
+                79,
+                119
+              ]
+            ]
+          },
+          {
+            "type": "FreeText",
+            "rect": [
+              125,
+              96,
+              226,
+              146
+            ],
+            "contents": "Test (A) \\ two",
+            "ap": true
+          },
+          {
+            "type": "Stamp",
+            "rect": [
+              10,
+              12,
+              100,
+              58
+            ],
+            "contents": "Reviewed",
+            "ap": true
+          },
+          {
+            "type": "Stamp",
+            "rect": [
+              135,
+              12,
+              207,
+              60
+            ],
+            "contents": "Draft image",
+            "ap": true
+          }
+        ],
+        "coverage": [
+          [
+            766,
+            757
+          ],
+          [
+            217,
+            219
+          ],
+          [
+            1204,
+            1235
+          ],
+          [
+            2592,
+            2592
+          ]
+        ],
+        "ink": [
+          4779,
+          4803
+        ],
+        "stamp": [
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ],
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        ]
+      },
+      {
+        "file": "remove-pen",
+        "sha256": "a1fd543052790f03d80fffff33140ba265199eab585d1e9b72d21d5cc1ffd0d1",
+        "size": 7714,
+        "notes": [
+          {
+            "type": "FreeText",
+            "rect": [
+              125,
+              96,
+              226,
+              146
+            ],
+            "contents": "Test (A) \\ two",
+            "ap": true
+          },
+          {
+            "type": "Stamp",
+            "rect": [
+              10,
+              12,
+              100,
+              58
+            ],
+            "contents": "Reviewed",
+            "ap": true
+          },
+          {
+            "type": "Stamp",
+            "rect": [
+              135,
+              12,
+              207,
+              60
+            ],
+            "contents": "Draft image",
+            "ap": true
+          }
+        ],
+        "coverage": [
+          [
+            0,
+            0
+          ],
+          [
+            217,
+            219
+          ],
+          [
+            1204,
+            1235
+          ],
+          [
+            2592,
+            2592
+          ]
+        ],
+        "ink": [
+          4013,
+          4046
+        ],
+        "stamp": [
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ],
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        ]
+      },
+      {
+        "file": "remove-note",
+        "sha256": "e05dd5ba58f0917397a59506f013da7a2283063f2bd0c2dede237f92fc91d6ed",
+        "size": 7958,
+        "notes": [
+          {
+            "type": "Stamp",
+            "rect": [
+              10,
+              12,
+              100,
+              58
+            ],
+            "contents": "Reviewed",
+            "ap": true
+          },
+          {
+            "type": "Stamp",
+            "rect": [
+              135,
+              12,
+              207,
+              60
+            ],
+            "contents": "Draft image",
+            "ap": true
+          }
+        ],
+        "coverage": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            1204,
+            1235
+          ],
+          [
+            2592,
+            2592
+          ]
+        ],
+        "ink": [
+          3796,
+          3827
+        ],
+        "stamp": [
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ],
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        ]
+      },
+      {
+        "file": "remove-approved",
+        "sha256": "8ba483fcefbc0a7a6a60aa2542bd1b87496db93ee1402f6ebbadcd8a311eb4f9",
+        "size": 8195,
+        "notes": [
+          {
+            "type": "Stamp",
+            "rect": [
+              135,
+              12,
+              207,
+              60
+            ],
+            "contents": "Draft image",
+            "ap": true
+          }
+        ],
+        "coverage": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            2592,
+            2592
+          ]
+        ],
+        "ink": [
+          2592,
+          2592
+        ],
+        "stamp": [
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ],
+          [
+            [
+              255,
+              0,
+              0
+            ],
+            [
+              255,
+              255,
+              255
+            ],
+            [
+              127,
+              255,
+              127
+            ],
+            [
+              0,
+              0,
+              255
+            ]
+          ]
+        ]
+      },
+      {
+        "file": "remove-image",
+        "sha256": "655c5abc96b1121e5ed4dd2917c3c4c1ba56754724deea7d257e590858d4d4c2",
+        "size": 8425,
+        "notes": [],
+        "coverage": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "ink": [
+          0,
+          0
+        ]
+      }
+    ],
+    "pass": true
+  },
+  "labels": {
+    "string-validate-input": [
+      true,
+      false
+    ],
+    "string-base64": [
+      true,
+      false
+    ],
+    "regexp-dna": [
+      true,
+      false
+    ],
+    "math-partial-sums": [
+      true,
+      false
+    ],
+    "date-format-tofte": [
+      true,
+      false
+    ],
+    "crypto-sha1": [
+      true,
+      false
+    ],
+    "controlflow-recursive": [
+      true,
+      false
+    ],
+    "bitops-3bit-bits-in-byte": [
+      true,
+      false
+    ]
+  },
+  "chartedValues": {
+    "pdf_sha256": "3662ff519e485810520552bf301d8c3b2b917fd2f83303f4965d7abed367e113",
+    "pages": {
+      "10": {
+        "groups": {
+          "axis": {
+            "match": true,
+            "count": 11,
+            "order": "right",
+            "offset": 3195,
+            "digits": 22,
+            "points": 0,
+            "percents": 11
+          },
+          "rows": {
+            "match": true,
+            "count": 26,
+            "order": "up",
+            "offset": 3228,
+            "digits": 62,
+            "points": 26,
+            "percents": 0,
+            "multipliers": [
+              "2.2",
+              "2.9",
+              "1.2",
+              "0.9",
+              "2.2",
+              "4.2",
+              "3.0",
+              "25.5",
+              "8.7",
+              "25.2",
+              "2.7",
+              "1.0",
+              "1.6",
+              "2.3",
+              "5.9",
+              "1.1",
+              "1.0",
+              "4.9",
+              "5.9",
+              "7.1",
+              "4.2",
+              "2.5",
+              "1.5",
+              "1.1",
+              "1.2",
+              "1.9"
+            ]
+          },
+          "legend": {
+            "match": true,
+            "count": 2,
+            "order": "right",
+            "offset": 3771,
+            "digits": 0,
+            "points": 0,
+            "percents": 0
+          },
+          "caption": {
+            "match": true,
+            "count": 1,
+            "order": "right",
+            "offset": 3786,
+            "digits": 2,
+            "points": 1,
+            "percents": 0
+          }
+        },
+        "pass": true
+      },
+      "11": {
+        "groups": {
+          "axis": {
+            "match": true,
+            "count": 6,
+            "order": "up",
+            "offset": 0,
+            "digits": 10,
+            "points": 0,
+            "percents": 0
+          },
+          "legend": {
+            "match": true,
+            "count": 3,
+            "order": "down",
+            "offset": 10,
+            "digits": 1,
+            "points": 0,
+            "percents": 0
+          },
+          "caption": {
+            "match": true,
+            "count": 1,
+            "order": "right",
+            "offset": 22,
+            "digits": 2,
+            "points": 2,
+            "percents": 0
+          }
+        },
+        "pass": true
+      },
+      "13": {
+        "groups": {
+          "axis": {
+            "match": true,
+            "count": 6,
+            "order": "right",
+            "offset": 0,
+            "digits": 12,
+            "points": 0,
+            "percents": 6
+          },
+          "rows": {
+            "match": true,
+            "count": 26,
+            "order": "up",
+            "offset": 18,
+            "digits": 62,
+            "points": 26,
+            "percents": 0,
+            "multipliers": [
+              "2.2",
+              "2.9",
+              "1.2",
+              "0.9",
+              "2.2",
+              "4.2",
+              "3.0",
+              "25.5",
+              "8.7",
+              "25.2",
+              "2.7",
+              "1.0",
+              "1.6",
+              "2.3",
+              "5.9",
+              "1.1",
+              "1.0",
+              "4.9",
+              "5.9",
+              "7.1",
+              "4.2",
+              "2.5",
+              "1.5",
+              "1.1",
+              "1.2",
+              "1.9"
+            ]
+          },
+          "legend": {
+            "match": true,
+            "count": 6,
+            "order": "right",
+            "offset": 561,
+            "digits": 0,
+            "points": 0,
+            "percents": 0
+          },
+          "caption": {
+            "match": true,
+            "count": 1,
+            "order": "right",
+            "offset": 607,
+            "digits": 2,
+            "points": 1,
+            "percents": 0
+          }
+        },
+        "pass": true
+      }
+    },
+    "pass": true
+  },
+  "wasm": {
+    "node": "v24.19.0",
+    "sha256": "932a2bc297565b5c4e213dc8201ecf0d6383e215f99bfc25c000ba5d9c12ca4b",
+    "jsSha256": "2a093a48ed3c55e8c46a969feb0950532e16c4b90b548e7546b683943552dda5",
+    "raw": 2455657,
+    "gzip": 1239923,
+    "brotli": 1046541,
+    "loader": 28394,
+    "code": 1682368,
+    "data": 764779
+  },
+  "build": {
+    "base": "d408f2a623171d53e67a454088dd178c464b4edd",
+    "workflow": 53054470486,
+    "artifact": 18366227771,
+    "zipDigest": "66094560c8fa480ac3ad31919fbddd1f7d5a962ba587cb237957bec88640f91c"
+  },
+  "wasmRebuild": {
+    "base": "0189379881d80b4d0dec852f60bce948b47d7478",
+    "workflow": 53055045243,
+    "artifact": 18367232551,
+    "zipDigest": "29d5427191b2e2a8c93cf6e5d46a9a081aaae9213bed61780c6c313b70966d92",
+    "inputs": {
+      "exreader.js": {
+        "rebuilt": "2A093A48ED3C55E8C46A969FEB0950532E16C4B90B548E7546B683943552DDA5",
+        "shipped": "2A093A48ED3C55E8C46A969FEB0950532E16C4B90B548E7546B683943552DDA5"
+      },
+      "exreader.wasm": {
+        "rebuilt": "932A2BC297565B5C4E213DC8201ECF0D6383E215F99BFC25C000BA5D9C12CA4B",
+        "shipped": "932A2BC297565B5C4E213DC8201ECF0D6383E215F99BFC25C000BA5D9C12CA4B"
+      }
+    }
+  },
+  "nativeAgainstWasm": {
+    "trace": [
+      {
+        "rgba": "03e40a126c1bc4f7444dfe6d53a719ddc556097ae5fd525622fa9d14c12b9652",
+        "text": "2aeeb95bd973c261111963b0c3823d7419437ff56752a8e19c6ed32791157e67",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      },
+      {
+        "rgba": "fed36a824fd55063a01fba8346e0e4654968a71a21f3b14a50ceb5056541ec6d",
+        "text": "29b7ca0e72a70803aad4292369abe400586a9a5efd18a93ec32d2cf6c6791911",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      },
+      {
+        "rgba": "68e0b3a6a9589535c46f33424e788720e8342111bc8524fdfc560f60a01bee74",
+        "text": "da3556dc1b2b82551b2ab18be0625dab10f7c2f26f24a782063cf5a3fd867856",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      },
+      {
+        "rgba": "937dac1084d27fb9229d6cdd6c0b714cea2a8fc5425320a882fe38600552f9ab",
+        "text": "e422784d22525ceda073570453034c1972a7b3ca117450bc1582e0b02438cbde",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      },
+      {
+        "rgba": "bf664fe6a72ade729c0cb1d9fc47e77229aa45953580d9ce7a9ef314301816d6",
+        "text": "381d3b94e97f29a8c4e92d7ff5c8d5beb3fa382cb23083ea7521c7b3b7159b47",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      },
+      {
+        "rgba": "1a5bf5472e725e38a6a1301742b89305e1e3de9f5171420c8cd83a46550c2933",
+        "text": "8c80e7eae572a8ffe7f5e563fbdf575ca3af65a6e5d1b401adfe753ccc18c1b0",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      },
+      {
+        "rgba": "f2b91f7544f2cc6d28c3788889e682f79a307858468b23023f56d3966cebffec",
+        "text": "52e9453cf83e88e12ebadcee1275da2592d14527bf0623dd99fde04754653c2e",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      },
+      {
+        "rgba": "4219c39f10b705ed9a7f77b2d0430f5db1d9cc20540ed990c8c1db25c82ad0e0",
+        "text": "f53899655a8c419bb55c1b691e28ea6af56a86940461694c319c430ee7352865",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      },
+      {
+        "rgba": "e4ac046ee6ac185fff26855f96222dd865ea2832d3978809624be66609a45587",
+        "text": "1e6859f6891d3d2917927635fe766cd73b604679c69f859615a94cb3fa2fa6bf",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      },
+      {
+        "rgba": "d8d4e9b040bdcecbbe63fd0d85c6af4bba13322a624213865f5df32834265db4",
+        "text": "b4f47aa2609eefcb999535a33120d415391ec1ee60ceb5b9c14bd62cd2b2423f",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      },
+      {
+        "rgba": "0eb8bedc12d7bd514a5fa0ab4c2fe3a8445f8d5b88b76a13bdb5470c6a08da2b",
+        "text": "b66f57be43bd27c83263a3c2e5b6fa14654781b5b2e7119f3d781729b5cba7b3",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      },
+      {
+        "rgba": "15f44d976776d250f8ac27a07ee89bcc217c1d524ceb550548c4d471301b63b9",
+        "text": "54ff0866e5aee89d4c571a67fef75da47b726b5152d3da4f93d0d074657bfcce",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      },
+      {
+        "rgba": "579436e2bde135aeed700556b214573c7d92ca1771e831a1c692244aba933dc2",
+        "text": "dc8c463160c21870eb4cafbd003bc8396bf201e9342c0b5f07e5bf5c842d1df2",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      },
+      {
+        "rgba": "7f9b0583da066f285843556650f9ff5448a4053499823229b9206600fddf556e",
+        "text": "0b1a10b7af8b09241a17d09625de19648729e67b9826bceae84ae6a6cd810f56",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "shading-mesh7-cmyk": [
+      {
+        "rgba": "a943ef6048879b7f6c230b44a237cce5b65e622f259397536372e2ef7e5f1171",
+        "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "shading-function-47": [
+      {
+        "rgba": "1cb7c896a13cb7a1be528daf5ca914ed023c8fb496bc60e82c780879f6ced550",
+        "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "shading-axial": [
+      {
+        "rgba": "4cf0d34a818a5b56756858da21ae3924ef630b27eeb08cc18f112153dd8d8d33",
+        "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "shading-radial": [
+      {
+        "rgba": "f25c49c83befce462364dd4788070ee69cb1ae6216ded2f8bcdf794545d8e9f8",
+        "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "nonisolated": [
+      {
+        "rgba": "e9073e234704d5420588a9a8db0557ebdd8cdf14a5a51c8303a4a20eaeb68864",
+        "text": "991204fba2b6216d476282d375ab88d20e6108d109aecded97ef424ddd114706",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "groupcmyk-blend": [
+      {
+        "rgba": "3cc33b0896b726801fc7b40a111de0d9174ff8dc2a8014da5a67ffb82b59220c",
+        "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "intent-intents": [
+      {
+        "rgba": "e790ff2ddea6d37c1efcaf11e8bfd99dc81257c1ef1b64ee02ff56caad564e30",
+        "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "shading-mesh7-bulge": [
+      {
+        "rgba": "7f7c56c21b2b061a57c3664e9dbbfb41bbaeb5b9a2f3ce95f9f45c4a18567f34",
+        "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "flat": [
+      {
+        "rgba": "2f96e04a8412e8fd5b1c9c2d8e0d0033ba4fdfb157ccc9fe58fba22fff598ca9",
+        "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "pdf-jpeg-cmyk": [
+      {
+        "rgba": "0bc08d719f176858f5e67f5914aa4908e2ca3e4337f1bf4b44f142adfd9bbfb7",
+        "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "mask-rgb": [
+      {
+        "rgba": "a01d74a489d7748b92913e6367a54e1f1ef46245ea40f1914c3a62b86ab88ae3",
+        "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "mask-calrgb": [
+      {
+        "rgba": "a01d74a489d7748b92913e6367a54e1f1ef46245ea40f1914c3a62b86ab88ae3",
+        "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "invert-TR": [
+      {
+        "rgba": "480e4ef05adb477200701eb70def0cae2cac76690b369e7289f5ad2e2ecef4c4",
+        "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "invert-TR2": [
+      {
+        "rgba": "480e4ef05adb477200701eb70def0cae2cac76690b369e7289f5ad2e2ecef4c4",
+        "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "jpeg-default": [
+      {
+        "rgba": "22a8c6f136a90915ea6e41516b2527f8e63d4ae48af51710af61feee1010551c",
+        "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "jpeg-explicit": [
+      {
+        "rgba": "22a8c6f136a90915ea6e41516b2527f8e63d4ae48af51710af61feee1010551c",
+        "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "jpx": [
+      {
+        "rgba": "a68e6b60804aa6404935c7cb008943bbb85263621d890f9f0acecb0ed2c950c7",
+        "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ],
+    "transfer": [
+      {
+        "rgba": "8179a29433e794e7eddb84c30cb93038fde94205fdc332fb91c8ef5797909fca",
+        "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "identical": true,
+        "textExact": true,
+        "mae": 0,
+        "changed": 0,
+        "over": 0,
+        "max": 0
+      }
+    ]
+  }
+}
