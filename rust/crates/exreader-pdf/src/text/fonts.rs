@@ -1127,7 +1127,7 @@ type Slots = ([bool; 256], [bool; 256]);
 // inside << >>. A PDF object parser silently stops at that dictionary.
 // Expose just its three declarations as ordinary PostScript operands,
 // leaving every mapping operator and destination intact.
-fn cmap_declarations(bytes: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn cmap_declarations(bytes: &[u8]) -> Option<Vec<u8>> {
     let key = b"/CIDSystemInfo";
     let start = bytes.windows(key.len()).position(|w| w == key)? + key.len();
     let body = bytes[start..].trim_ascii_start().strip_prefix(b"<<")?;
@@ -1853,6 +1853,8 @@ fn math_symbol(family: &str, name: &str, code: u32) -> Option<char> {
             "bracketright" => ']',
             "braceleft" => '{',
             "braceright" => '}',
+            "slash" => '/',
+            "backslash" => '\\',
             "radicaltp" => '┌',
             "radicalbt" => '⎷',
             "radicalvertex" => '⏐',
@@ -2414,6 +2416,12 @@ mod coverage_tests {
             super::math_symbol("CMEX10", "angbracketleftBigg", 68),
             Some('⟨')
         );
+        assert_eq!(super::math_symbol("CMEX10", "slashBig", 46), Some('/'));
+        assert_eq!(
+            super::math_symbol("CMEX10", "backslashbigg", 47),
+            Some('\\')
+        );
+        assert_eq!(super::math_symbol("CMMI10", "slashBig", 46), None);
         assert_eq!(
             super::math_symbol("CMEX10", "angbracketleftoversize", 68),
             None

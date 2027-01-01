@@ -5,6 +5,9 @@
 Every sample is a fresh process, and the order of the two libraries alternates.
 The pixels and the text of all pages must be identical, unless --allow-changes
 is given. Results go to standard output. No files are written.
+
+--corpus checks the locked wild PDFs under WORK/corpus instead, once per
+library. It reports only documents that fail or differ.
 """
 import argparse
 import ctypes as c
@@ -93,15 +96,65 @@ def sample(library, path, width):
     return json.loads(done.stdout)
 
 
+def check_corpus(libraries, work, width, first, last, jobs):
+    from concurrent.futures import ThreadPoolExecutor
+    from wild_fetch import load_rows
+    here = Path(__file__).resolve().parent / "wild"
+    rows = [row for name in ("manifest.json", "holdout/manifest.json") for row in load_rows(here / name)]
+    rows = rows[first:last]
+
+    def run(job):
+        index, row = job
+        out = [None, None]
+        for which in (0, 1) if index % 2 == 0 else (1, 0):
+            try:
+                out[which] = sample(libraries[which], work / "corpus" / row["path"], width)
+            except SystemExit as exc:
+                out[which] = str(exc).rsplit(": ", 1)[-1]
+        return row, out
+
+    times, ratios = [dict.fromkeys(STAGES, 0.0) for _ in libraries], {k: [] for k in STAGES}
+    pages = same = 0
+    notes = []
+    with ThreadPoolExecutor(jobs) as pool:
+        for row, out in pool.map(run, enumerate(rows)):
+            if not all(isinstance(r, dict) for r in out):
+                notes.append((row["id"], *("ok" if isinstance(r, dict) else r for r in out)))
+                print(*notes[-1], flush=True)
+                continue
+            pages += out[0]["pages"]
+            kinds = [k for k in ("pixels", "text") if out[0][k + "_key"] != out[1][k + "_key"]]
+            same += not kinds
+            if kinds:
+                notes.append((row["id"], "different", *kinds))
+                print(*notes[-1], flush=True)
+            for stage in STAGES:
+                ratios[stage].append(out[1][stage] / out[0][stage])
+                for total, r in zip(times, out):
+                    total[stage] += r[stage]
+    print(f"documents {first} to {first + len(rows)}: {pages} pages, {same} identical, {len(notes)} noted")
+    for stage in STAGES:
+        old, new = (t[stage] / 1000 for t in times)
+        print(f"{stage:8} total {old:8.2f} s {new:8.2f} s, median ratio {median(ratios[stage]):.3f}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("libraries", nargs=2, type=Path, metavar="LIBRARY", help="baseline, then candidate")
-    parser.add_argument("files", nargs="+", type=Path, metavar="PDF")
+    parser.add_argument("files", nargs="*", type=Path, metavar="PDF")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--width", type=int, default=640)
     parser.add_argument("--allow-changes", action="store_true", help="report different output without failing")
+    parser.add_argument("--corpus", type=Path, metavar="WORK", help="QA folder of the locked wild PDFs")
+    parser.add_argument("--range", nargs=2, type=int, default=(0, 1000), metavar=("FIRST", "LAST"))
+    parser.add_argument("--jobs", type=int, default=2, help="parallel corpus documents")
     args = parser.parse_args()
     libraries = [p.resolve() for p in args.libraries]
+    if bool(args.corpus) == bool(args.files):
+        parser.error("provide PDF files or --corpus")
+    if args.corpus:
+        check_corpus(libraries, args.corpus, args.width, *args.range, args.jobs)
+        return
     ratios, changed = {k: [] for k in STAGES}, []
     print(f"{'document':28}{'pages':>6}" + "".join(f"{k + ' ms':>20}{'ratio':>7}" for k in STAGES))
     for path in args.files:

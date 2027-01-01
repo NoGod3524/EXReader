@@ -68,43 +68,73 @@ pub(super) fn repair_lazy<'a>(
 
 fn repair_entries<'a>(data: &[u8], face: impl FnOnce() -> Option<&'a FontRef<'a>>) -> Result<Map> {
     let mut result = Map::new();
-    let mut entries = UntypedIter::new(data);
     let face = std::cell::LazyCell::new(face);
     let mut inferred = None;
     let malformed = || Error::format("Invalid surrogate in PDF ToUnicode mapping");
+    for gid in isolated_surrogates(data) {
+        let Some(font) = *face else { return Ok(result) };
+        let map = inferred.get_or_insert_with(|| mappings(font, false));
+        let value = map
+            .as_ref()
+            .and_then(|m| m.get(&gid))
+            .ok_or_else(malformed)?;
+        // The embedded glyph identifies the character. Some exporters reorder
+        // the stray halves, so the declared one need not belong to it.
+        if value.chars().next().is_none_or(|ch| ch.len_utf16() != 2) {
+            return Err(malformed());
+        }
+        result.insert(gid, value.clone());
+    }
+    Ok(result)
+}
+
+/// The two-byte codes that a bfchar block sends to half of a surrogate pair.
+fn isolated_surrogates(data: &[u8]) -> Vec<u32> {
+    // Almost no map has such an entry, so look for its spelling first.
+    let suspicious = data.split(|&b| b == b'<').skip(1).any(|token| {
+        let mut digits = token
+            .iter()
+            .take_while(|&&b| b != b'>')
+            .filter(|b| !b.is_ascii_whitespace());
+        matches!(digits.next(), Some(b'd' | b'D'))
+            && matches!(digits.next(), Some(b'8' | b'9' | b'a'..=b'f' | b'A'..=b'F'))
+            && digits.count() == 2
+    });
+    if !suspicious {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut entry = |key: &[u8], value: &[u8]| {
+        if let (&[a, b], &[0xd8..=0xdf, _]) = (key, value) {
+            found.push(u32::from(u16::from_be_bytes([a, b])));
+        }
+    };
+    // The page operator stack is shorter than a legal block of 100 pairs, and
+    // it drops the whole block. Use it only where the block parser fails.
+    let normalized = super::fonts::cmap_declarations(data);
+    if let Ok(content) = lopdf::content::Content::decode(normalized.as_deref().unwrap_or(data)) {
+        for op in &content.operations {
+            if op.operator == "endbfchar" {
+                for [key, value] in op.operands.as_chunks().0 {
+                    if let (Ok(key), Ok(value)) = (key.as_str(), value.as_str()) {
+                        entry(key, value);
+                    }
+                }
+            }
+        }
+        return found;
+    }
+    let mut entries = UntypedIter::new(data);
     while let Some(op) = entries.next() {
         if &**op.operator != b"endbfchar" {
             continue;
         }
         let mut args = op.operands();
         while let (Some(Object::String(k)), Some(Object::String(v))) = (args.next(), args.next()) {
-            let ([a, b], [c, d]) = (k.as_bytes(), v.as_bytes()) else {
-                continue;
-            };
-            let unit = u16::from_be_bytes([*c, *d]);
-            if !(0xd800..=0xdfff).contains(&unit) {
-                continue;
-            }
-            let gid = u32::from(u16::from_be_bytes([*a, *b]));
-            let Some(font) = *face else { return Ok(result) };
-            let map = inferred.get_or_insert_with(|| mappings(font, false));
-            let value = map
-                .as_ref()
-                .and_then(|m| m.get(&gid))
-                .ok_or_else(malformed)?;
-            let mut buf = [0u16; 2];
-            let sequence = value
-                .chars()
-                .next()
-                .ok_or_else(malformed)?
-                .encode_utf16(&mut buf);
-            if sequence.len() != 2 || !sequence.contains(&unit) {
-                return Err(malformed());
-            }
-            result.insert(gid, value.clone());
+            entry(k.as_bytes(), v.as_bytes());
         }
     }
-    Ok(result)
+    found
 }
 #[derive(Clone, Copy)]
 struct Table<'a>(&'a [u8]);
@@ -323,7 +353,7 @@ pub(super) fn mappings(face: &FontRef<'_>, host: bool) -> Option<Map> {
 #[cfg(test)]
 mod tests {
     use super::repair_entries;
-    use std::cell::Cell;
+    use std::{cell::Cell, fmt::Write as _};
     #[test]
     fn only_an_isolated_surrogate_needs_the_program() {
         for (input, expected) in [
@@ -341,6 +371,25 @@ mod tests {
             .unwrap();
             assert_eq!(requested.get(), expected);
             assert!(result.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_isolated_surrogate_is_found_anywhere_in_a_full_block() {
+        for at in [0, 31, 32, 63, 99] {
+            let mut input = String::from("100 beginbfchar\n");
+            for i in 0..100 {
+                let target = if i == at { "D835" } else { "0041" };
+                writeln!(input, "<{:04X}> <{target}>", i + 1).unwrap();
+            }
+            input += "endbfchar";
+            let requested = Cell::new(false);
+            repair_entries(input.as_bytes(), || {
+                requested.set(true);
+                None
+            })
+            .unwrap();
+            assert!(requested.get(), "entry {at}");
         }
     }
 }

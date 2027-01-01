@@ -35,7 +35,7 @@ also agree on the raw UTF-8 of the same 13,545 pages. Most PDF.js differences
 These are single cold passes with two jobs competing for the processor. They
 show the order of magnitude, not a fine comparison.
 
-Remaining differences between Rust and native:
+Differences between Rust and native in that replay:
 
 * Text on five pages, 19 edits in total. `acl-long.212` page 3, `acl-long.357`
   page 4 and `acl-long.803` page 5 have 16 characters that only native
@@ -43,6 +43,24 @@ Remaining differences between Rust and native:
 * 11,333 pages are not pixel-identical. They differ in 0.1% of all pixels,
   with a mean absolute error of 0.0036 on the 0–255 scale.
 * Rust takes about three times as long as native to render a document.
+
+### Changes since the replay
+
+The tables above describe commit `a1a3060bc`. Later changes were compared with
+that commit by [the paired benchmark](../../tools/hell_corpus/ab_library.py) on
+all 1,000 documents, 2027-01-01. Every pixel is identical. The text differs only
+in the three papers above, where Rust now identifies all 16 characters: a slash
+of a TeX extension font, and Cambria Math letters whose map holds half of a
+surrogate pair. The comparison with native and PDF.js has not been repeated.
+
+| Rust, all documents | `a1a3060bc` | Current | Median ratio |
+| --- | ---: | ---: | ---: |
+| First pages, s | 40.1 | 38.8 | 0.96 |
+| All render calls, s | 404.9 | 376.3 | 0.92 |
+| Text, s | 77.5 | 76.3 | 0.98 |
+
+Pages of a document now share glyph masks and font checks, a page keeps the
+outlines of all its fonts, and hidden text behind a scan builds no outlines.
 
 All 200 IRS forms have the same XFA values, field count and layout snapshot in
 both libraries (34,561 fields, no errors).
@@ -102,6 +120,15 @@ example, put `{"acl-modern/2023.acl-long.405":[14]}` in a JSON file inside
 the run and add `--focus <path> --width 6000 --region 2360 1523 1279 1197`
 to reproduce a [large-image control](../../tools/hell_corpus/wild/zoom.md).
 Page labels are one-based. The region uses device pixels at the target width.
+
+To check a change against an earlier build, compare the two libraries without
+the JavaScript runtime. The second form needs only the restored PDFs. It lists
+every document whose pixels or text changed.
+
+```powershell
+python -B tools/hell_corpus/ab_library.py $old $new paper.pdf form.pdf --rounds 7
+python -B tools/hell_corpus/ab_library.py $old $new --corpus $env:EXR_QA_DIR
+```
 
 For a separate interactive-form check, run
 [the XFA audit](../../tools/hell_corpus/wild_layout.py) inside the same run.
