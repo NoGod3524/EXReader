@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
-// Node build driver. All generated files are kept inside the Rust workspace.
+// Node build driver. Guarded builds stay in the current QA directory.
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
-import { target } from "./scratch.mjs";
+import { sdkRoot, target } from "./scratch.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const sdk = join(root, "wasm", "pkg");
+const sdk = join(sdkRoot, "pkg");
 const bindgen = process.env.WASM_BINDGEN || "wasm-bindgen";
 const profile = process.argv.includes("--debug") ? "dev" : "wasm";
 const optimizeTransfer = process.argv.includes("--optimize-transfer");
@@ -56,6 +56,14 @@ if (!/\b0\.2\.130\b/.test(run(bindgen, ["--version"], true))) {
 run("cargo", ["rustc", "--locked", "--profile", profile, "--target", "wasm32-unknown-unknown",
   "-p", "exreader-wasm", "--lib", "--", "-C", "link-arg=-zstack-size=8388608"]);
 mkdirSync(sdk, { recursive: true });
+if (process.env.EXR_QA_DIR) {
+  const source = join(root, "wasm");
+  const { files } = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
+  for (const name of ["package.json", "LICENSE", "README.md", ...files]) {
+    if (!name.startsWith("pkg/")) copyFileSync(join(source, name), join(sdkRoot, name));
+  }
+}
+copyFileSync(join(root, "..", "licenses", "default-cmyk-profile.txt"), join(sdk, "default-cmyk-profile.txt"));
 const wasm = join(target, "wasm32-unknown-unknown", profile === "dev" ? "debug" : profile, "exreader_wasm.wasm");
 run(bindgen, [wasm, "--target", "web", "--out-dir", sdk, "--out-name", "exreader", "--no-typescript",
   ...(profile === "wasm" ? ["--remove-name-section", "--remove-producers-section"] : [])]);

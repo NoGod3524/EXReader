@@ -257,6 +257,41 @@ fn streams_with_one_profile_keep_their_ranges() {
 }
 
 #[test]
+fn oversized_profiled_image_reduces_before_color_conversion() {
+    use flate2::{Compression, write::ZlibEncoder};
+    use std::io::Write;
+
+    // Larger than the 16 MP full RGBA budget. Keep the test generator bounded too.
+    let encode = |pixel: &[u8]| {
+        let row = pixel.repeat(8194);
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        for _ in 0..2048 {
+            encoder.write_all(&row).unwrap();
+        }
+        encoder.finish().unwrap()
+    };
+    for (profile, sample, expected) in [
+        (b"RGB ", &[128, 64, 191][..], LINEAR),
+        (b"GRAY", &[128][..], [188; 3]),
+    ] {
+        let dict = "/Type /XObject /Subtype /Image /Width 8194 /Height 2048 /BitsPerComponent 8 /Filter /FlateDecode";
+        let pdf = book(
+            "/XObject << /Im 6 0 R >>",
+            "64 0 0 16 0 0 cm /Im Do",
+            &[
+                stream(&format!("/N {}", sample.len()), &linear_profile(profile)),
+                stream(
+                    &format!("{dict} /ColorSpace [/ICCBased 5 0 R] /SMask 7 0 R"),
+                    &encode(sample),
+                ),
+                stream(&format!("{dict} /ColorSpace /DeviceGray"), &encode(&[255])),
+            ],
+        );
+        check(&render(&pdf), 32, expected, 1, "banded ICC and mask");
+    }
+}
+
+#[test]
 fn intents_reach_paint_images_and_palettes() {
     let bytes = default_cmyk_bytes().unwrap();
     let profile = IccProfile::open(bytes, 4, None).unwrap().unwrap();

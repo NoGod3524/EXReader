@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT
-//! Font sources are copied once into immutable Rust handles. Shaping data,
-//! outlines and axis snapshots have independent SDK-owned storage.
+//! Font handles own their inputs or retain a shared, immutable host lease.
 use crate::{base::bitmap_owned, raw::*, support::*};
 use exreader_core::{
     error::{Error, Limits, Result},
+    source::FontBytes,
     text::Direction,
 };
 use exreader_reflow::{graphics::PathSegment, text::*};
-use std::ffi::{c_char, c_int, c_uchar, c_uint};
+use std::ffi::{c_char, c_int, c_uchar, c_uint, c_void};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 impl Handle for exr_font {
     type Data = Arc<FontSet>;
 }
@@ -98,6 +99,102 @@ pub unsafe extern "C" fn exr_font_create(
         status(error, || {
             let out = output(out)?;
             *out = give(Arc::new(FontSet::create(&font_inputs(inputs, count)?)?));
+            Ok(())
+        })
+    }
+}
+
+// One lease covers every face, including any retained by cloned layouts and
+// PDF fallback resolvers. Validation failures leave ownership with the caller.
+struct FontLease {
+    context: *mut c_void,
+    release: unsafe extern "C" fn(*mut c_void),
+    committed: AtomicBool,
+}
+
+// SAFETY: the context is opaque. The SDK permits release on the thread that
+// drops the last reference and the host keeps it valid until then.
+unsafe impl Send for FontLease {}
+// SAFETY: no shared operation dereferences the context. Only Drop invokes it.
+unsafe impl Sync for FontLease {}
+
+impl Drop for FontLease {
+    fn drop(&mut self) {
+        if *self.committed.get_mut() {
+            // SAFETY: the final owner releases the successfully adopted context once.
+            unsafe { (self.release)(self.context) };
+        }
+    }
+}
+
+struct BorrowedFace {
+    ptr: *const u8,
+    len: usize,
+    _lease: Arc<FontLease>,
+}
+
+// SAFETY: the host guarantees the allocation is readable and immutable on
+// every thread until the shared lease is released.
+unsafe impl Send for BorrowedFace {}
+// SAFETY: all reads are shared and the lease outlives every slice.
+unsafe impl Sync for BorrowedFace {}
+
+impl AsRef<[u8]> for BorrowedFace {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: verified nonempty and bounded at creation. The host supplies
+        // a single live immutable allocation for the lifetime of the lease.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+const _: crate::contracts::exr_font_create_borrowed = exr_font_create_borrowed;
+/// # Safety
+/// Descriptors and output slots must be valid for this call. The font ranges
+/// must remain immutable and readable until the single release callback, which
+/// may run on the thread dropping the last dependent handle. On failure the
+/// host keeps ownership and no callback is made.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn exr_font_create_borrowed(
+    inputs: *const exr_font_input,
+    count: usize,
+    context: *mut c_void,
+    release: exr_context_release_fn,
+    out: *mut *mut exr_font,
+    error: *mut exr_error,
+) -> exr_status {
+    // SAFETY: caller provides readable descriptors and exclusive output slots.
+    unsafe {
+        status(error, || {
+            let out = output(out)?;
+            let release =
+                release.ok_or_else(|| Error::argument("Missing font release callback"))?;
+            if inputs.is_null() || count == 0 {
+                return Err(Error::argument("Missing font inputs"));
+            }
+            let inputs = slice(inputs, count, MAX_FONT_FACES)?;
+            let lease = Arc::new(FontLease {
+                context,
+                release,
+                committed: AtomicBool::new(false),
+            });
+            let mut remaining = MAX_FONT_BYTES;
+            let mut faces = Vec::with_capacity(count);
+            for input in inputs {
+                if input.data.is_null() || input.size == 0 || input.face_index > i32::MAX as u32 {
+                    return Err(Error::argument("Invalid font input"));
+                }
+                remaining = remaining
+                    .checked_sub(input.size)
+                    .ok_or_else(|| Error::limit("Font set exceeds byte budget"))?;
+                let face = BorrowedFace {
+                    ptr: input.data.cast(),
+                    len: input.size,
+                    _lease: lease.clone(),
+                };
+                faces.push((FontBytes::new(Arc::new(face)), input.face_index));
+            }
+            *out = give(Arc::new(FontSet::create_shared(&faces)?));
+            lease.committed.store(true, Ordering::Release);
             Ok(())
         })
     }
@@ -227,11 +324,11 @@ pub unsafe extern "C" fn exr_font_source(
     unsafe {
         status(error, || {
             let out = output(source)?;
-            let f = get(font)?.source(index)?;
+            let (data, face_index) = get(font)?.encoded_source(index)?;
             *out = exr_font_input {
-                data: f.data.as_ptr().cast(),
-                size: f.data.len(),
-                face_index: f.face_index,
+                data: data.as_ptr().cast(),
+                size: data.len(),
+                face_index,
             };
             Ok(())
         })

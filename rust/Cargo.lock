@@ -893,6 +893,7 @@ dependencies = [
  "hayro-interpret",
  "hayro-syntax",
  "lopdf",
+ "moxcms",
  "p256",
  "p384",
  "p521",

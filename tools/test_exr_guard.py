@@ -171,15 +171,34 @@ class Sandbox(unittest.TestCase):
         with patch.object(os, "scandir", side_effect=deleting):
             self.assertEqual(guard.usage(self.repo, disposable=True), 3)
 
+    def test_concurrent_qa_removal_revalidates_remaining_files(self):
+        (self.repo / "payload").write_bytes(b"abc")
+        child = self.repo / "qa"
+        child.mkdir()
+        scan = os.scandir
+        attempts = []
+        def pending(path):
+            if Path(path) == child:
+                attempts.append(path)
+                if len(attempts) == 6:
+                    child.rmdir()
+                exc = PermissionError("delete pending")
+                exc.winerror = 5
+                raise exc
+            return scan(path)
+        with patch.object(os, "scandir", side_effect=pending), patch.object(time, "sleep"):
+            self.assertEqual(guard.usage(self.repo, disposable=True), 3)
+        self.assertEqual(len(attempts), 6)
+
     def test_unreadable_directory_still_blocks_measurement(self):
         for code in (5, 32, 33, 1234):
             with self.subTest(winerror=code):
                 exc = PermissionError("denied")
                 exc.winerror = code
-                with patch.object(os, "scandir", side_effect=exc) as scan:
+                with patch.object(os, "scandir", side_effect=exc) as scan, patch.object(time, "sleep"):
                     with self.assertRaises(PermissionError):
                         guard.usage(self.repo)
-                    self.assertEqual(scan.call_count, 1 if code == 1234 else 4)
+                    self.assertEqual(scan.call_count, 1 if code == 1234 else 9)
 
     def test_success_with_separate_reports(self):
         self.assertEqual(self.launch("""

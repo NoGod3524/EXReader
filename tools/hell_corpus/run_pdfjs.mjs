@@ -85,7 +85,7 @@ const init = performance.now();
 const engine = await (job.engine === "wasm" ? wasmAdapter() : pdfjsAdapter());
 if (job.profile) Object.assign(result, { init_ms: performance.now() - init, trials: [] });
 const indices = job.indices ?? Array.from({ length: job.pages }, (_, i) => i);
-const targets = indices.map(i => [i, null]);
+const targets = indices.map(i => [i, job.region ?? null]);
 if (job.tile) targets.push([0, job.tile]);
 
 async function trial(first) {
@@ -110,7 +110,7 @@ async function trial(first) {
       render += performance.now() - before;
       if (slot === 0) firstPage = open + render;
     } catch (e) {
-      fail(tile ? "tile" : "render p" + (index + 1), e);
+      fail(job.region ? "tile p" + (index + 1) : tile ? "tile" : "render p" + (index + 1), e);
       continue;
     }
     const { width, height, rgba } = image;

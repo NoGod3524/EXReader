@@ -5,11 +5,11 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { scratch } from "./scratch.mjs";
+import { scratch, sdkEntry } from "./scratch.mjs";
 
 const original = new URL("../../tests/", import.meta.url);
-const sdk = new URL("./pdf.mjs", import.meta.url);
-const wasm = new URL("./pkg/exreader_bg.wasm", import.meta.url);
+const sdk = sdkEntry;
+const wasm = new URL("./pkg/exreader_bg.wasm", sdk);
 const requested = process.argv.slice(2);
 await scratch("wasm-tests-", runRequested);
 

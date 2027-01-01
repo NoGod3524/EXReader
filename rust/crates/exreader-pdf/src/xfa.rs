@@ -18,6 +18,7 @@ const TEMPLATE_PREFIX: &str = "http://www.xfa.org/schema/xfa-template/";
 const MAX_PACKET: usize = 8 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
 const MAX_NODES: usize = 32_768;
+const MAX_TEMPLATE_ELEMENTS: usize = 524_288;
 const MAX_VALUES: usize = 4_096;
 const MAX_PATH: usize = 4_096;
 
@@ -999,8 +1000,9 @@ fn measure_attr(text: &str, flags: &mut u32) -> f64 {
         return 0.0;
     };
     match &text[end..] {
-        "" | "pt" => {}
-        "in" => value *= 72.0,
+        "pt" => {}
+        // XFA measurements without a unit are inches.
+        "" | "in" => value *= 72.0,
         "mm" => value *= 72.0 / 25.4,
         "cm" => value *= 72.0 / 2.54,
         "px" => value *= 0.75,
@@ -1034,35 +1036,52 @@ fn layout_mode(text: &str, flags: &mut u32) -> LayoutMode {
 }
 
 fn text_content(node: Node<'_, '_>) -> Result<Option<String>> {
+    // Markup inside a scalar is not part of its value.
     let mut out = String::new();
-    if !collect_text_node(node, &mut out) {
-        return Err(Error::limit("XFA field text limit"));
+    for child in node.children().filter(Node::is_text) {
+        let text = child.text().unwrap_or_default();
+        if text.len() > 65_536 - out.len() {
+            return Err(Error::limit("XFA field text limit"));
+        }
+        out.push_str(text);
     }
     Ok(Some(out))
 }
 
-fn collect_text_node(node: Node<'_, '_>, out: &mut String) -> bool {
-    for child in node.children() {
-        if child.is_text() {
-            if let Some(text) = child.text() {
-                if out.len() + text.len() > 65_536 {
-                    return false;
-                }
-                out.push_str(text);
-            }
-        } else if child.is_element() && !collect_text_node(child, out) {
-            return false;
+/// The element children that belong to the template namespace.
+fn template_children<'a, 'input>(node: Node<'a, 'input>) -> impl Iterator<Item = Node<'a, 'input>> {
+    node.children()
+        .filter(|child| child.is_element() && template_name(*child))
+}
+
+/// Bound the whole packet before recursing into its template.
+fn check_template_tree(root: Node<'_, '_>, control: Option<&Control<'_>>) -> Result<()> {
+    let mut pending = vec![(root, 1usize)];
+    let mut count = 0usize;
+    while let Some((node, depth)) = pending.pop() {
+        count += 1;
+        if depth > 64 || count > MAX_TEMPLATE_ELEMENTS {
+            return Err(Error::limit("XFA template XML limit"));
         }
+        if count.is_multiple_of(4096) {
+            check_cancelled(control)?;
+        }
+        pending.extend(
+            node.children()
+                .filter(Node::is_element)
+                .map(|child| (child, depth + 1)),
+        );
     }
-    true
+    Ok(())
 }
 
 struct TemplateParser {
     nodes: Vec<Element>,
     sheets: [Sheet; 64],
     page_area: usize,
+    // Whether the current page area already has its content area.
+    content: bool,
     bytes: usize,
-    visits: usize,
 }
 
 impl TemplateParser {
@@ -1091,10 +1110,6 @@ impl TemplateParser {
     ) -> Result<usize> {
         if self.nodes.len() >= MAX_NODES {
             return Err(Error::limit("XFA template node limit"));
-        }
-        self.visits += 1;
-        if self.visits > 524_288 {
-            return Err(Error::limit("XFA template XML limit"));
         }
         let mut start = if parent_is_template {
             0
@@ -1203,33 +1218,29 @@ impl TemplateParser {
                         Ok(())
                     }
                     Role::Area => {
+                        // Only the first content area configures the sheet.
+                        // It replaces the medium in either document order.
+                        if self.content {
+                            return Ok(());
+                        }
                         let sheet_index = self.page_area.saturating_sub(1).min(63);
+                        let sheet = &mut self.sheets[sheet_index];
                         let mut flags = 0u32;
-                        if local == "medium" && self.sheets[sheet_index].w == 0.0 {
+                        if local == "medium" {
                             let landscape = attr(node, "orientation") == "landscape";
-                            let w = measure_attr(
-                                attr(node, if landscape { "long" } else { "short" }),
-                                &mut flags,
-                            );
-                            let h = measure_attr(
-                                attr(node, if landscape { "short" } else { "long" }),
-                                &mut flags,
-                            );
-                            self.sheets[sheet_index].w = w;
-                            self.sheets[sheet_index].h = h;
-                        } else if local == "contentArea"
-                            && self.sheets[sheet_index].x == 0.0
-                            && self.sheets[sheet_index].y == 0.0
-                            && self.sheets[sheet_index].w == 0.0
-                            && self.sheets[sheet_index].h == 0.0
-                        {
-                            let sheet = &mut self.sheets[sheet_index];
+                            let (w, h) = if landscape {
+                                ("long", "short")
+                            } else {
+                                ("short", "long")
+                            };
+                            sheet.w = measure_attr(attr(node, w), &mut flags);
+                            sheet.h = measure_attr(attr(node, h), &mut flags);
+                        } else if local == "contentArea" {
+                            self.content = true;
                             sheet.x = measure_attr(attr(node, "x"), &mut flags);
                             sheet.y = measure_attr(attr(node, "y"), &mut flags);
                             sheet.w = measure_attr(attr(node, "w"), &mut flags);
                             sheet.h = measure_attr(attr(node, "h"), &mut flags);
-                        } else if local == "contentArea" {
-                            // Only the first contentArea configures the sheet.
                         }
                         Ok(())
                     }
@@ -1242,6 +1253,7 @@ impl TemplateParser {
                         return Err(Error::limit("XFA page area limit"));
                     }
                     self.page_area += 1;
+                    self.content = false;
                     self.add_element(node, Role::Area, index, false)?;
                 }
                 Ok(())
@@ -1323,7 +1335,7 @@ impl TemplateParser {
                     self.parse_ui(node, index);
                 }
                 "value" => {
-                    for child in node.children().filter(Node::is_element) {
+                    for child in template_children(node) {
                         if matches!(
                             child.tag_name().name(),
                             "text"
@@ -1346,9 +1358,9 @@ impl TemplateParser {
                     }
                 }
                 "caption" => {
-                    for child in node.children().filter(Node::is_element) {
+                    for child in template_children(node) {
                         if child.tag_name().name() == "value" {
-                            for text_node in child.children().filter(Node::is_element) {
+                            for text_node in template_children(child) {
                                 if text_node.tag_name().name() == "text"
                                     && self.nodes[index].caption.is_none()
                                 {
@@ -1362,7 +1374,7 @@ impl TemplateParser {
                     }
                 }
                 "items" => {
-                    for child in node.children().filter(Node::is_element) {
+                    for child in template_children(node) {
                         if matches!(child.tag_name().name(), "text" | "integer" | "boolean") {
                             let value = text_content(child)?;
                             if let Some(value) = value {
@@ -1379,7 +1391,7 @@ impl TemplateParser {
                 }
                 "calculate" => {
                     if self.nodes[index].script.is_none() {
-                        for child in node.children().filter(Node::is_element) {
+                        for child in template_children(node) {
                             if child.tag_name().name() == "script" {
                                 let mime = attr(child, "contentType");
                                 self.nodes[index].language =
@@ -1399,9 +1411,10 @@ impl TemplateParser {
                     }
                 }
                 "event" if attr(node, "ref") == "$layout" && attr(node, "activity") == "ready" => {
-                    for child in node.children().filter(Node::is_element) {
+                    for child in template_children(node) {
                         if child.tag_name().name() == "script"
                             && attr(child, "contentType") == "application/x-javascript"
+                            && self.nodes[index].ready.is_none()
                         {
                             let ready = text_content(child)?.unwrap_or_default();
                             self.charge(ready.len() + 1)?;
@@ -1420,7 +1433,7 @@ impl TemplateParser {
     }
 
     fn parse_ui(&mut self, node: Node<'_, '_>, index: usize) {
-        for child in node.children().filter(Node::is_element) {
+        for child in template_children(node) {
             let name = child.tag_name().name();
             match name {
                 "textEdit" | "defaultUi" => {
@@ -1521,19 +1534,20 @@ fn layout_snapshot_bytes(
             Err(error) => return Err(error),
         }
     }
-    let document = {
-        if template_xml.contains("<!DOCTYPE") || template_xml.contains("<!ENTITY") {
-            return Err(Error::unsupported("XFA template DTD is unsupported"));
-        }
-        let options = ParsingOptions {
-            allow_dtd: false,
-            nodes_limit: 65_536,
-            entity_resolver: None,
-        };
-        XmlDocument::parse_with_options(template_xml, options)
-            .map_err(|_| Error::format("Malformed XFA template"))?
+    let options = ParsingOptions {
+        allow_dtd: false,
+        // Every element can have a text or comment node on either side.
+        nodes_limit: 4 * MAX_TEMPLATE_ELEMENTS as u32,
+        entity_resolver: None,
     };
+    let document =
+        XmlDocument::parse_with_options(template_xml, options).map_err(|error| match error {
+            roxmltree::Error::DtdDetected => Error::unsupported("XFA template DTD is unsupported"),
+            roxmltree::Error::NodesLimitReached => Error::limit("XFA template XML limit"),
+            _ => Error::format("Malformed XFA template"),
+        })?;
     let root = document.root_element();
+    check_template_tree(root, control)?;
     let mut template_node = None;
     if root.tag_name().namespace() == Some(XDP_NS) && root.tag_name().name() == "xdp" {
         for child in root.children().filter(Node::is_element) {
@@ -1573,8 +1587,8 @@ fn layout_snapshot_bytes(
             nodes: Vec::new(),
             sheets: state.sheets,
             page_area: 0,
+            content: false,
             bytes: 0,
-            visits: 0,
         };
         for child in template_node.children().filter(Node::is_element) {
             if template_name(child) {
@@ -1594,8 +1608,11 @@ fn layout_snapshot_bytes(
         state.sheets = parser.sheets;
         state.page_area = parser.page_area;
         state.bytes = parser.bytes;
-        state.visits = parser.visits;
     }
+    let needs_rendering = match catalog_dict.get(b"NeedsRendering") {
+        Some(raw) => doc.resolve(raw)?.as_bool().unwrap_or(false),
+        None => false,
+    };
     state.values.sort_by(|a, b| a.key.cmp(&b.key));
     if !state.nodes.is_empty() {
         compute_indices(&mut state.nodes);
@@ -1633,10 +1650,6 @@ fn layout_snapshot_bytes(
             None,
         )?;
         if state.has_master {
-            let needs_rendering = catalog_dict
-                .get(b"NeedsRendering")
-                .and_then(PdfValue::as_bool)
-                .unwrap_or(false);
             let pages = if needs_rendering {
                 let page_index = locate(&mut state, height - 2e-6)?;
                 page_index + 1
@@ -1714,12 +1727,7 @@ fn layout_snapshot_bytes(
         }
     }
     // Optionally align hybrid widgets when NeedsRendering is false.
-    if !state.fields.is_empty()
-        && !catalog_dict
-            .get(b"NeedsRendering")
-            .and_then(PdfValue::as_bool)
-            .unwrap_or(false)
-    {
+    if !state.fields.is_empty() && !needs_rendering {
         align_hybrid_widgets(
             &mut doc,
             catalog_dict.get(b"AcroForm").cloned(),
@@ -1785,15 +1793,16 @@ fn compute_indices(nodes: &mut [Element]) {
     }
 }
 
-fn columns_width(text: &str, mut span: u32, flags: &mut u32) -> f64 {
+/// Consume the next `span` columns, so that each cell of a row continues
+/// after the previous one.
+fn columns_width(rest: &mut &str, mut span: u32, flags: &mut u32) -> f64 {
     let mut width = 0.0;
-    let mut rest = text;
     while span > 0 && !rest.is_empty() {
         span -= 1;
-        rest = rest.trim_start_matches([' ', '\t']);
+        *rest = rest.trim_start_matches([' ', '\t']);
         let end = rest.find([' ', '\t']).unwrap_or(rest.len());
         let token = &rest[..end];
-        rest = &rest[end..];
+        *rest = &rest[end..];
         if token.is_empty() {
             break;
         }
@@ -1815,7 +1824,7 @@ fn compute_widths(nodes: &mut [Element]) {
             && let Some(widths) = nodes[i].widths.clone()
         {
             let mut flags = nodes[i].flags;
-            nodes[i].w = columns_width(&widths, MAX_VALUES as u32, &mut flags)
+            nodes[i].w = columns_width(&mut widths.as_str(), MAX_VALUES as u32, &mut flags)
                 + nodes[i].left
                 + nodes[i].right;
             nodes[i].flags = flags;
@@ -1865,19 +1874,27 @@ fn lookup_value<'a>(values: &'a [MetadataEntry], key: &str, group: bool) -> Opti
     }
 }
 
-fn reference_key(values: &[MetadataEntry], reference: &str, index: usize) -> Option<String> {
-    let mut key = String::new();
+/// Resolve an explicit path. Without a root it is relative to `base`.
+fn reference_key(
+    values: &[MetadataEntry],
+    base: &str,
+    reference: &str,
+    index: usize,
+) -> Option<String> {
+    let mut key = base.to_owned();
     let rest = if let Some(rest) = reference.strip_prefix("$record.") {
         let first = values.first()?;
         let end = first.key.find(']')?;
         if end >= MAX_PATH {
             return None;
         }
-        key.push_str(&first.key[..=end]);
+        first.key[..=end].clone_into(&mut key);
         rest
-    } else if let Some(rest) = reference.strip_prefix("$data.") {
-        rest
-    } else if let Some(rest) = reference.strip_prefix("xfa.datasets.data.") {
+    } else if let Some(rest) = reference
+        .strip_prefix("$data.")
+        .or_else(|| reference.strip_prefix("xfa.datasets.data."))
+    {
+        key.clear();
         rest
     } else if let Some(rest) = reference.strip_prefix("$.") {
         rest
@@ -1954,60 +1971,84 @@ fn component(key: &mut String, part: &str, index: usize) -> bool {
     true
 }
 
+/// The data path of one instance, and its value when the data has it. The
+/// descendants of a missing group still resolve below that group's path.
 struct BoundValue {
     path: String,
     value: Option<String>,
+    found: bool,
+}
+
+impl BoundValue {
+    fn missing(path: String) -> Self {
+        Self {
+            path,
+            value: None,
+            found: false,
+        }
+    }
 }
 
 fn binding(
-    state: &LayoutState<'_>,
+    state: &mut LayoutState<'_>,
     element: &Element,
     index: usize,
     base: &str,
-) -> Option<BoundValue> {
+) -> Result<BoundValue> {
     let group = element.role == Role::Container;
     let mut path = base.to_owned();
     if element.binding == BindMode::None || element.role == Role::Draw {
-        return None;
+        return Ok(BoundValue::missing(path));
     }
     if element.binding == BindMode::Ref {
-        path = reference_key(&state.values, element.reference.as_deref()?, index)?;
+        let resolved = element
+            .reference
+            .as_deref()
+            .and_then(|reference| reference_key(&state.values, base, reference, index));
+        let Some(resolved) = resolved else {
+            return Ok(BoundValue::missing(String::new()));
+        };
+        path = resolved;
     } else if element.name.is_empty() {
-        return None;
+        return Ok(BoundValue::missing(path));
     } else if element.binding == BindMode::Global && !group {
         let mut key = String::new();
         if !component(&mut key, &element.name, 0) {
-            return None;
+            return Ok(BoundValue::missing(key));
         }
-        let mut matched: Option<&MetadataEntry> = None;
-        for item in &state.values {
+        let mut matched: Option<usize> = None;
+        for position in 0..state.values.len() {
+            step_work(state)?;
+            let item = &state.values[position];
             if item.key.len() >= key.len()
                 && (item.key.len() == key.len()
                     || item.key.as_bytes()[item.key.len() - key.len() - 1] == b'.')
                 && item.key.ends_with(&key)
             {
                 if matched.is_some() {
-                    return None;
+                    return Ok(BoundValue::missing(key));
                 }
-                matched = Some(item);
+                matched = Some(position);
             }
         }
-        let item = matched?;
-        if item.key.len() > MAX_PATH {
-            return None;
-        }
-        return Some(BoundValue {
-            path: item.key.clone(),
-            value: Some(item.value.clone()),
+        let item = matched
+            .map(|position| &state.values[position])
+            .filter(|item| item.key.len() <= MAX_PATH);
+        return Ok(match item {
+            Some(item) => BoundValue {
+                path: item.key.clone(),
+                value: Some(item.value.clone()),
+                found: true,
+            },
+            None => BoundValue::missing(key),
         });
     } else if !component(&mut path, &element.name, index) {
-        return None;
+        return Err(Error::limit("XFA data path limit"));
     }
-    let found = lookup_value(&state.values, &path, group);
-    found.map(|value| BoundValue {
-        path,
-        value: if group { None } else { Some(value.to_owned()) },
-    })
+    let value = lookup_value(&state.values, &path, group);
+    let found = value.is_some();
+    let value = value.filter(|_| !group).map(str::to_owned);
+    Ok(BoundValue { path, value, found })
 }
 
 fn locate(state: &mut LayoutState<'_>, y: f64) -> Result<usize> {
@@ -2072,7 +2113,7 @@ fn arrange(
     x: f64,
     y: f64,
     width: f64,
-    widths: Option<&str>,
+    mut widths: Option<&str>,
     inherited: u32,
     mode: LayoutMode,
     depth: usize,
@@ -2126,12 +2167,15 @@ fn arrange(
         let mut k = 0u32;
         while k < maximum {
             step_work(state)?;
-            let bound = binding(state, &node, node.data_index + k as usize, bind_base);
-            if bound.is_none() && k >= minimum {
+            let bound = binding(state, &node, node.data_index + k as usize, bind_base)?;
+            if !bound.found && k >= minimum {
                 break;
             }
-            let bound_path = bound.as_ref().map(|value| value.path.clone());
-            let mut value = bound.and_then(|value| value.value);
+            let BoundValue {
+                path: bound_path,
+                mut value,
+                ..
+            } = bound;
             let part = if !node.name.is_empty() {
                 node.name.clone()
             } else if node.role == Role::Field {
@@ -2163,7 +2207,7 @@ fn arrange(
                 line
             };
             if matches!(mode, LayoutMode::Row | LayoutMode::ReverseRow)
-                && let Some(widths) = widths
+                && let Some(widths) = &mut widths
             {
                 let cell = columns_width(widths, node.span, &mut flags);
                 if cell > 0.0 {
@@ -2187,7 +2231,8 @@ fn arrange(
             {
                 cursor = 0.0;
                 dx = 0.0;
-                line = dy + height;
+                line = height;
+                dy = height;
             }
             if matches!(mode, LayoutMode::RightLeft | LayoutMode::ReverseRow) {
                 dx = width - dx - w;
@@ -2219,8 +2264,8 @@ fn arrange(
                         state,
                         i + 1,
                         node.end,
-                        som.as_str(),
-                        som.as_str(),
+                        &bound_path,
+                        &som,
                         0.0,
                         0.0,
                         (w - node.left - node.right).max(0.0),
@@ -2244,7 +2289,7 @@ fn arrange(
                     state,
                     i + 1,
                     node.end,
-                    bound_path.as_deref().unwrap_or(bind_base),
+                    &bound_path,
                     &som,
                     x + dx + node.left,
                     y + dy + node.top,
@@ -2269,7 +2314,7 @@ fn arrange(
                     emit_field(
                         state,
                         &node,
-                        bound_path.as_deref(),
+                        &bound_path,
                         value.as_deref(),
                         x + dx,
                         y + dy,
@@ -2323,7 +2368,7 @@ fn page_expression(script: &str, rhs: &str) -> bool {
 fn emit_field(
     state: &mut LayoutState<'_>,
     node: &Element,
-    bound_path: Option<&str>,
+    bound_path: &str,
     value: Option<&str>,
     x: f64,
     y: f64,
@@ -2393,9 +2438,27 @@ fn emit_field(
     } else {
         None
     };
+    let path = value.map(|_| bound_path.to_owned());
+    for text in [
+        Some(node.name.as_str()),
+        Some(som),
+        path.as_deref(),
+        Some(&value_string),
+        node.caption.as_deref(),
+        on_value.as_deref(),
+        off_value.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if text.len() >= MAX_PACKET - state.bytes {
+            return Err(Error::limit("XFA snapshot size limit"));
+        }
+        state.bytes += text.len() + 1;
+    }
     state.fields.push(PdfXfaField {
         name: Some(node.name.clone()),
-        path: value.and_then(|_| bound_path.map(str::to_owned)),
+        path,
         value: Some(value_string),
         caption: node.caption.clone(),
         on_value,
@@ -2553,24 +2616,33 @@ fn align_hybrid_widgets(
             ));
         }
     }
-    for index in 0..state.fields.len() {
-        let Some(template_path) = state.fields[index].template_path.clone() else {
+    // Count the fields and widgets of each path. Only a unique pair aligns.
+    let mut paths: std::collections::HashMap<&str, (usize, usize, usize)> =
+        std::collections::HashMap::new();
+    for field in &state.fields {
+        if let Some(path) = field.template_path.as_deref() {
+            paths.entry(path).or_default().0 += 1;
+        }
+    }
+    for (index, (name, _, _)) in widgets.iter().enumerate() {
+        if let Some(entry) = paths.get_mut(name.as_str()) {
+            entry.1 += 1;
+            entry.2 = index;
+        }
+    }
+    let pairs: Vec<Option<usize>> = state
+        .fields
+        .iter()
+        .map(|field| match paths.get(field.template_path.as_deref()?) {
+            Some(&(1, 1, widget)) => Some(widget),
+            _ => None,
+        })
+        .collect();
+    for (field, widget) in state.fields.iter_mut().zip(pairs) {
+        let Some(widget) = widget else {
             continue;
         };
-        let field_matches = state
-            .fields
-            .iter()
-            .filter(|field| field.template_path.as_deref() == Some(template_path.as_str()))
-            .count();
-        let matches: Vec<&(String, usize, [f64; 4])> = widgets
-            .iter()
-            .filter(|(name, _, _)| name == &template_path)
-            .collect();
-        if field_matches != 1 || matches.len() != 1 {
-            continue;
-        }
-        let (_, page, bounds) = matches[0];
-        let field = &mut state.fields[index];
+        let (_, page, bounds) = &widgets[widget];
         field.page = *page;
         field.bounds = *bounds;
         field.flags = (field.flags & !PDF_XFA_APPROXIMATE) | PDF_XFA_WIDGET;
@@ -3165,6 +3237,10 @@ impl JsSelectParser<'_> {
             return None;
         }
         self.cursor += 1;
+        let inner = self.text.as_bytes().get(self.cursor)?;
+        if !inner.is_ascii_alphabetic() && *inner != b'_' {
+            return None;
+        }
         let node = self.identifier()?;
         if node.len() >= 128 || self.text.as_bytes().get(self.cursor).copied() != Some(quote) {
             return None;
@@ -3310,9 +3386,10 @@ impl XfaExprParser<'_, '_, '_> {
         }
         let bytes = self.text.as_bytes();
         let start = self.cursor;
-        if start < bytes.len() && (bytes[start].is_ascii_alphabetic() || bytes[start] == b'$') {
+        let named = |byte: u8| byte.is_ascii_alphabetic() || byte == b'_';
+        if start < bytes.len() && (named(bytes[start]) || bytes[start] == b'$') {
             let mut end = start;
-            while end < bytes.len() && bytes[end].is_ascii_alphabetic() {
+            while end < bytes.len() && named(bytes[end]) {
                 end += 1;
             }
             let name = self.text[start..end].to_owned();
@@ -3380,7 +3457,7 @@ impl XfaExprParser<'_, '_, '_> {
                 let candidate = self.cursor;
                 if candidate < self.text.len() {
                     let byte = self.text.as_bytes()[candidate];
-                    if byte.is_ascii_alphabetic() || byte == b'$' {
+                    if byte.is_ascii_alphabetic() || matches!(byte, b'$' | b'_') {
                         let end = self.text[candidate..]
                             .find(['(', ')', ',', ' ', '\t', '\r', '\n'])
                             .map_or(self.text.len(), |offset| candidate + offset);
@@ -3541,12 +3618,12 @@ impl XfaExprParser<'_, '_, '_> {
                         return Ok(number);
                     }
                 }
-            } else if text[s..].starts_with("$.") {
+            } else if text[s..].starts_with("$.") && !self.javascript {
                 s += 2;
             }
         }
         let relative = !data && s == operand_start;
-        let prefix = at;
+        let mut prefix = at;
         let mut key = source[..at].to_owned();
         let mut wild: Option<usize> = None;
         loop {
@@ -3561,7 +3638,7 @@ impl XfaExprParser<'_, '_, '_> {
             {
                 s += 1;
             }
-            if at + (s - name_start) + 16 > MAX_PATH {
+            if key.len() + (s - name_start) + 16 > MAX_PATH {
                 self.fail(PdfXfaCalculation::Unsupported);
                 return Ok(0.0);
             }
@@ -3623,40 +3700,34 @@ impl XfaExprParser<'_, '_, '_> {
         }
         let mut value = 0.0;
         let mut count = 0usize;
-        let mut current_prefix = prefix;
-        let mut searched_fallback = false;
         loop {
-            let mut matches = Vec::new();
-            let field_count = self.model.fields.len();
-            for i in 0..field_count {
+            for i in 0..self.model.fields.len() {
+                self.model.step()?;
+                let field = &self.model.fields[i];
                 let path = if data {
-                    self.model.fields[i].path.clone()
+                    &field.path
                 } else {
-                    self.model.fields[i].template_path.clone()
+                    &field.template_path
                 };
-                if matches_path(path.as_deref(), &key, wild) {
-                    matches.push(i);
+                if !matches_path(path.as_deref(), &key, wild) {
+                    continue;
                 }
-            }
-            if matches.len() > 1 && wild.is_none() {
-                self.fail(PdfXfaCalculation::Unresolved);
-                return Ok(0.0);
-            }
-            for field_index in matches {
+                let kind = field.kind;
                 count += 1;
-                if self.javascript && self.model.fields[field_index].kind != PdfXfaKind::Numeric {
-                    self.fail(PdfXfaCalculation::Unsupported);
-                    return Ok(0.0);
-                }
-                if !evaluate_xfa_field(self.model, field_index, self.depth + 1)? {
+                if count > 1 && wild.is_none() {
                     self.fail(PdfXfaCalculation::Unresolved);
                     return Ok(0.0);
                 }
-                let text_value = self.model.fields[field_index]
-                    .value
-                    .clone()
-                    .unwrap_or_default();
-                let Some(number) = crate::form_calc::parse_form_number(&text_value) else {
+                if self.javascript && kind != PdfXfaKind::Numeric {
+                    self.fail(PdfXfaCalculation::Unsupported);
+                    return Ok(0.0);
+                }
+                if !evaluate_xfa_field(self.model, i, self.depth + 1)? {
+                    self.fail(PdfXfaCalculation::Unresolved);
+                    return Ok(0.0);
+                }
+                let text_value = self.model.fields[i].value.as_deref().unwrap_or_default();
+                let Some(number) = crate::form_calc::parse_form_number(text_value) else {
                     self.fail(PdfXfaCalculation::Invalid);
                     return Ok(0.0);
                 };
@@ -3668,23 +3739,23 @@ impl XfaExprParser<'_, '_, '_> {
             if count > 0 {
                 break;
             }
-            if relative && current_prefix > 0 && !searched_fallback {
-                searched_fallback = true;
-                let mut parent = current_prefix - 1;
+            // A relative name can refer to any enclosing scope, nearest first.
+            // An explicit data path or this.parent never changes scope.
+            if relative && prefix > 0 {
+                let mut parent = prefix - 1;
                 while parent > 0 && key.as_bytes()[parent - 1] != b'.' {
                     parent -= 1;
                 }
                 if let Some(position) = wild.as_mut() {
-                    *position -= current_prefix - parent;
+                    *position -= prefix - parent;
                 }
-                key.replace_range(parent..current_prefix, "");
-                current_prefix = parent;
+                key.replace_range(parent..prefix, "");
+                prefix = parent;
                 continue;
             }
             self.fail(PdfXfaCalculation::Unresolved);
             return Ok(0.0);
         }
-        let _ = prefix;
         Ok(value)
     }
 }

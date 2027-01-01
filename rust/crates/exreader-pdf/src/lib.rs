@@ -672,9 +672,9 @@ impl PdfDocument {
         control: Option<&Control<'_>>,
     ) -> Result<()> {
         check_cancelled(control)?;
-        self.check_annotation_objects(page, control)?;
+        let annotations = self.check_annotation_objects(page, control)?;
         self.page_at(page)?;
-        let overlay = self.overlay(page, matrix[0].hypot(matrix[1]), control)?;
+        let overlay = self.overlay(page, matrix[0].hypot(matrix[1]), annotations, control)?;
         let doc = overlay.as_deref().unwrap_or(&self.pdf);
         let raw = doc
             .pages()
@@ -696,19 +696,10 @@ impl PdfDocument {
         &self,
         page: usize,
         zoom: f64,
+        annotations: bool,
         control: Option<&Control<'_>>,
     ) -> Result<Option<Arc<Pdf>>> {
-        let raw = self
-            .pdf
-            .pages()
-            .get(page)
-            .ok_or_else(|| Error::argument("Invalid PDF page"))?;
-        if !self.has_optional_content_groups()
-            && raw
-                .raw()
-                .get::<hayro_syntax::object::Array<'_>>(b"Annots")
-                .is_none()
-        {
+        if !annotations && !self.has_optional_content_groups() {
             return Ok(None);
         }
         self.ensure_ocg(false, control)?;
@@ -753,9 +744,9 @@ impl PdfDocument {
         control: Option<&Control<'_>>,
     ) -> Result<Bitmap> {
         let draw = |cache: Option<&render::PageCache>| {
-            self.check_annotation_objects(page, control)?;
+            let annotations = self.check_annotation_objects(page, control)?;
             let geometry = self.page_at(page)?.geometry;
-            let overlay = self.overlay(page, scale * geometry.unit_scale, control)?;
+            let overlay = self.overlay(page, scale * geometry.unit_scale, annotations, control)?;
             let pdf = overlay.as_deref().unwrap_or(&self.pdf);
             let raw_page = pdf
                 .pages()
@@ -873,8 +864,11 @@ impl FixedDocument for PdfDocument {
 impl PdfDocument {
     // A parser may skip an unreadable object just as it skips a dangling
     // reference. Consult the strict reader only for such ambiguous entries.
-    fn check_annotation_objects(&self, page: usize, control: Option<&Control<'_>>) -> Result<()> {
-        use hayro_syntax::object::{Array, Object};
+    // Report whether drawing needs an annotated view. Links without an
+    // appearance remain available for navigation but produce no ink, so
+    // they need neither a PDF revision nor a second parser for each page.
+    fn check_annotation_objects(&self, page: usize, control: Option<&Control<'_>>) -> Result<bool> {
+        use hayro_syntax::object::{Array, Name, Object};
         check_cancelled(control)?;
         if let Some(items) = self
             .pdf
@@ -887,12 +881,24 @@ impl PdfDocument {
             if raw >= limit {
                 return Err(Error::limit("PDF page exceeds 4096 annotations"));
             }
-            if raw != items.filter_iter::<Object<'_>>().take(limit).count() {
+            // Retain annotation progress callbacks and strict validation
+            // for ambiguous resources, active appearances and layer state.
+            let mut needs_view = control.is_some();
+            let mut count = 0;
+            for entry in items.filter_iter::<Object<'_>>().take(limit) {
+                count += 1;
+                needs_view |= !matches!(entry, Object::Dict(d)
+                    if !d.contains_key(b"AP") && !d.contains_key(b"OC")
+                    && d.get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Link"));
+            }
+            if raw != count {
                 edit::EditDocument::open(self.document_bytes()?)?
                     .check_annotation_objects(page, control)?;
+                return Ok(true);
             }
+            return Ok(needs_view);
         }
-        Ok(())
+        Ok(false)
     }
 
     fn annotations_with_index(
@@ -1083,3 +1089,26 @@ fn extract_page_geometry(
 
 /// Whether this build includes the local certificate verification backend.
 pub const CRYPTO_AVAILABLE: bool = cfg!(feature = "crypto");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_only_pages_keep_links_without_an_overlay() {
+        let pdf = include_bytes!("../../../../tests/fixtures/pdf-reader-links.pdf");
+        let doc = PdfDocument::open_reader_memory(pdf, &PdfOpenOptions::default(), None).unwrap();
+        assert!(!doc.check_annotation_objects(0, None).unwrap());
+        let options = RenderOptions::default();
+        let page = doc.render(0, 1., &options, None).unwrap();
+        assert!(doc.ocg.lock().unwrap().overlay.is_none());
+        let links = doc.load_annotations(0, None).unwrap();
+        assert_ne!(links.len(), 0);
+        // The path with an observation callback still builds the full view.
+        let control = Control::with_cancel(&|| false);
+        assert!(doc.check_annotation_objects(0, Some(&control)).unwrap());
+        let observed = doc.render(0, 1., &options, Some(&control)).unwrap();
+        assert!(doc.ocg.lock().unwrap().overlay.is_some());
+        assert_eq!(page.pixels, observed.pixels);
+    }
+}

@@ -68,13 +68,16 @@ class Reader:
         bitmap = Bitmap()
         try:
             args = (None, c.byref(bitmap), self.err)
-            if tile:
-                self.check(self.lib.exr_fixed_render_tile(self.doc, index, tile["scale"], tile["x"], tile["y"],
-                                                          tile["w"], tile["h"], *args))
+            if tile and "scale" in tile:
+                scale = tile["scale"]
             else:
                 g = self.pages[index].geometry
                 axis = 1 if g.rotation % 180 else 0
                 scale = width / ((g.bounds[axis+2] - g.bounds[axis]) * g.unit_scale)
+            if tile:
+                self.check(self.lib.exr_fixed_render_tile(self.doc, index, scale, tile["x"], tile["y"],
+                                                          tile["w"], tile["h"], *args))
+            else:
                 self.check(self.lib.exr_fixed_render(self.doc, index, scale, *args))
             if self.track_bitmap:
                 self.bitmap_ns = perf_counter_ns()
@@ -131,7 +134,7 @@ def measure(job, reader=Reader):
     engine = reader(Path(job["library"]))
     init_ms = (perf_counter_ns() - init) / 1e6
     indices = job["indices"] if "indices" in job else range(job["pages"])
-    targets = [(i, None) for i in indices]
+    targets = [(i, job.get("region")) for i in indices]
     if job["tile"]:
         targets.append((0, job["tile"]))
     result = dict(pages=0, surfaces=[], text=[], timings=[], errors=[])
@@ -163,7 +166,7 @@ def measure(job, reader=Reader):
                         if slot == 0:
                             first = (opened + elapsed) / 1e6
                     except ValueError as exc:
-                        stage = "tile" if tile else f"render p{index+1}"
+                        stage = f"tile p{index+1}" if job.get("region") else "tile" if tile else f"render p{index+1}"
                         errors.append(f"{stage} / {exc}")
                         continue
                     digest = sha256(rgba).hexdigest()

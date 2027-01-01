@@ -4,15 +4,23 @@
 //!
 //! [`Profiles`] belongs to one render or text scan. It opens every embedded
 //! profile stream once, so operators, tiles and images that select the same
-//! space share its transforms. Without the `icc` feature no profile opens and
-//! ICCBased spaces use their Alternate.
+//! space share its transforms. Builds without either ICC backend use
+//! the Alternate color space. LittleCMS takes priority if both features are set.
 
-#[cfg(feature = "icc")]
+#[cfg(any(feature = "icc", feature = "portable-icc"))]
 pub(crate) use enabled::{Profile, Profiles};
-#[cfg(not(feature = "icc"))]
-pub(crate) use fallback::{Profile, Profiles};
-
 #[cfg(feature = "icc")]
+pub(super) use exreader_core::icc::{IccProfile, Intent};
+#[cfg(all(feature = "portable-icc", not(feature = "icc")))]
+mod portable;
+#[cfg(all(feature = "portable-icc", not(feature = "icc")))]
+pub(super) use exreader_core::icc_profile::Intent;
+#[cfg(not(any(feature = "icc", feature = "portable-icc")))]
+pub(crate) use fallback::{Profile, Profiles};
+#[cfg(all(feature = "portable-icc", not(feature = "icc")))]
+pub(super) use portable::IccProfile;
+
+#[cfg(any(feature = "icc", feature = "portable-icc"))]
 mod enabled {
     use std::borrow::Cow;
     use std::collections::HashMap;
@@ -20,8 +28,9 @@ mod enabled {
     use std::io::Read as _;
     use std::sync::OnceLock;
 
+    use super::{IccProfile, Intent};
     use exreader_core::error::{Control, Error, Result};
-    use exreader_core::icc::{IccProfile, Intent, MAX_PROFILE_BYTES};
+    use exreader_core::icc_profile::MAX_PROFILE_BYTES;
     use hayro_syntax::Filter;
     use hayro_syntax::object::{ObjectIdentifier, Stream};
 
@@ -192,7 +201,7 @@ mod enabled {
     }
 }
 
-#[cfg(not(feature = "icc"))]
+#[cfg(not(any(feature = "icc", feature = "portable-icc")))]
 mod fallback {
     use exreader_core::error::{Control, Result};
     use hayro_syntax::object::{ObjectIdentifier, Stream};

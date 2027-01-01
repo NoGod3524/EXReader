@@ -21,7 +21,7 @@ use hayro_syntax::object::stream::ImageDecodeParams;
 use hayro_syntax::object::{Array, Dict, Number, Object, ObjectIdentifier, Stream};
 
 use super::ccitt::{self, CcittParams};
-use super::color::{ColorSpace, EvaluatedColor, RenderingIntent, rgb_to_gray_srgb};
+use super::color::{ColorSpace, EvaluatedColor, IccSource, RenderingIntent, rgb_to_gray_srgb};
 use super::function::EvalBudget;
 use super::surface::{MASK_ALPHA, MASK_GRAY, PdfImageLayer, byte};
 
@@ -1005,8 +1005,7 @@ pub(crate) fn decode(
     }
     let count = space.as_ref().map(ColorSpace::num_components);
     let explicit = count.map(|n| src.decode(n)).transpose()?.flatten();
-    // Only direct, unmodified RGB and gray samples can be averaged before
-    // color conversion. Other formats keep the ordinary allocation limit.
+    // Large continuous sample planes are reduced one band at a time.
     let oversized = header.width.max(header.height) > 8192 || pixels > 16 * 1024 * 1024;
     // A minified, axis-aligned bilevel page needs an area integral even
     // when it fits the normal RGBA budget. Four point samples can otherwise
@@ -1124,8 +1123,25 @@ pub(crate) fn decode(
     // A soft mask replaces an explicit or color-key mask.
     let unkeyed = src.get(b"Mask", b"").is_none() || src.get(b"SMask", b"").is_some();
     // Direct samples are averaged first. Decode then applies to the averages.
-    let streamed =
-        banded && matches!(space, Some(ColorSpace::DeviceGray | ColorSpace::DeviceRGB)) && unkeyed;
+    // Like the native renderer, reduce one- and three-channel ICC images
+    // in input space, then apply the embedded profile to the reduced grid.
+    // Never treat an arbitrary Alternate or premultiplied data as raw RGB.
+    let continuous = matches!(
+        space,
+        Some(
+            ColorSpace::DeviceGray
+                | ColorSpace::DeviceRGB
+                | ColorSpace::IccBased {
+                    n: 1 | 3,
+                    source: IccSource::Profile(_),
+                    ..
+                }
+        )
+    );
+    let streamed = banded
+        && unkeyed
+        && continuous
+        && !matches!(src.get(b"SMask", b""), Some(Object::Stream(ref mask)) if mask.dict().contains_key(b"Matte"));
     // Palette colors and a color key resolve per index, before averaging. An
     // explicit stencil keeps the full sample grid and the ordinary limit.
     let palette = banded
@@ -1760,6 +1776,11 @@ fn validate_jbig2(
     }
     let mut page = false;
     let mut region = false;
+    // Page information alone paints the declared default pixel. Track
+    // this narrow case separately so damaged regions still fail validation.
+    let mut uniform = true;
+    let mut association = 0;
+    let mut ended = false;
     while !data.is_empty() {
         check_cancelled(control)?;
         if data.len() < 11 {
@@ -1787,6 +1808,11 @@ fn validate_jbig2(
         if pos + 4 > data.len() {
             return Err(bad("JBIG2 segment bounds"));
         }
+        let owner = if flags & 64 == 0 {
+            u32::from(data[pos - 1])
+        } else {
+            number(&data[pos - 4..])
+        };
         let length = number(&data[pos..]) as usize;
         data = &data[pos + 4..];
         if !packed && length == u32::MAX as usize && kind == 38 {
@@ -1795,6 +1821,22 @@ fn validate_jbig2(
         let body = data
             .get(..length)
             .ok_or_else(|| bad("JBIG2 segment length"))?;
+        uniform &= count == 0
+            && match kind {
+                48 => {
+                    !page
+                        && owner != 0
+                        && length == 19
+                        && body[16] & 128 == 0
+                        && body[17] & 128 == 0
+                }
+                49 if page && owner == association && !ended && length == 0 => {
+                    ended = true;
+                    true
+                }
+                51 => page && owner == 0 && length == 0 && data.is_empty(),
+                _ => false,
+            };
         if matches!(kind, 6 | 7 | 22 | 23 | 38 | 39 | 42 | 43 | 48) {
             if length < if kind == 48 { 19 } else { 17 } {
                 return Err(bad("JBIG2 region length"));
@@ -1805,6 +1847,8 @@ fn validate_jbig2(
                     return Err(bad("ambiguous JBIG2 page height"));
                 }
                 page = true;
+                association = owner;
+                uniform &= h == header.height;
                 if w != header.width || (h != u32::MAX && h != header.height) {
                     return Err(bad("JBIG2 page geometry"));
                 }
@@ -1817,7 +1861,7 @@ fn validate_jbig2(
         }
         data = &data[length..];
     }
-    if !region || packed && !page {
+    if !(region || (page && uniform)) || packed && !page {
         return Err(bad("JBIG2 page lacks an image region"));
     }
     Ok(())

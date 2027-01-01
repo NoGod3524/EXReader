@@ -1097,6 +1097,14 @@ pub type exr_font_create = unsafe extern "C" fn(
     out: *mut *mut exr_font,
     error: *mut exr_error,
 ) -> exr_status;
+pub type exr_font_create_borrowed = unsafe extern "C" fn(
+    inputs: *const exr_font_input,
+    count: usize,
+    context: *mut ::std::os::raw::c_void,
+    release: exr_context_release_fn,
+    out: *mut *mut exr_font,
+    error: *mut exr_error,
+) -> exr_status;
 pub type exr_font_create_glyphs = unsafe extern "C" fn(
     inputs: *const exr_font_input,
     count: usize,

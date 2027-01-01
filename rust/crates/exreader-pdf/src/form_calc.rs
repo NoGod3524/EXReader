@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-//! Restricted declarative AcroForm calculation and range validation actions
-//! (`AFSimple_Calculate` / `AFRange_Validate`). No JavaScript engine is used.
+//! Restricted AcroForm calculations and range validation. Accept the built-in
+//! helpers and a single numeric `event.value` expression without a JS engine.
 
 use exreader_core::error::{Control, Error, Result, check_cancelled};
 
@@ -71,15 +71,24 @@ pub(crate) fn evaluate_form_calculations(
                 .as_array()
                 .ok_or_else(|| Error::format("Invalid PDF calculation order"))?
                 .to_vec();
+            let mut names = std::collections::HashMap::new();
+            let mut targets = std::collections::HashMap::new();
+            let mut budget = 64 * 1024 * 1024usize;
+            for (i, field) in model.fields.iter().enumerate() {
+                check_cancelled(control)?;
+                budget = budget
+                    .checked_sub(field.name.len() + 1)
+                    .ok_or_else(|| Error::limit("PDF form calculation lookup budget exceeded"))?;
+                names.entry(field.name.as_str()).or_insert(i);
+                targets.entry(model.entries[i].id).or_insert(i);
+            }
             for item in order {
                 check_cancelled(control)?;
                 let target = doc.resolve(&item)?;
                 let (target_id, _) = EditDocument::reference_id(&item)
                     .or_else(|| EditDocument::reference_id(&target))
                     .ok_or_else(|| Error::format("Invalid PDF calculation order"))?;
-                let Some(field_index) =
-                    model.entries.iter().position(|entry| entry.id == target_id)
-                else {
+                let Some(&field_index) = targets.get(&target_id) else {
                     return Err(Error::format(
                         "Unknown or repeated field in PDF calculation order",
                     ));
@@ -91,9 +100,15 @@ pub(crate) fn evaluate_form_calculations(
                 }
                 let script = fields[field_index]
                     .calculation
-                    .clone()
+                    .as_deref()
                     .ok_or_else(|| Error::format("Missing PDF calculation script"))?;
-                let value = calculate_script(doc, model, &fields, &script)?;
+                let value = calculate_script(script, |name| {
+                    check_cancelled(control)?;
+                    let &index = names
+                        .get(name)
+                        .ok_or_else(|| Error::format("Missing PDF form calculation dependency"))?;
+                    lookup_operand(model, &fields, index)
+                })?;
                 fields[field_index].value.clone_from(&value);
                 fields[field_index].pending = false;
                 fields[field_index].multiple = false;
@@ -222,13 +237,11 @@ fn read_action(doc: &mut EditDocument<'_>, raw: &PdfValue, scripts: &mut usize) 
     Ok(script)
 }
 
-fn calculate_script(
-    doc: &mut EditDocument<'_>,
-    model: &FormModel,
-    fields: &[CalcField],
-    script: &str,
-) -> Result<String> {
+fn calculate_script(script: &str, mut field: impl FnMut(&str) -> Result<f64>) -> Result<String> {
     let mut parser = ScriptParser::new(script);
+    if parser.take("event") {
+        return parser.assignment(field);
+    }
     parser.literal("AFSimple_Calculate")?;
     parser.literal("(")?;
     let (op, op_len) = parser.quoted()?;
@@ -258,11 +271,11 @@ fn calculate_script(
     let mut correction = 0.0f64;
     let mut count = 0usize;
     loop {
-        let (name, name_len) = parser.quoted()?;
+        let (name, _) = parser.quoted()?;
         if count >= 4_096 {
             return Err(Error::limit("PDF calculation operand limit"));
         }
-        let operand = lookup_operand(doc, model, fields, name, name_len)?;
+        let operand = field(name)?;
         if count == 0 {
             value = operand;
         } else if op < 2 {
@@ -300,39 +313,21 @@ fn calculate_script(
     Ok(format_form_number(value))
 }
 
-fn lookup_operand(
-    doc: &mut EditDocument<'_>,
-    model: &FormModel,
-    fields: &[CalcField],
-    name: &str,
-    _name_len: usize,
-) -> Result<f64> {
-    let mut work = 0usize;
-    for (index, field) in model.fields.iter().enumerate() {
-        let length = field.name.len();
-        work = work.saturating_add(length + 1);
-        if work > 64 * 1024 * 1024 {
-            return Err(Error::limit("PDF form calculation lookup budget exceeded"));
-        }
-        if field.name != name {
-            continue;
-        }
-        if fields[index].pending {
-            return Err(Error::format(
-                "Forward or cyclic PDF calculation dependency",
-            ));
-        }
-        if fields[index].multiple
-            || !matches!(field.kind, PdfFieldKind::Text | PdfFieldKind::Choice)
-            || (field.kind == PdfFieldKind::Text && field.flags & ((1 << 13) | (1 << 20)) != 0)
-        {
-            return Err(Error::unsupported("Unsupported PDF dynamic form action"));
-        }
-        return parse_form_number(&fields[index].value)
-            .ok_or_else(|| Error::argument("Expected a numeric PDF field"));
+fn lookup_operand(model: &FormModel, fields: &[CalcField], index: usize) -> Result<f64> {
+    let field = &model.fields[index];
+    let value = &fields[index];
+    if value.pending {
+        return Err(Error::format(
+            "Forward or cyclic PDF calculation dependency",
+        ));
     }
-    let _ = doc;
-    Err(Error::format("Missing PDF form calculation dependency"))
+    if value.multiple
+        || !matches!(field.kind, PdfFieldKind::Text | PdfFieldKind::Choice)
+        || (field.kind == PdfFieldKind::Text && field.flags & ((1 << 13) | (1 << 20)) != 0)
+    {
+        return Err(Error::unsupported("Unsupported PDF dynamic form action"));
+    }
+    parse_form_number(&value.value).ok_or_else(|| Error::argument("Expected a numeric PDF field"))
 }
 
 fn validate_range(
@@ -541,6 +536,127 @@ impl<'a> ScriptParser<'a> {
         let value = parse_decimal_str(&self.text[start..cursor])
             .ok_or_else(|| Error::unsupported("Unsupported PDF dynamic form action"))?;
         self.cursor = cursor;
+        Ok(value)
+    }
+
+    // One numeric assignment only. We never pass document text to a JS
+    // engine. Reject unknown tokens, extra statements and writes to fields.
+    fn assignment(&mut self, mut field: impl FnMut(&str) -> Result<f64>) -> Result<String> {
+        self.literal(".")?;
+        self.word("value")?;
+        self.literal("=")?;
+        let mut budget = 4096;
+        let value = self.expression(0, 0, &mut budget, &mut field)?;
+        self.take(";");
+        self.finish()?;
+        if !value.is_finite() || value.abs() > 1e12 {
+            return Err(Error::limit("PDF calculation result out of range"));
+        }
+        Ok(format_form_number(value))
+    }
+
+    fn expression(
+        &mut self,
+        precedence: u8,
+        depth: usize,
+        budget: &mut usize,
+        field: &mut impl FnMut(&str) -> Result<f64>,
+    ) -> Result<f64> {
+        if depth >= 32 || *budget == 0 {
+            return Err(Error::limit("PDF calculation expression limit"));
+        }
+        *budget -= 1;
+        self.skip_space();
+        let mut value = if self.take("(") {
+            let result = self.expression(0, depth + 1, budget, field)?;
+            self.literal(")")?;
+            result
+        } else if self.take("this") {
+            self.literal(".")?;
+            self.word("getField")?;
+            self.literal("(")?;
+            let (name, _) = self.quoted()?;
+            self.literal(")")?;
+            self.literal(".")?;
+            self.word("value")?;
+            field(name)?
+        } else if self.take("Number") {
+            self.literal("(")?;
+            let result = self.expression(0, depth + 1, budget, field)?;
+            self.literal(")")?;
+            result
+        } else if self.take("Math") {
+            self.literal(".")?;
+            let op = ["round", "ceil", "floor", "abs", "max", "min"]
+                .into_iter()
+                .find(|op| self.take(op))
+                .ok_or_else(|| Error::unsupported("Unsupported PDF math function"))?;
+            self.literal("(")?;
+            let mut result = self.expression(0, depth + 1, budget, field)?;
+            result = match op {
+                "round" => result.floor() + f64::from(result - result.floor() >= 0.5),
+                "ceil" => result.ceil(),
+                "floor" => result.floor(),
+                "abs" => result.abs(),
+                _ => {
+                    while self.take(",") {
+                        let rhs = self.expression(0, depth + 1, budget, field)?;
+                        result = if op == "max" {
+                            result.max(rhs)
+                        } else {
+                            result.min(rhs)
+                        };
+                    }
+                    result
+                }
+            };
+            self.literal(")")?;
+            result
+        } else if self.text[self.cursor..].starts_with(['+', '-']) {
+            let negative = self.take("-");
+            if !negative {
+                self.literal("+")?;
+            }
+            if self.text[self.cursor..].starts_with(if negative { '-' } else { '+' }) {
+                return Err(Error::unsupported("Unsupported PDF calculation operator"));
+            }
+            let result = self.expression(3, depth + 1, budget, field)?;
+            if negative { -result } else { result }
+        } else {
+            self.decimal()?
+        };
+        loop {
+            self.skip_space();
+            let remaining = &self.text[self.cursor..];
+            if remaining.starts_with("++") || remaining.starts_with("--") {
+                return Err(Error::unsupported("Unsupported PDF calculation operator"));
+            }
+            let Some(op) = remaining.as_bytes().first().copied() else {
+                break;
+            };
+            let level = match op {
+                b'+' | b'-' => 1,
+                b'*' | b'/' => 2,
+                _ => break,
+            };
+            if level < precedence {
+                break;
+            }
+            self.cursor += 1;
+            let rhs = self.expression(level + 1, depth + 1, budget, field)?;
+            value = match op {
+                b'+' => value + rhs,
+                b'-' => value - rhs,
+                b'*' => value * rhs,
+                _ if rhs == 0. => {
+                    return Err(Error::argument("Division by zero in PDF calculation"));
+                }
+                _ => value / rhs,
+            };
+            if !value.is_finite() {
+                return Err(Error::limit("PDF calculation overflow"));
+            }
+        }
         Ok(value)
     }
 

@@ -172,20 +172,26 @@ impl PdfFormChange {
     }
 }
 
-/// An owned font payload used to draw Unicode form appearances as outlines.
+/// A shared font payload used to draw Unicode form appearances as outlines.
 #[derive(Debug, Clone)]
 pub struct PdfFormFont {
-    pub(crate) data: Arc<[u8]>,
+    pub(crate) data: exreader_core::source::FontBytes,
     face_index: u32,
 }
 
 impl PdfFormFont {
     /// Create a font reference from owned bytes and a collection face index.
     pub fn from_bytes(data: impl Into<Arc<[u8]>>, face_index: u32) -> Self {
-        Self {
-            data: data.into(),
+        let bytes: Arc<[u8]> = data.into();
+        Self::from_shared(
+            exreader_core::source::FontBytes::new(Arc::new(bytes)),
             face_index,
-        }
+        )
+    }
+
+    /// Reuse the backing storage of a layout or host font for this document.
+    pub fn from_shared(data: exreader_core::source::FontBytes, face_index: u32) -> Self {
+        Self { data, face_index }
     }
 
     /// Load a font file from disk (up to 128 MiB).

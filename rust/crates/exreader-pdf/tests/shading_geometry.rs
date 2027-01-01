@@ -511,6 +511,66 @@ fn shading_respects_cancellation_work_budget_and_invalid_bbox() {
 }
 
 #[test]
+fn repeated_gradients_reuse_samples_without_crossing_form_color_spaces() {
+    let mut pdf = Document::with_version("1.7");
+    let tree = pdf.new_object_id();
+    let mut ramp = axial_dict([0., 0., 4., 0.], None, None);
+    ramp.as_dict_mut().unwrap().set("ColorSpace", "Ink");
+    let sh = pdf.add_object(ramp);
+    let mut form = |rgb: [i64; 3], uses: usize| {
+        let color = rgb.map(Object::from).to_vec();
+        let ink = vec![
+            Object::from("Separation"),
+            Object::from("Spot"),
+            Object::from("DeviceRGB"),
+            Object::Dictionary(dictionary! {
+                "FunctionType" => 2i64, "Domain" => vec![0.into(), 1.into()],
+                "C0" => color.clone(), "C1" => color, "N" => 1i64,
+            }),
+        ];
+        pdf.add_object(Stream::new(
+            dictionary! {
+                "Type"=>"XObject", "Subtype"=>"Form",
+                "BBox"=>vec![0.into(),0.into(),4.into(),4.into()],
+                "Resources"=>dictionary!{
+                    "Shading"=>dictionary!{"S"=>sh},
+                    "ColorSpace"=>dictionary!{"Ink"=>ink},
+                },
+            },
+            b"/S sh\n".repeat(uses),
+        ))
+    };
+    // Re-evaluating two functions per entry on every pass exceeds the
+    // million-step page limit. The second form uses the same indirect ramp.
+    let red = form([1, 0, 0], 1000);
+    let blue = form([0, 0, 1], 1);
+    let content = pdf.add_object(Stream::new(
+        dictionary! {},
+        b"/A Do 1 0 0 1 4 0 cm /B Do".to_vec(),
+    ));
+    let page = pdf.add_object(dictionary! {
+        "Type"=>"Page", "Parent"=>tree, "MediaBox"=>vec![0.into(),0.into(),8.into(),4.into()],
+        "Resources"=>dictionary!{"XObject"=>dictionary!{"A"=>red, "B"=>blue}},
+        "Contents"=>content,
+    });
+    pdf.objects.insert(
+        tree,
+        dictionary! {
+            "Type"=>"Pages","Count"=>1i64,"Kids"=>vec![page.into()]
+        }
+        .into(),
+    );
+    let root = pdf.add_object(dictionary! {"Type"=>"Catalog","Pages"=>tree});
+    pdf.trailer.set("Root", root);
+    let mut bytes = Vec::new();
+    pdf.save_to(&mut bytes).unwrap();
+    let doc = PdfDocument::open_reader_memory(&bytes, &PdfOpenOptions::default(), None).unwrap();
+    let paint = doc.render(0, 1., &RenderOptions::default(), None).unwrap();
+    assert_eq!(paint.pixel_rgba(2, 2), Some([255, 0, 0, 255]));
+    assert_eq!(paint.pixel_rgba(6, 2), Some([0, 0, 255, 255]));
+}
+
+#[test]
 fn native_radial_table_bounds_function_work_and_preserves_tile_phase() {
     // A six-level function evaluated independently at every covered pixel
     // would consume over one million steps even before antialiasing.

@@ -39,8 +39,8 @@ The Rust SDK exports all **135 of 135** public C ABI functions declared by [audi
 
 ### ABI contracts and symbol parity
 
-- DLL export audit against `include/exr/*.h`: **532 / 532** public SDK symbols exported (`audio.h` 76/76, `library.h` 50/50, `textindex.h` 9/9, 0 unknown symbols).
-- C++ signature and C/Rust layout verification: matched **532** function declarations, **40** callback signatures, **176** concrete records, and **994** field types and offsets.
+- DLL export audit against `include/exr/*.h`: **533 / 533** public SDK symbols exported (`audio.h` 76/76, `library.h` 50/50, `textindex.h` 9/9, 0 unknown symbols).
+- C++ signature and C/Rust layout verification: matched **533** function declarations, **40** callback signatures, **176** concrete records, and **994** field types and offsets.
 - Static archive (`EXR_STATIC` + `exreader_abi.lib` with `userenv.lib ws2_32.lib bcrypt.lib ntdll.lib advapi32.lib shell32.lib winmm.lib`): compiled and passed `test_abi.c` (9 checks), `test_audio_output.c` (17 checks, headless), `test_textindex_component.c`, and `test_library_component.c`.
 - `tests/test_dll_unload.c`: passed 64 DLL unload checks against `exreader_abi.dll`.
 

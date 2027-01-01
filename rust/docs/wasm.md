@@ -17,6 +17,8 @@ node wasm/test.mjs reader
 node wasm/browser.mjs
 ```
 
+Run automated builds inside the repository guard. Under `EXR_QA_DIR`, the driver assembles the entire package in `wasm-sdk/`. All checks and the size tool use this copy, including its generated glue. Package that folder inside the same guard run. The paths below describe manual builds outside the agent environment.
+
 The build uses Cargo.lock, the size-optimized `wasm` profile and an 8 MiB stack. It writes `wasm/pkg/exreader.js` and `wasm/pkg/exreader_bg.wasm`. Build both together when updating the crate. For an unoptimized diagnostic build, use `node wasm/build.mjs --debug`.
 
 Production builds remove the Wasm name and producers sections with wasm-bindgen. Set `WASM_OPT` to a local Binaryen wasm-opt executable for an additional `-Oz` pass. The npm distribution also works with `WASM_OPT_JS` set to the absolute path of its Node script. Choose one of these options. This extra pass keeps the complete module together and requires no runtime dependencies. Debug builds skip both size reductions.
@@ -36,7 +38,7 @@ With either Binaryen setting, `--optimize-transfer` selects code folding and two
 
 Release builds remap the project, user home, Cargo and rustup directories to generic names in compiler-generated paths. The driver passes these arguments through `CARGO_ENCODED_RUSTFLAGS` to the build process only, preserving inherited flags and paths containing spaces. Debug builds keep the original source paths.
 
-The browser test runs a local headless Chromium executable, a fresh test profile under `target/` and a temporary loopback origin. Set `CHROME` when the executable is outside the default location. The test exercises native DOM selection, safe links, internal navigation, XFA preview and persistence, range reads and pixel agreement between the main module and real Workers.
+The browser test runs a local headless Chromium executable, a fresh test profile in the QA folder or under `target/` and a temporary loopback origin. Set `CHROME` when the executable is outside the default location. The test exercises native DOM selection, stream-scoped tagged content, image descriptions, AcroForm controls and edits, safe links, internal navigation, XFA preview and persistence, range reads and pixel agreement between the main module and real Workers.
 
 ```sh
 cargo fmt -p exreader-wasm -- --check
@@ -48,7 +50,7 @@ cargo test --locked -p exreader-pdf --test pdf_text_sdk
 
 ## Package
 
-Build first. The tarball contains the compiled module, wrappers, Workers, declarations and MIT license. The package is private and can be installed from a local archive. On Windows, use `npm.cmd` if the shell blocks npm.ps1.
+Build first. The tarball contains the compiled module, wrappers, Workers, declarations, MIT license and the default CMYK profile notice. The package is private and can be installed from a local archive. On Windows, use `npm.cmd` if the shell blocks npm.ps1.
 
 ```sh
 npm pack ./wasm --offline --ignore-scripts --cache ./target/npm-cache --pack-destination ./target
@@ -99,6 +101,54 @@ export async function loadTiles(url, tiles, signal) {
 - `setFormField`, `setCalculatedFormFields`, `setXfaFields` and `setCalculatedXfaFields` return a new PDF revision. `previewXfaFields` addresses template paths without writing. `save()` returns a copy. `setLayerVisibility` changes the current view only.
 - `verifySignature` reports integrity. Explicit trust validation requires DER trust anchors and a UTC validation time. Supply CRLs for a complete revocation decision. A matching certificate fingerprint alone does not establish trust.
 
+## Page layers
+
+Use a dedicated element per layer. `renderStructureLayer` follows the structure
+tree, maps a marked-content identifier within its page and stream, and
+slices the text using UTF-8 byte offsets. It exposes headings, lists, table
+roles and image descriptions. Unclaimed text remains readable. An untagged
+page uses `readingText`. With both layers present, mark the visual text layer
+`aria-hidden="true"` so assistive technology reads the text only once.
+Keep the link and form layers available to the keyboard.
+
+```js
+import {renderStructureLayer, renderFormLayer} from "./wasm/pdf.mjs";
+
+export async function mountPage(pdf, page, scale, semantic, forms, proposeEdit) {
+  const snapshot = await pdf.textLayer(page, {bidi: true});
+  renderStructureLayer(semantic, snapshot, await pdf.structure(), {page});
+  renderFormLayer(forms, await pdf.formFields(page), await pdf.pageInfo(page),
+                  {scale, onChange: proposeEdit});
+}
+```
+
+AcroForm changes are proposals. The caller handles editing, saving,
+reporting errors and rebuilding the form layer after a calculation or a
+rejected edit. A multiple-selection field returns an array of export values.
+Read-only, unsupported, password, rich-text and file-selection fields stay
+passive. A host without an edit handler gets a read-only layer.
+
+`setCalculatedFormFields` accepts `AFSimple_Calculate`, `AFRange_Validate`
+and one numeric assignment to `event.value`. Expressions can use decimal
+numbers, parentheses, unary signs, arithmetic, `this.getField("name").value`,
+`Number`, and `Math.round`, `abs`, `ceil`, `floor`, `min` or `max`. The
+interpreter enforces calculation order, rejects cycles, extra statements,
+unrecognized operations and nonfinite results, and limits the expression
+to 32 nested levels and 4,096 operands. The PDF supplies no executable JS
+to the host. XFA uses its separate template and calculation APIs.
+
+## Portable color
+
+The default `exreader-wasm` feature `portable-icc` uses moxcms to transform
+embedded profiles and display CMYK. Native builds with `icc` retain
+LittleCMS even if both features are enabled. Both backends validate the
+tag directory and data budgets before opening a profile. An unusable
+embedded profile selects its PDF Alternate. The bundled display profile
+is also used in the reverse direction for CMYK transparency groups. Test
+the portable backend separately with
+`cargo test --locked -p exreader-pdf --features portable-icc --lib`.
+The transforms can differ in gamut mapping and channel rounding.
+
 ## Resource limits
 
 Memory-backed documents and whole-document HTTP operations are limited to 128 MiB. Range sources accept logical lengths up to 2,147,483,647 bytes. The HTTP origin must supply correct byte ranges and identity encoding. An initial 200 response falls back to a bounded full download. For cross-origin reads, expose range and validator headers to the browser.
@@ -107,7 +157,7 @@ A missing range unwinds the synchronous operation. The JavaScript driver awaits 
 
 ## Compatibility checks
 
-The test driver redirects imports and fixture URLs in temporary copies under `target/wasm-tests/`. It leaves the repository tests untouched.
+The test driver redirects imports and fixture URLs in temporary copies in the QA folder or under `target/`. It leaves the repository tests untouched.
 
 | Command | Coverage |
 | --- | --- |
@@ -118,6 +168,23 @@ The test driver redirects imports and fixture URLs in temporary copies under `ta
 | `node wasm/test.mjs reader` | Original complete reader script, including both size assertions |
 
 ### Size and compatibility
+
+A Windows check with portable ICC, WebAssembly bindgen 0.2.130,
+Binaryen 123.0.0 and Node 24.19.0 produced these results for the
+first color-enabled SDK. Subsequent PDF fixes can change the byte counts.
+
+| Build | Raw | gzip level 9 | Brotli | Code payload | Data payload |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| wasm-bindgen | 6,281,488 | 2,709,341 | 2,184,587 | 4,434,650 | 1,825,356 |
+| Driver `--optimize-transfer` | 6,070,368 | 2,702,223 | 2,179,917 | 4,224,866 | 1,825,388 |
+
+The transfer build passed the streaming tests, all 16 semantic tests,
+all 29 reader cases and the package checks in Node and headless Chrome.
+The package also rendered page 1 of `2023.acl-long.905`, page 3 of
+`2023.acl-long.635` and page 5 of `22-913_3204` at 640 pixels wide. The
+original Emscripten size assertions still fail for the Rust package.
+
+### Before portable ICC
 
 The following measurements use a single wasm-bindgen 0.2.130 output compiled with Rust 1.99.0. Both optional passes use Binaryen 123.0.0. Node.js 24.19.0 measured the complete module in bytes.
 

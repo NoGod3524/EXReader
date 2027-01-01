@@ -88,7 +88,7 @@ impl Resolver {
         let embedded = glyph.font_data();
         let target_hint = embedded
             .as_ref()
-            .and_then(|d| FontRef::from_index(d.data.as_ref().as_ref(), 0).ok())
+            .and_then(|d| super::alternates::face(d.data.as_ref().as_ref(), name))
             .and_then(|f| hints(&f, id));
         let grid = f64::from(host.head().ok()?.units_per_em());
         let tolerance = if host.cff().is_ok() && grid.to_bits() != 1000f64.to_bits() && grid >= 256.

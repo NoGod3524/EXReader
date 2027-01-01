@@ -5,9 +5,12 @@ import {createHash} from "node:crypto";
 import {readFileSync as read} from "node:fs";
 import {createRequire} from "node:module";
 import {resolve} from "node:path";
-import {createPDFEngine} from "../../wasm/pdf.mjs";
+import {pathToFileURL} from "node:url";
 
 const work=resolve(process.argv[2]);
+const entry=process.argv[3] ? pathToFileURL(resolve(process.argv[3],"pdf.mjs")) : "../../wasm/pdf.mjs";
+const {createPDFEngine}=await import(entry);
+const runtime=resolve(process.argv[4] || resolve(work,"node"));
 const rows=JSON.parse(read(0));
 const sha=b=>createHash("sha256").update(b).digest("hex");
 const kinds=["text","numeric","date","check","choice","button","signature","other"];
@@ -31,7 +34,8 @@ try {
   }
 } finally {await engine.destroy();}
 
-const {chromium}=createRequire(resolve("build/package.json"))("playwright-core");
+const requireModules=createRequire(resolve(process.argv[4] || "build","package.json"));
+const {chromium}=requireModules("playwright-core");
 const browser=await chromium.launch({headless:true,executablePath:process.env.CHROME || undefined});
 try {
   const page=await browser.newPage();
@@ -42,7 +46,7 @@ try {
     if(key==="/") return route.fulfill({body:"<!doctype html>",contentType:"text/html"});
     if(inputs.has(key)) return route.fulfill({body:inputs.get(key).data,contentType:"application/pdf"});
     if(!/^\/(build|cmaps|wasm|iccs|standard_fonts)\/[\w.-]+$/.test(key)) return route.abort();
-    const path=resolve(work,"node/build/pdfjs",key.slice(1));
+    const path=resolve(runtime,"build/pdfjs",key.slice(1));
     const mime=path.endsWith(".mjs")?"text/javascript":path.endsWith(".wasm")?"application/wasm":"application/octet-stream";
     return route.fulfill({body:read(path),contentType:mime});
   });

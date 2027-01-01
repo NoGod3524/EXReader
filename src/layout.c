@@ -339,14 +339,8 @@ exr_status exr_book_fonts(const exr_document *d, exr_font *fallback,
   }
   if (used == base) { exr_font_ref(fallback); *out = fallback; }
   else {
-    status = fallback->manager_order ? exr_font_create_managed(inputs, used, out, e) :
-                                      exr_font_create(inputs, used, out, e);
+    status = exr_font_extend(fallback, inputs, base, used, out, e);
     if (status != EXR_OK) goto done;
-    (*out)->base_count = base;
-    (*out)->manager_order = fallback->manager_order;
-    (*out)->manager_required = fallback->manager_required;
-    (*out)->fallback = fallback;
-    exr_font_ref(fallback);
     for (i = 0; i < used; i++) {
       exr_face *face = &(*out)->faces[i];
       if (selected[i]) {

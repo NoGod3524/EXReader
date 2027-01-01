@@ -18,8 +18,8 @@ unsafe fn write_options(o: &exr_pdf_form_write_options) -> Result<PdfFormWriteOp
         None
     } else {
         // SAFETY: the borrowed host font remains valid during this call.
-        let f = unsafe { get(o.font) }?.source(o.font_index)?;
-        Some(PdfFormFont::from_bytes(f.data.as_slice(), f.face_index))
+        let (bytes, index) = unsafe { get(o.font) }?.shared_source(o.font_index)?;
+        Some(PdfFormFont::from_shared(bytes, index))
     };
     Ok(PdfFormWriteOptions { font })
 }

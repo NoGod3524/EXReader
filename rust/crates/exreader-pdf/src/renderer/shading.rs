@@ -15,6 +15,8 @@
 
 #![allow(clippy::many_single_char_names)]
 
+use std::sync::Arc;
+
 use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
 use exreader_core::viewport::apply_matrix;
 use hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier, Stream};
@@ -435,7 +437,10 @@ impl PdfShading {
     ) -> Result<ShadingSampler<'s, 'b, 'c>> {
         // Native ink groups must preserve the individual separations. The
         // display grid applies only to the built-in DeviceCMYK profile.
-        let regular = if cfg!(feature = "icc") && destination == GROUP_RGB && !gray_group {
+        let regular = if cfg!(any(feature = "icc", feature = "portable-icc"))
+            && destination == GROUP_RGB
+            && !gray_group
+        {
             cmyk::Patch::regular(self)
         } else {
             None
@@ -705,11 +710,25 @@ impl MeshTap {
     }
 }
 
+/// One page owns these tables. A named color space can resolve differently
+/// inside a Form, so a shading dictionary alone cannot identify a ramp.
+#[derive(Default)]
+pub(super) struct GradientCache<'doc>(std::collections::VecDeque<Gradient<'doc>>);
+
+struct Gradient<'doc> {
+    dict: &'doc [u8],
+    resources: &'doc [u8],
+    intent: RenderingIntent,
+    gray: bool,
+    space: u32,
+    table: Arc<[PdfPaintSample]>,
+}
+
 /// Active paint sampler for one shading invocation.
 pub(crate) struct ShadingSampler<'s, 'b, 'c> {
     shading: &'s PdfShading,
     axial_cache: std::collections::HashMap<(u64, u32), PdfPaintSample>,
-    gradient_table: Option<(u32, Vec<PdfPaintSample>)>,
+    gradient_table: Option<(u32, Arc<[PdfPaintSample]>)>,
     fn_cache: std::collections::HashMap<(u32, u32, u32), [f64; 4]>,
     shading_to_device: [f64; 6],
     inv_shading_to_device: Option<[f64; 6]>,
@@ -788,7 +807,13 @@ impl ShadingSampler<'_, '_, '_> {
     /// A direct axial or radial paint uses 512 endpoint-inclusive samples in
     /// compositing space. Evaluate the full domain before drawing so an
     /// invalid tint cannot disappear just because the page is clipped.
-    pub(super) fn prepare_gradient(&mut self, space: u32) -> Result<()> {
+    pub(super) fn prepare_gradient<'doc>(
+        &mut self,
+        space: u32,
+        source: &Object<'doc>,
+        resources: &Dict<'doc>,
+        cache: &mut GradientCache<'doc>,
+    ) -> Result<()> {
         let (ShadingKind::Axial {
             domain, function, ..
         }
@@ -798,6 +823,29 @@ impl ShadingSampler<'_, '_, '_> {
         else {
             return Ok(());
         };
+        // Shading dictionaries and resource bytes borrow from the same
+        // XRef for this page. Only their color state affects the ramp,
+        // independently of the CTM, clip, opacity and pattern background.
+        self.budget.check()?;
+        let dict = match source {
+            Object::Dict(d) => d.data(),
+            Object::Stream(s) => s.dict().data(),
+            _ => return Err(Error::format("Invalid PDF gradient")),
+        };
+        let resources = resources
+            .get::<Dict<'doc>>(b"ColorSpace")
+            .map_or(&[][..], |d| d.data());
+        let intent = self.shading.intent;
+        if let Some(ramp) = cache.0.iter().find(|ramp| {
+            std::ptr::eq(ramp.dict, dict)
+                && std::ptr::eq(ramp.resources, resources)
+                && ramp.intent == intent
+                && ramp.gray == self.gray_group
+                && ramp.space == space
+        }) {
+            self.gradient_table = Some((space, ramp.table.clone()));
+            return Ok(());
+        }
         let mut colors = Vec::with_capacity(512);
         let n = self.shading.color_space.num_components();
         let mut previous = [0.0f64; 32];
@@ -828,7 +876,20 @@ impl ShadingSampler<'_, '_, '_> {
             }
             colors.push(sample);
         }
-        self.gradient_table = Some((space, colors));
+        // Bound this page to 16 ramps (384 KiB of samples).
+        let table: Arc<[PdfPaintSample]> = colors.into();
+        if cache.0.len() == 16 {
+            cache.0.pop_front();
+        }
+        cache.0.push_back(Gradient {
+            dict,
+            resources,
+            intent,
+            gray: self.gray_group,
+            space,
+            table: table.clone(),
+        });
+        self.gradient_table = Some((space, table));
         Ok(())
     }
 

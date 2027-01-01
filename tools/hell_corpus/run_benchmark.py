@@ -124,20 +124,24 @@ def prepare(args):
     return rows, meta, node
 
 
-def run_worker(args, node, row, name, directory):
+def run_worker(args, node, row, name, directory, *, runtime=None, profile=False):
     directory.mkdir()
     job = dict(file=str(args.work / "corpus" / row["path"]), output=str(directory),
                sha256=row["sha256"], pages=row["pages"], width=row["width"], tile=row["tile"],
                rounds=args.rounds, library=str(args.library), engine=name)
+    if profile:
+        job["profile"] = True
     if "indices" in row:
         job["indices"] = row["indices"]
+    if "region" in row:
+        job["region"] = row["region"]
     path = directory / "job.json"
     path.write_text(json.dumps(job), encoding="utf-8")
     command = ([sys.executable, "-B", str(HERE / "run_native.py")] if name == "native" else
                [*node, str(HERE / "run_pdfjs.mjs")])
     failure = None
     try:
-        proc = subprocess.run([*command, str(path)], cwd=args.work / "node", capture_output=True,
+        proc = subprocess.run([*command, str(path)], cwd=runtime or args.work / "node", capture_output=True,
                               timeout=args.timeout)
         if proc.returncode:
             if proc.returncode in (1, 2):
@@ -151,7 +155,21 @@ def run_worker(args, node, row, name, directory):
         raw = dict(pages=0, text=[], surfaces=[], timings=[], errors=[failure])
     else:
         raw = json.loads((directory / "result.json").read_text(encoding="utf-8"))
-    return capture(directory, row, raw, args.rounds)
+    result, normalized, frames = capture(directory, row, raw, args.rounds)
+    if "region" in row:
+        region = row["region"]
+        if any((f["width"], f["height"]) != (region["w"], region["h"]) for f in frames.values()):
+            raise ValueError("unexpected viewport dimensions")
+    if profile:
+        result["trials"] = raw.get("trials", [])
+        result["text_pages"] = sum(isinstance(s, str) for s in raw["text"])
+        if result["text_ok"]:
+            # Hash each page before any normalization, including blank strings.
+            result["utf8"] = [sha256(s.encode("utf-8")).hexdigest() for s in raw["text"]]
+            result["replacements"] = sum(s.count("\ufffd") for s in raw["text"])
+            result["replacement_pages"] = sum("\ufffd" in s for s in raw["text"])
+            result["nulls"] = sum(s.count("\0") for s in raw["text"])
+    return result, normalized, frames
 
 
 def run_document(args, node, row, index):

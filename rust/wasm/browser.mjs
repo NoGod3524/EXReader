@@ -6,11 +6,11 @@ import {spawn} from "node:child_process";
 import {once} from "node:events";
 import {readFile} from "node:fs/promises";
 import {pathToFileURL} from "node:url";
-import {scratch} from "./scratch.mjs";
+import {scratch, sdkEntry} from "./scratch.mjs";
 import {join} from "node:path";
 import {invoiceXfa} from "../../tests/pdf_feature_fixtures.mjs";
 
-const source = process.argv[2] ? pathToFileURL(process.argv[2]) : new URL("./pdf.mjs",import.meta.url);
+const source = process.argv[2] ? pathToFileURL(process.argv[2]) : sdkEntry;
 const chrome = process.env.CHROME ?? (process.platform === "win32"
   ? join(process.env.ProgramFiles, "Google/Chrome/Application/chrome.exe")
   : "google-chrome");
@@ -19,7 +19,7 @@ for (const file of ["pdf.mjs","pdf-worker.mjs","worker-client.mjs","worker-pool.
   "layers.mjs","range.mjs","pkg/exreader.js","pkg/exreader_bg.wasm"]) {
   files.set("/"+file, await readFile(new URL(file,source)));
 }
-for (const name of ["text", "links"]) {
+for (const name of ["text", "links", "form"]) {
   files.set("/"+name+".pdf", await readFile(new URL("../../tests/fixtures/pdf-reader-"+name+".pdf", import.meta.url)));
 }
 files.set("/atlas.pdf", await readFile(new URL("../../showcase/samples/atlas.pdf", import.meta.url)));
@@ -112,6 +112,70 @@ async function check() {
   assert(root.querySelectorAll("a").length===3 && !root.querySelector('a[href^="javascript:"]'),"Unsafe links");
   root.querySelector('a[href="#page=1"]').click();
   assert(dest===0,"Internal destination");
+  api.renderStructureLayer(root,pdf.textLayer(0),pdf.structure());
+  assert(root.querySelector('[role="img"]')?.getAttribute("aria-label")==="Red and blue rectangles",
+    "Missing tagged figure description");
+  const marked={text:"é 🌐 B",mcids:[
+    {stream:0,mcid:1,start:0,end:2}, {stream:8,mcid:1,start:3,end:7},
+  ]};
+  api.renderStructureLayer(root,marked,[
+    {role:"Document",parent:null,page:null,mcids:[]},
+    {role:"H2",parent:0,page:0,mcids:[{stream:8,mcid:1,page:0}]},
+    {role:"P",parent:0,page:0,mcids:[{stream:0,mcid:1,page:null}]},
+    {role:"Figure",parent:0,page:1,alt:"wrong page",mcids:[]},
+  ]);
+  assert(root.querySelector('[role="document"] > [role="heading"][aria-level="2"]').textContent==="🌐"
+    && root.querySelector('[role="paragraph"]').textContent==="é"
+    && root.textContent.endsWith(" B") && !root.querySelector('[role="img"]'), "Page / stream MCIDs");
+  api.renderStructureLayer(root,{text:"source",readingText:"logical",mcids:[]},[]);
+  assert(root.textContent==="logical", "Untagged reading order");
+  pdf.open(await load("/form.pdf"));
+  const edits=[];
+  api.renderFormLayer(root,pdf.formFields(0),pdf.pageInfo(0),{scale:2,onChange:(...change)=>edits.push(change)});
+  const inputField=root.querySelector('[data-field="name"]');
+  assert(inputField && inputField.getAttribute("aria-label")==="name", "AcroForm name");
+  inputField.focus();
+  assert(document.activeElement===inputField,"Keyboard focus");
+  inputField.value="A".repeat(100);
+  inputField.dispatchEvent(new Event("change"));
+  assert(!inputField.checkValidity() && edits.length===0, "MaxLen");
+  inputField.value="AVa";
+  inputField.dispatchEvent(new Event("change"));
+  assert(edits.length===1 && pdf.setFormField(...edits[0]).length>0
+    && pdf.formFields(0)[0].values[0]==="AVa", "AcroForm edit");
+  const sample={widgets:[{bounds:[10,20,30,40],onState:"Yes"}],flags:0,values:[],options:[]};
+  api.renderFormLayer(root, [
+    {...sample,kind:2,name:"check"},
+    {...sample,kind:4,name:"choice",flags:1<<21,options:[{value:"A",label:"<item>"}]},
+    {...sample,kind:1,name:"fixed",readOnly:true,flags:1<<12},
+    {...sample,kind:5,name:"action"},
+  ], {width:100,height:100,matrix:[0,1,-1,0,100,0]}, {scale:2,onChange:(...change)=>edits.push(change)});
+  const [checkbox,choice,fixed]=root.children;
+  assert(root.childElementCount===3 && fixed.readOnly && checkbox.style.left==="120px"
+    && checkbox.style.top==="20px" && choice.multiple, "Form rotation / read-only state");
+  checkbox.click();
+  choice.options[0].selected=true;
+  choice.dispatchEvent(new Event("change"));
+  assert(edits[1][1]==="Yes" && edits[2][1][0]==="A" && choice.textContent==="<item>", "Export values");
+  api.renderFormLayer(root, [
+    {...sample,kind:4,name:"combo",flags:(1<<17)|(1<<18),values:["Custom"],
+      options:[{value:"1",label:"One"}],widgets:[...sample.widgets,...sample.widgets]},
+    {...sample,kind:1,name:"secret",flags:1<<13},
+    {...sample,kind:1,name:"file",flags:1<<20},
+    {...sample,kind:3,name:"rating",widgets:[...sample.widgets,{...sample.widgets[0],onState:"No"}]},
+  ], pdf.pageInfo(0), {onChange:(...change)=>edits.push(change)});
+  const [combo,mirror,secret,file,yes,no]=root.querySelectorAll("input");
+  assert(combo.list.options[0].label==="One" && combo.value==="Custom"
+    && secret.readOnly && secret.type==="password" && file.readOnly && file.type==="text",
+    "Editable choice and unsupported fields");
+  combo.value="New value";
+  combo.dispatchEvent(new Event("change"));
+  yes.click();
+  no.click();
+  assert(mirror.value==="New value" && !yes.checked && no.checked && edits.at(-1)[1]==="No",
+    "Mirrored fields and radio groups");
+  api.renderFormLayer(root,[{...sample,kind:1,name:"locked"}],pdf.pageInfo(0));
+  assert(root.firstElementChild.readOnly, "No handler means no proposed edits");
   pdf.open(await load("/invoice.pdf"));
   const changes={};
   api.renderXfaLayer(root,pdf.xfaLayout(),pdf.pageInfo(0),{scale:2,onChange:(path,value)=>{changes[path]=value;}});

@@ -331,6 +331,50 @@ fn group_space_negative_controls_and_icc_and_mask_root_semantics() {
 }
 
 #[test]
+fn small_print_units_preserve_dash_phase_width_and_control_points() {
+    // In the first case the inverse translation alone exceeds 10^7.
+    // In the second case the pen origin is zero and a curve control
+    // point is outside that range. Both describe ordinary page paths.
+    for y in [0, 32] {
+        let draw = |factor: i32| {
+            let scale = 1.0 / f64::from(factor);
+            let content = format!(
+                "{scale} 0 0 {scale} 0 {y} cm {} w [{} {}] {} d 1 J \
+                 {} {} m {} {} {} {} {} {} c S",
+                2 * factor,
+                3 * factor,
+                2 * factor,
+                factor,
+                4 * factor,
+                (12 - y) * factor,
+                4 * factor,
+                (24 - y) * factor,
+                28 * factor,
+                (24 - y) * factor,
+                16 * factor,
+                (16 - y) * factor,
+            );
+            render_status(&build_pdf("", "", &content, &[])).unwrap()
+        };
+        let reference = draw(2);
+        let actual = draw(524_288);
+        let mut ink = 0;
+        for row in 0..32 {
+            for col in 0..32 {
+                let pixel = actual.pixel_rgba(col, row).unwrap();
+                assert_eq!(
+                    Some(pixel),
+                    reference.pixel_rgba(col, row),
+                    "{y} {col} {row}"
+                );
+                ink += usize::from(pixel[0] != 255);
+            }
+        }
+        assert!(ink > 16);
+    }
+}
+
+#[test]
 fn form_cover_clip_huge_re_and_emu_path_coordinates() {
     // Positive: Form XObject invoked under scale < 1 with huge covering `re W n` and `re W* n`.
     for clip_op in ["W", "W*"] {

@@ -13,6 +13,6 @@
   "files": [
     "pdf.d.ts", "pdf.d.mts", "pdf.mjs", "layers.mjs", "range.mjs",
     "worker-client.mjs", "worker-pool.mjs", "pdf-worker.mjs",
-    "pkg/exreader.js", "pkg/exreader_bg.wasm"
+    "pkg/exreader.js", "pkg/exreader_bg.wasm", "pkg/default-cmyk-profile.txt"
   ]
 }

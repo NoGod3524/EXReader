@@ -5,7 +5,7 @@ import initialize, { FontChain, linearized } from "./pkg/exreader.js";
 import { openHTTP, abortError, checkAbort } from "./range.mjs";
 export { createPDFWorkerEngine } from "./worker-client.mjs";
 export { createPDFWorkerPool } from "./worker-pool.mjs";
-export { renderTextLayer, renderAnnotationLayer, renderXfaLayer } from "./layers.mjs";
+export { renderTextLayer, renderStructureLayer, renderAnnotationLayer, renderFormLayer, renderXfaLayer } from "./layers.mjs";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});

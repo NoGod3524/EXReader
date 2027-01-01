@@ -51,6 +51,68 @@ fn projection_keeps_unassigned_utf16_codes() {
     assert_eq!(text.regions().len(), 3);
 }
 
+/// Show each `xnsh14` code at its own origin. Every glyph is half an em wide.
+fn overlay_text(mode: u8, marks: &[(u8, f64, f64)]) -> String {
+    let mut names = String::new();
+    let mut show = String::new();
+    for &(code, x, y) in marks {
+        write!(names, "{code} /char{code:02x} ").unwrap();
+        write!(show, "1 0 0 1 {x} {y} Tm <{code:02X}> Tj ").unwrap();
+    }
+    let font = format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /xnsh14 /FirstChar 1 /LastChar 255 /Widths [{}] /Encoding << /Differences [{names}] >> >>",
+        "500 ".repeat(255)
+    );
+    document(&font, &format!("BT {mode} Tr /F 10 Tf {show}ET"))
+        .load_text(0, None)
+        .unwrap()
+        .as_str()
+        .to_owned()
+}
+
+#[test]
+fn overlay_marks_belong_to_the_stem_under_their_center() {
+    let word = [
+        (16, 5., 23.),
+        (0x49, 5., 20.),
+        (9, 10., 23.),
+        (0x4b, 10., 20.),
+        (13, 15., 24.),
+        (64, 15., 20.),
+    ];
+    assert_eq!(overlay_text(3, &word), "\u{623}\u{646}\u{62a}");
+    // A mark is often set off from the origin of its stem.
+    let mut shifted = word;
+    shifted[0].1 = 7.;
+    shifted[2].1 = 8.;
+    shifted[4].1 = 17.4;
+    assert_eq!(overlay_text(3, &shifted), "\u{623}\u{646}\u{62a}");
+    // The wrong side, two equal marks, a mark without a stem and a mark
+    // between two stems all leave the run unresolved.
+    for bad in [
+        &[(9, 5., 17.), (0x4b, 5., 20.)][..],
+        &[(9, 5., 23.), (9, 5., 23.), (0x4b, 5., 20.)],
+        &[(9, 9., 23.), (0x40, 5., 20.)],
+        &[(9, 7.5, 23.), (0x50, 5., 20.), (0x50, 10., 20.)],
+    ] {
+        assert_eq!(overlay_text(3, bad), "\u{fffd}".repeat(bad.len()));
+    }
+}
+
+#[test]
+fn overlay_runs_split_by_position_and_infer_word_spaces() {
+    // The gap between the stems is .3 em. The last one starts another run.
+    let words = [(0x40, 5., 20.), (0x40, 13., 20.), (0x40, 18., 20.)];
+    assert_eq!(overlay_text(3, &words), "\u{627}\u{627} \u{627}");
+    // A comma takes its space on the side of the following word.
+    let list = [(0x40, 5., 20.), (0x2c, 10., 20.), (0x40, 15., 20.)];
+    assert_eq!(overlay_text(3, &list), "\u{627}\u{60c} \u{627}");
+    // An unresolved run does not affect a distant one on the same line.
+    let apart = [(9, 5., 23.), (0x40, 60., 20.)];
+    assert_eq!(overlay_text(3, &apart), "\u{fffd}\u{627}");
+    assert_eq!(overlay_text(0, &apart), "\u{fffd} \u{627}");
+}
+
 #[test]
 fn two_overlay_components_share_one_marked_letter() {
     let pdf = document(

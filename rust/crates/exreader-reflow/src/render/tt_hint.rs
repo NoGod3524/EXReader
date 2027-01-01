@@ -69,6 +69,18 @@ const MAX_CVT_ENTRIES: usize = 65_536;
 
 /// Returns true if a bytecode stream contains any diagonal vector opcode.
 pub(crate) fn has_diagonal_vector_ops(bytecode: &[u8]) -> bool {
+    inspect_program(bytecode).diagonal
+}
+
+#[derive(Default)]
+pub(super) struct ProgramFeatures {
+    pub(super) diagonal: bool,
+    pub(super) calls: bool,
+}
+
+/// Decode opcodes once. Bytes in a PUSH operand are not instructions.
+pub(super) fn inspect_program(bytecode: &[u8]) -> ProgramFeatures {
+    let mut features = ProgramFeatures::default();
     let mut decoder = Decoder::new(bytecode, 0);
     for _ in 0..MAX_RUN_INSTRUCTIONS {
         let Some(Ok(ins)) = decoder.decode() else {
@@ -85,10 +97,12 @@ pub(crate) fn has_diagonal_vector_ops(bytecode: &[u8]) -> bool {
                 | Opcode::SPVFS
                 | Opcode::SFVFS
         ) {
-            return true;
+            features.diagonal = true;
+            break;
         }
+        features.calls |= matches!(ins.opcode, Opcode::CALL | Opcode::LOOPCALL);
     }
-    false
+    features
 }
 
 /// Returns true if a glyph or any of its composite components has bytecode
@@ -3271,6 +3285,17 @@ mod tests {
             Opcode::POP as u8,
         ];
         assert!(!has_diagonal_vector_ops(&only_push));
+
+        let operands = [
+            Opcode::PUSHB001 as u8,
+            Opcode::CALL as u8,
+            Opcode::LOOPCALL as u8,
+        ];
+        assert!(!inspect_program(&operands).calls);
+        for call in [Opcode::CALL, Opcode::LOOPCALL] {
+            let program = inspect_program(&[call as u8, Opcode::SPVTL0 as u8]);
+            assert!(program.calls && program.diagonal);
+        }
 
         let with_diag = [Opcode::PUSHB001 as u8, 1, 2, Opcode::SDPVTL0 as u8];
         assert!(has_diagonal_vector_ops(&with_diag));

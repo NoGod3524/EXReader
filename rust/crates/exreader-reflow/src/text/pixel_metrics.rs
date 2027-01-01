@@ -3,7 +3,7 @@
 //! an embedded bitmap when the face has a strike for the size, otherwise the
 //! grid-fitted outline. Positioning deltas keep their unrounded scale.
 use super::{
-    FontInput, FontSet, GLYPH_HIDDEN, MAX_SHAPE_CACHE_ENTRIES, Result, ShapedGlyph,
+    FaceInput, FontBytes, FontSet, GLYPH_HIDDEN, MAX_SHAPE_CACHE_ENTRIES, Result, ShapedGlyph,
     embolden_strength, read_be_u16,
 };
 use exreader_core::error::Error;
@@ -251,7 +251,7 @@ impl Widths {
 
 /// A face as the scalers read it.
 struct Face<'a> {
-    input: &'a FontInput,
+    input: &'a FaceInput,
     font: FontRef<'a>,
     /// Empty at the default location.
     coords: Vec<NormalizedCoord>,
@@ -520,7 +520,7 @@ fn embedded_part(
 }
 
 /// A table inside of the bytes of a font.
-struct Table(Arc<Vec<u8>>, Range<usize>);
+struct Table(FontBytes, Range<usize>);
 
 impl AsRef<[u8]> for Table {
     fn as_ref(&self) -> &[u8] {
@@ -530,7 +530,7 @@ impl AsRef<[u8]> for Table {
 
 /// The font of a source with some of its tables replaced.
 fn replaced(
-    source: &FontInput,
+    source: &FaceInput,
     tables: Vec<([u8; 4], Vec<u8>)>,
     gvar: Option<Arc<Vec<u8>>>,
 ) -> Option<Font> {
@@ -541,22 +541,19 @@ fn replaced(
         let range = start..start.checked_add(record.length() as usize)?;
         found
             .entry(record.tag())
-            .or_insert_with(|| (Arc::clone(&source.data), range));
+            .or_insert_with(|| (source.data.clone(), range));
     }
     for (tag, bytes) in tables {
         let range = 0..bytes.len();
-        found.insert(Tag::new(&tag), (Arc::new(bytes), range));
+        found.insert(Tag::new(&tag), (FontBytes::new(Arc::new(bytes)), range));
     }
     if let Some(bytes) = gvar {
         let range = 0..bytes.len();
-        found.insert(Tag::new(b"gvar"), (bytes, range));
+        found.insert(Tag::new(b"gvar"), (FontBytes::new(bytes), range));
     }
     let table = move |tag| {
         let (data, range) = found.get(&tag)?;
-        Some(Blob::Shared(Arc::new(Table(
-            Arc::clone(data),
-            range.clone(),
-        ))))
+        Some(Blob::Shared(Arc::new(Table(data.clone(), range.clone()))))
     };
     Font::new(TableFunction::new(Arc::new(table)), 0)
 }
@@ -972,7 +969,7 @@ fn factor(font: &FontRef<'_>, ppem: f32) -> i64 {
 
 impl FontSet {
     fn pixel_font(&self, index: usize) -> Option<Face<'_>> {
-        let input = self.source(index).ok()?;
+        let input = self.face_input(index).ok()?;
         let font = FontRef::from_index(&input.data, input.collection_index()).ok()?;
         let coords = self.normalized_coords(index).unwrap_or_default();
         let varied = coords.iter().any(|&coord| coord != 0);
@@ -1589,7 +1586,7 @@ impl<'a> Painted<'a> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Face, Fixed, FontInput, FontRef, GlyphId, NormalizedCoord, TableProvider, exact_region,
+        Face, FaceInput, Fixed, FontRef, GlyphId, NormalizedCoord, TableProvider, exact_region,
         native_gvar, scaled_cvt_program,
     };
 
@@ -1601,7 +1598,7 @@ mod tests {
                 .join("../../../tests/fixtures/fonts/variable.ttf"),
         )
         .unwrap();
-        let input = FontInput::from_vec(bytes, 0);
+        let input = FaceInput::owned(&super::super::FontInput::from_vec(bytes, 0));
         for (axis, sign) in [(0, 1), (0, -1), (1, 1), (1, -1)] {
             let exact = Fixed::from_bits(sign * 29491);
             let mut coords = vec![NormalizedCoord::ZERO; 2];
@@ -1659,7 +1656,7 @@ mod tests {
             data[start + 12..start + 16].copy_from_slice(&(table.len() as u32).to_be_bytes());
             data.extend_from_slice(table);
         }
-        let input = FontInput::from_vec(data, 0);
+        let input = FaceInput::owned(&super::super::FontInput::from_vec(data, 0));
         let face = Face {
             input: &input,
             font: FontRef::new(&input.data).unwrap(),

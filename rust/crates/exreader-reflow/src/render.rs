@@ -725,15 +725,7 @@ fn draw_ink(
                 FontColorKind::None => {}
             }
         }
-        let mask = rasterize_glyph_swash(
-            font,
-            face_idx,
-            g,
-            scale_ctx,
-            sideways,
-            fake_italic,
-            embolden,
-        )?;
+        let mask = rasterize_glyph_swash(font, face_idx, g, scale_ctx)?;
         check_cancelled(control)?;
         Ok(Raster::Mask(mask))
     })?;
@@ -820,16 +812,15 @@ fn draw_ink(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn rasterize_glyph_swash(
     font: &FontSet,
     face_idx: usize,
     g: &Glyph,
     scale_ctx: &mut RasterContext,
-    sideways: bool,
-    fake_italic: bool,
-    embolden: bool,
 ) -> Result<Option<SwashImage>> {
+    let sideways = g.flags & GLYPH_SIDEWAYS != 0;
+    let fake_italic = g.flags & GLYPH_ITALIC != 0;
+    let embolden = g.flags & GLYPH_BOLD != 0;
     if let Some(mut bitmap) = font.embedded_bitmap(face_idx, g.glyph, g.size) {
         if embolden {
             bitmap.embolden(g.size);
@@ -847,16 +838,11 @@ fn rasterize_glyph_swash(
     }
     let size = font.painted_size(face_idx, g.size).max(1.);
     let gid = u16::try_from(g.glyph).map_err(|_| Error::argument("Glyph index out of range"))?;
-    // The coverage of a sideways glyph is turned after scan conversion.
+    if let Some(mask) = scale_ctx.gray.take_mask(face_idx, size, gid, g.flags) {
+        return mask.map(Some);
+    }
     let finish = |outline: &mut coverage::Outline, overlap: bool| {
-        if embolden {
-            outline.embolden(size);
-        }
-        if fake_italic {
-            outline.slant();
-        }
-        let (data, placement) = outline.coverage(overlap, size)?;
-        Ok(Some(turned_mask(data, placement, sideways)))
+        outline_mask(outline, overlap, size, g.flags).map(Some)
     };
     if let Some((outline, overlap)) =
         scale_ctx
@@ -865,7 +851,7 @@ fn rasterize_glyph_swash(
     {
         return finish(outline, overlap);
     }
-    let src = font.source(face_idx)?;
+    let src = font.face_input(face_idx)?;
     let swash_font =
         swash::FontRef::from_index(src.data.as_slice(), src.collection_index() as usize)
             .ok_or_else(|| Error::new(Status::Font, "Cannot initialize outline scaler"))?;
@@ -891,8 +877,26 @@ fn rasterize_glyph_swash(
     )
 }
 
+/// Shared by serial paint and independent first-page mask generation.
+/// Rotation follows scan conversion, including for synthetic styles.
+fn outline_mask(
+    outline: &mut coverage::Outline,
+    overlap: bool,
+    size: f32,
+    flags: u32,
+) -> Result<SwashImage> {
+    if flags & GLYPH_BOLD != 0 {
+        outline.embolden(size);
+    }
+    if flags & GLYPH_ITALIC != 0 {
+        outline.slant();
+    }
+    let (data, placement) = outline.coverage(overlap, size)?;
+    Ok(turned_mask(data, placement, flags & GLYPH_SIDEWAYS != 0))
+}
+
 /// Only the Swash fallback needs a separate lookup for the overlap flag.
-fn overlaps(src: &crate::text::FontInput, gid: u16) -> bool {
+fn overlaps(src: &crate::text::FaceInput, gid: u16) -> bool {
     use skrifa::{FontRef, GlyphId, MetadataProvider};
     FontRef::from_index(&src.data, src.collection_index())
         .ok()

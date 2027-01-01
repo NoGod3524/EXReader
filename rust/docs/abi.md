@@ -1,6 +1,6 @@
 # Native C ABI
 
-The native Rust library exports **532 of 532** public SDK functions across all public headers, including structured documents, conversion, TXT streams, 7Z, OPDS, dictionaries, fixed-page providers, PDF, canvas drawing, fonts, shaping, hyphenation, layout, rendering, [editable DOCX](edit-abi.md), [editable reflow](reflow.md), and [audio, SQLite library and text index](library-audio-abi.md). Use the original C headers with the Rust static or shared library.
+The native Rust library exports **533 of 533** public SDK functions across all public headers, including structured documents, conversion, TXT streams, 7Z, OPDS, dictionaries, fixed-page providers, PDF, canvas drawing, fonts, shaping, hyphenation, layout, rendering, [editable DOCX](edit-abi.md), [editable reflow](reflow.md), and [audio, SQLite library and text index](library-audio-abi.md). Use the original C headers with the Rust static or shared library.
 
 `exr_fixed_open` opens a PDF, CBZ, PPT or PPTX by path. For owned input, call `exr_fixed_open_memory` with the appropriate format. A PDF range reader can use `exr_fixed_open_source` with a cache budget and chunk size. Keep the callback and context alive until `exr_fixed_free`. The reader requests the page directory and content as needed. Authentication and some document-wide operations can require the complete file. The [Rust PDF API](pdf.md) describes the corresponding reader.
 
@@ -48,12 +48,12 @@ Include the original headers from the repository's `include/` directory. The sha
 | `pdf_edit.h` | 20 | 20 |
 | `reflow.h` | 5 | 5 |
 | `render.h` | 5 | 5 |
-| `text.h` | 38 | 38 |
+| `text.h` | 39 | 39 |
 | `textindex.h` | 9 | 9 |
 | `version.h` | 0 | 0 |
-| **Total** | **532** | **532** |
+| **Total** | **533** | **533** |
 
-All 532 declared SDK functions are exported in `exreader_abi.dll`. The export check compares the DLL symbol table with the functions in registered Rust modules and fails for any missing, unexpected, or undeclared SDK export. See [library-audio-abi.md](library-audio-abi.md) for verification details on the 135 audio, SQLite library, and text index exports.
+All 533 declared SDK functions are exported in `exreader_abi.dll`. The export check compares the DLL symbol table with the functions in registered Rust modules and fails for any missing, unexpected, or undeclared SDK export. See [library-audio-abi.md](library-audio-abi.md) for verification details on the 135 audio, SQLite library, and text index exports.
 
 ## Lifetime and callback rules
 
@@ -61,7 +61,7 @@ All 532 declared SDK functions are exported in `exreader_abi.dll`. The export ch
 - Opaque handles own their Rust data. Document views stay valid until the document is freed. A TXT paragraph view lasts until the next cursor operation. The dictionary metadata view lasts until dictionary release. Serialize calls on a handle, and keep dictionaries on their owning thread.
 - Free owned results with their documented SDK function. For example, release navigation with `exr_navigation_free`, bitmap storage with `exr_bitmap_free`, and individual exported buffers with `exr_free`. A nested string belongs to its enclosing allocation. Keep the returned root pointer unchanged and release each allocation once.
 - Callbacks run synchronously. Keep contexts live, and prevent exceptions, unwinding, or reentry into the active handle. TXT sources remain host-owned. A successful 7Z source open or fixed provider creation transfers the release obligation. Failed opens leave the context with the host.
-- Font bytes and memory document inputs are copied during open. A borrowed `exr_font_source` lives only as long as its font. A copied PDF form, annotation, navigation or text snapshot remains valid after the document closes.
+- `exr_font_create` copies its inputs. `exr_font_create_borrowed` retains one host lease for all faces. Descriptors can be discarded after creation. Keep the bytes immutable until the last dependent font, layout or PDF releases the lease. The callback fires once on that thread and never on failed creation. `exr_font_source` returns a borrowed view valid for the lifetime of the font. Memory document inputs are copied during open. A copied PDF form, annotation, navigation or text snapshot remains valid after the document closes.
 - Drawing commands borrow paths, image samples and styles for the duration of the callback. Keep the originating canvas alive while using a canvas sink. Drawing failures propagate to `exr_canvas_take`. Free a failed canvas and create a new one.
 - Initialize versioned structs to zero, set `struct_size` to the available storage size, and populate the required prefix. The original fixed render call reads through `control` only. Pass a current options object for extended render and tile calls.
 - The boundary checks handle type, null pointers, shape, and arithmetic limits. The host must still provide valid memory. The Rust error boundary catches unwinding panics in SDK code. Process aborts and host memory faults remain outside that mechanism.
@@ -106,9 +106,9 @@ The ICC options have the same meaning as in the [native client runner](native-te
 ### Results on Windows x64 with MSVC
 
 - An earlier 280-export build was used for the following import coverage measurement. The combined import tables of the default consumers contained 250, covering all 234 non-editor exports and 16 editor exports. The separate [editor checks](edit-abi.md) exercise the other editing operations. The static archive linked and ran the original viewport consumer, passing 43 assertions.
-- C++ type checks matched 532 functions, 40 callbacks and 994 fields. C and Rust agreed on size and alignment for all 176 public concrete records and on 994 field offsets. All 33 opaque records correspond to forward declarations.
+- C++ type checks matched 533 functions, 40 callbacks and 994 fields. C and Rust agreed on size and alignment for all 176 public concrete records and on 994 field offsets. All 33 opaque records correspond to forward declarations.
 - The default consumers passed 33 unmodified C programs and three C++ hosts. The Python drivers covered four dictionary groups and five PDF groups for search, scans, encryption, contracts and coordinates. The 52 Rust tests across the ABI and PDF packages included a compiled documentation example.
-- The engine C++ host passed 119 checks, including font selection and variation, glyph palettes and bitmap ownership, canvas failure propagation, form edits, PDF vector callbacks and file opens for CBZ, PPT and PPTX. The other C++ hosts exercised 532 independent SDK assertions and an editable DOCX file round trip.
+- The engine C++ host passed 119 checks, including font selection and variation, glyph palettes and bitmap ownership, canvas failure propagation, form edits, PDF vector callbacks and file opens for CBZ, PPT and PPTX. The other C++ hosts exercised 533 independent SDK assertions and an editable DOCX file round trip.
 - With an 8 KiB cache, the range-source host read 1,742 bytes through page zero of the 3,153,614-byte ordinary PDF and 1,536 bytes through page zero of the 3,153,508-byte linearized PDF. The reader-layer host compared 172 tiles and 10,752 RGBA pixels. Tests for a seven-page document verified that an invalid final crop fails locally while earlier pages remain readable.
 - The native PDF hosts passed 991 authentication, 492 annotation-writing and 2,878 metadata-writing checks. Navigation covered structure cycles, nested marked-content scopes and link targets. The hybrid slide-deck host rendered all 15 pages.
 - The 7Z host tests observed zero reads at the body start during listing of a solid archive, one on the first extraction, and no additional body-start reads on repeat extraction. The shared reader caches one verified block up to 8 MiB. The Rust borrowed-source convenience API still snapshots its input to avoid borrowing past the call.

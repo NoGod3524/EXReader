@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sdkEntry } from "../scratch.mjs";
 import { brotliCompressSync, gzipSync } from "node:zlib";
 
 function sectionSizes(bytes) {
@@ -45,7 +46,7 @@ function sectionSizes(bytes) {
 }
 
 const files = process.argv.slice(2);
-if (!files.length) files.push(fileURLToPath(new URL("../pkg/exreader_bg.wasm", import.meta.url)));
+if (!files.length) files.push(fileURLToPath(new URL("./pkg/exreader_bg.wasm", sdkEntry)));
 for (const path of files) {
   const bytes = readFileSync(path);
   // Match the full reader suite's compression settings.

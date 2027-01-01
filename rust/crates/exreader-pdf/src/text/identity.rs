@@ -298,6 +298,51 @@ impl Review {
         Ok(())
     }
 
+    /// Review codes that only the program's own Type 1 encoding selects.
+    pub(super) fn builtin_symbols(
+        &mut self,
+        descriptor: &Dict<'_>,
+        family: &str,
+        codes: &[u8],
+        results: &mut HashMap<u32, RecoveredText>,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        let program = |key: &[u8]| {
+            descriptor
+                .get::<Stream<'_>>(key)
+                .and_then(|s| Some(s.decoded_data().ok()?.into_owned()))
+                .filter(|data| data.len() <= exreader_core::document::MAX_RESOURCE_BYTES)
+        };
+        if let Some(data) = program(b"FontFile") {
+            let Ok(face) = skrifa::raw::ps::type1::Type1Font::new(&data) else {
+                return Ok(());
+            };
+            for &code in codes {
+                if let Some(found) = self.type1_symbol(&face, code, family, control)? {
+                    results.entry(u32::from(code)).or_insert(found);
+                }
+            }
+        } else if let Some(data) = program(b"FontFile3") {
+            let Ok(face) = CffFontRef::new_cff(&data, 0, None) else {
+                return Ok(());
+            };
+            let Some(encoding) = face.encoding().filter(|_| !face.is_cid()) else {
+                return Ok(());
+            };
+            for &code in codes {
+                let Some(gid) = encoding.map(code).filter(|gid| gid.to_u32() != 0) else {
+                    continue;
+                };
+                if let Some(shape) = self.measure(control, || cff_shape(&face, gid))?
+                    && let Some(found) = shape.reviewed_text(u16::from(code), family)
+                {
+                    results.entry(u32::from(code)).or_insert(found);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn measure(
         &mut self,
         control: Option<&Control<'_>>,
@@ -435,6 +480,50 @@ impl Outline {
         };
         (cid == 3 && self.points.is_empty() && !self.overflow && self.advance == Some(advance))
             .then_some(RecoveredText::Scalar(' '))
+    }
+    /// Three equal round dots, evenly spaced across one em. `TrueType` and
+    /// CFF programs can start a contour anywhere and in either direction.
+    fn horizontal_ellipsis(&self, em: f64) -> bool {
+        if em < 128. || self.overflow || self.endpoints.len() != 3 || self.points.len() > 144 {
+            return false;
+        }
+        let near = |value: f64, target: f64| (value / em - target).abs() <= 0.025;
+        let mut slots = [false; 3];
+        let mut first = 0;
+        for &last in &self.endpoints {
+            let end = usize::from(last) + 1;
+            let Some(dot) = self.points.get(first..end).filter(|dot| dot.len() >= 8) else {
+                return false;
+            };
+            first = end;
+            let point = |&(x, y, _): &(i32, i32, u8)| (f64::from(x), f64::from(y));
+            let (mut low, mut high) = (point(&dot[0]), point(&dot[0]));
+            for (x, y) in dot.iter().map(point) {
+                low = (low.0.min(x), low.1.min(y));
+                high = (high.0.max(x), high.1.max(y));
+            }
+            let (x, y) = (low.0.midpoint(high.0), low.1.midpoint(high.1));
+            let slot = if x < 0.33 * em {
+                0
+            } else if x < 0.67 * em {
+                1
+            } else {
+                2
+            };
+            if !near(x, 0.18 + 0.32 * slot as f64)
+                || !near(y, 0.36)
+                || !near(high.0 - low.0, 0.15)
+                || !near(high.1 - low.1, 0.15)
+                || dot
+                    .iter()
+                    .map(point)
+                    .any(|(px, py)| !(0.06 * em..=0.1 * em).contains(&(px - x).hypot(py - y)))
+            {
+                return false;
+            }
+            slots[slot] = true;
+        }
+        slots == [true; 3]
     }
     fn verified_family_scalar(&self, family: &str) -> Option<char> {
         let key = self.relative_hash()?;
@@ -716,6 +805,9 @@ const SIGNATURES: &[Signature] = &[
         anchors: [(887, 0x4058_15d8_a5ec_20ef), (1_575, 0xf699_5bb5_8317_32c4)],
     },
 ];
+
+/// The GBK-EUC-H identifier of the full-width ellipsis.
+pub(super) const ELLIPSIS_CID: u16 = 258;
 
 const CP932_GOTHIC: &[u8] = b"\x82\x6c\x82\x72\x83\x53\x83\x56\x83\x62\x83\x4e";
 
@@ -1088,14 +1180,16 @@ fn vowel_and_mark(parts: [Option<BfString>; 2]) -> Option<RecoveredText> {
 pub(super) enum SymbolCodes<'a> {
     Windows(u128),
     Roman(&'a [bool; 256]),
+    /// The same exclusions as `Roman`, behind a Microsoft symbol map.
+    Symbol(&'a [bool; 256]),
 }
 impl SymbolCodes<'_> {
     fn resolve(&self, code: u8, lookup: impl Fn(u32) -> Option<GlyphId>) -> Option<GlyphId> {
         let slot = u32::from(code);
         match self {
             Self::Windows(mask) if slot < 128 && mask & (1u128 << slot) != 0 => None,
-            Self::Windows(_) => lookup(slot).or_else(|| lookup(0xf000 + slot)),
-            Self::Roman(covered) if covered[usize::from(code)] => None,
+            Self::Roman(covered) | Self::Symbol(covered) if covered[usize::from(code)] => None,
+            Self::Windows(_) | Self::Symbol(_) => lookup(slot).or_else(|| lookup(0xf000 + slot)),
             Self::Roman(_) => lookup(slot),
         }
     }
@@ -1103,6 +1197,39 @@ impl SymbolCodes<'_> {
 
 pub(super) fn only_roman(face: &skrifa::FontRef<'_>) -> bool {
     face.cmap().is_ok_and(|map| matches!(map.encoding_records(),[rec] if rec.platform_id() as u16==1 && rec.encoding_id()==0))
+}
+
+/// Whether the program has the Macintosh Roman map of platform 1 or the
+/// Microsoft symbol map of platform 3.
+pub(super) fn has_byte_map(face: &skrifa::FontRef<'_>, platform: u16) -> bool {
+    face.cmap().is_ok_and(|map| {
+        map.encoding_records()
+            .iter()
+            .any(|rec| rec.platform_id() as u16 == platform && rec.encoding_id() == 0)
+    })
+}
+
+/// The byte codes that a Macintosh cmap sends to a glyph with an outline.
+pub(super) fn roman_ink(face: &skrifa::FontRef<'_>) -> Vec<u8> {
+    let Ok(cmap) = face.cmap() else {
+        return Vec::new();
+    };
+    let table = cmap
+        .encoding_records()
+        .iter()
+        .position(|r| r.platform_id() as u16 == 1 && r.encoding_id() == 0)
+        .and_then(|i| cmap.subtable(u16::try_from(i).ok()?).ok());
+    let (Some(table), Ok(loca), Ok(glyf)) = (table, face.loca(None), face.glyf()) else {
+        return Vec::new();
+    };
+    (0..=u8::MAX)
+        .filter(|&code| {
+            table
+                .map_codepoint(u32::from(code))
+                .filter(|gid| gid.to_u32() != 0)
+                .is_some_and(|gid| matches!(loca.get_glyf(gid, &glyf), Ok(Some(_))))
+        })
+        .collect()
 }
 
 impl Review {
@@ -1121,7 +1248,7 @@ impl Review {
             return Ok(());
         };
         let platform = match codes {
-            SymbolCodes::Windows(_) => 3,
+            SymbolCodes::Windows(_) | SymbolCodes::Symbol(_) => 3,
             SymbolCodes::Roman(_) => 1,
         };
         let Some(table) = cmap
@@ -1235,6 +1362,58 @@ impl Review {
             }
         }
         Ok(results)
+    }
+
+    /// Check the retained full-width ellipsis of a renamed `SimSun` subset.
+    pub(super) fn ellipsis<'a>(
+        &mut self,
+        child: &Dict<'_>,
+        descriptor: &Dict<'_>,
+        face: impl FnOnce() -> Option<&'a skrifa::FontRef<'a>>,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<Recovered>> {
+        if !self.codes.contains(&ELLIPSIS_CID) {
+            return Ok(None);
+        }
+        let found = if child.get::<Name<'_>>(b"Subtype").as_deref() == Some(b"CIDFontType0") {
+            let program = descriptor
+                .get::<Stream<'_>>(b"FontFile3")
+                .filter(|s| {
+                    s.dict().get::<Name<'_>>(b"Subtype").as_deref() == Some(b"CIDFontType0C")
+                })
+                .and_then(|s| Some(s.decoded_data().ok()?.into_owned()))
+                .filter(|data| data.len() <= exreader_core::document::MAX_RESOURCE_BYTES);
+            self.measure(control, || {
+                let face = CffFontRef::new_cff(program.as_deref()?, 0, None).ok()?;
+                cff_outline(&face, ELLIPSIS_CID).filter(|_| face.is_cid())
+            })?
+            .is_some_and(|shape| shape.horizontal_ellipsis(1000.))
+        } else {
+            let gid = match child.get::<Object<'_>>(b"CIDToGIDMap") {
+                None if !child.contains_key(b"CIDToGIDMap") => Some(ELLIPSIS_CID),
+                Some(Object::Name(name)) if name.as_ref() == b"Identity" => Some(ELLIPSIS_CID),
+                Some(Object::Stream(stream)) => stream.decoded_data().ok().and_then(|data| {
+                    let at = usize::from(ELLIPSIS_CID) * 2;
+                    let &[a, b] = data.get(at..at + 2)? else {
+                        return None;
+                    };
+                    Some(u16::from_be_bytes([a, b]))
+                }),
+                _ => None,
+            };
+            let Some((gid, face)) = gid.filter(|gid| *gid != 0).zip(face()) else {
+                return Ok(None);
+            };
+            let em = face
+                .head()
+                .map_or(0., |head| f64::from(head.units_per_em()));
+            self.measure(control, || truetype_outlines(face, true)?(gid))?
+                .is_some_and(|shape| shape.horizontal_ellipsis(em))
+        };
+        Ok(found.then_some(Recovered {
+            text: RecoveredText::Scalar('…'),
+            reviewed: false,
+        }))
     }
 
     /// Verify unscaled Identity shapes before using CID-specific
@@ -1575,6 +1754,36 @@ mod tests {
         assert_eq!(named_space("TT262oI00", 18, 4, 2048), Some(451));
         assert_eq!(named_space("TT262oI00", 9, 9, 2048), None);
         assert_eq!(named_space("Cambria", 5, 6, 2048), None);
+    }
+
+    #[test]
+    fn an_ellipsis_needs_three_even_round_dots() {
+        // Octagons of radius `r` in a 256-unit em.
+        let dots = |centers: &[(f64, f64)], r: f64| {
+            let mut shape = Outline::default();
+            for &(x, y) in centers {
+                for step in 0..8 {
+                    let angle = f64::from(step) * std::f64::consts::FRAC_PI_4;
+                    let point = (x + r * angle.cos(), y + r * angle.sin());
+                    shape.point(point.0.round() as f32, point.1.round() as f32, 1);
+                }
+                shape.endpoints.push((shape.points.len() - 1) as u16);
+            }
+            shape
+        };
+        let even = [(46., 92.), (128., 92.), (210., 92.)];
+        let reversed = [even[2], even[1], even[0]];
+        assert!(dots(&even, 19.2).horizontal_ellipsis(256.));
+        assert!(dots(&reversed, 19.2).horizontal_ellipsis(256.));
+        assert!(!dots(&even, 19.2).horizontal_ellipsis(300.));
+        assert!(!dots(&even, 30.).horizontal_ellipsis(256.));
+        assert!(!dots(&even[..2], 19.2).horizontal_ellipsis(256.));
+        let uneven = [even[0], (160., 92.), even[2]];
+        assert!(!dots(&uneven, 19.2).horizontal_ellipsis(256.));
+        let twice = [even[0], even[0], even[2]];
+        assert!(!dots(&twice, 19.2).horizontal_ellipsis(256.));
+        let raised = even.map(|(x, _)| (x, 128.));
+        assert!(!dots(&raised, 19.2).horizontal_ellipsis(256.));
     }
 
     #[test]

@@ -450,11 +450,11 @@ pub(crate) fn byte(v: f64) -> u8 {
 
 /// Default ICC conversion between DeviceCMYK and display RGB. Each drawing
 /// thread opens the bundled profile once and reuses its transforms.
-#[cfg(feature = "icc")]
+#[cfg(any(feature = "icc", feature = "portable-icc"))]
 mod display {
+    use super::super::profile::{IccProfile, Intent};
     use super::{GROUP_CMYK, GROUP_GRAY, GROUP_RGB};
     use exreader_core::error::{Control, Error, Result, check_cancelled};
-    use exreader_core::icc::{IccProfile, Intent};
     use std::cell::{Cell, RefCell};
 
     const SLOTS: usize = 256;
@@ -566,7 +566,7 @@ mod display {
 }
 
 /// Device formulas have no profile state, deferred failures or extra cost.
-#[cfg(not(feature = "icc"))]
+#[cfg(not(any(feature = "icc", feature = "portable-icc")))]
 mod display {
     use exreader_core::error::{Control, Result};
 
@@ -608,7 +608,7 @@ pub(crate) fn convert_space(c: Color, from: u32, to: u32) -> Color {
     if from == to {
         return c;
     }
-    let rgb = if from == GROUP_CMYK && cfg!(feature = "icc") {
+    let rgb = if from == GROUP_CMYK && cfg!(any(feature = "icc", feature = "portable-icc")) {
         cmyk_to_rgb(c)
     } else if from == GROUP_CMYK {
         [
@@ -3243,11 +3243,11 @@ impl PdfDevice for PdfCanvas<'_> {
     }
 }
 
-#[cfg(all(test, feature = "icc"))]
+#[cfg(all(test, any(feature = "icc", feature = "portable-icc")))]
 mod icc_tests {
+    use super::super::profile::{IccProfile, Intent};
     use super::*;
     use exreader_core::error::Status;
-    use exreader_core::icc::{IccProfile, Intent};
     use hayro_interpret::kurbo::{Rect, Shape};
 
     const BASE: Color = [0.2, 0.4, 0.6, 0.1];

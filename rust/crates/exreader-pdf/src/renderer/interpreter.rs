@@ -39,7 +39,7 @@ use super::function::{EvalBudget, parse_optional_tr};
 use super::image::{self, Target as ImageTarget};
 use super::inline;
 use super::raster;
-use super::shading::PdfShading;
+use super::shading::{GradientCache, PdfShading};
 use super::surface::{
     ALPHA_CONSTANT_SHAPE, ALPHA_IMAGE_SHAPE, DRAW_FILL, DRAW_STROKE, GROUP_CMYK, GROUP_GRAY,
     GROUP_ISOLATED, GROUP_KNOCKOUT, GROUP_RGB, IDENTITY, PdfBlendMode, PdfCanvas, PdfCanvasConfig,
@@ -176,6 +176,7 @@ pub(crate) fn interpret_page(
         tile: options.tile,
         hayro_cache: &hayro_cache,
         bound_fonts: None,
+        gradients: GradientCache::default(),
         outlines: Outlines::default(),
         oc_state: &oc_state,
         budget: &mut budget,
@@ -648,6 +649,7 @@ struct SharedEnv<'a, 'doc> {
     settings: &'a InterpreterSettings,
     hayro_cache: &'a InterpreterCache<'doc>,
     bound_fonts: Option<BoundFonts<'doc>>,
+    gradients: GradientCache<'doc>,
     outlines: Outlines,
     oc_state: &'a OcState,
     budget: &'a mut EvalBudget<'a>,
@@ -2324,6 +2326,7 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
                 return Err(Error::argument("Singular PDF stroke transform"));
             }
             if self.path_in_device_space {
+                fit_stroke_units(path, &mut style)?;
                 self.device.path(path, IDENTITY, &style, inks)?;
             } else if self.annotation_pen {
                 style.stroke_matrix = None;
@@ -2343,6 +2346,7 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
                     }
                 }
                 let path = Affine::new(self.state.ctm) * path;
+                fit_stroke_units(&path, &mut style)?;
                 self.device.path(&path, IDENTITY, &style, inks)?;
             }
         }
@@ -2442,7 +2446,12 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
             self.env.budget,
         )?;
         if self.env.native_reader {
-            sampler.prepare_gradient(self.device.image_space())?;
+            sampler.prepare_gradient(
+                self.device.image_space(),
+                &sh_obj,
+                resources,
+                &mut self.env.gradients,
+            )?;
         }
         self.device
             .paint(&mut sampler, self.state.ctm, self.state.fill_alpha)
@@ -2563,7 +2572,12 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
                         self.env.budget,
                     )?;
                     if self.env.native_reader {
-                        sampler.prepare_gradient(self.device.image_space())?;
+                        sampler.prepare_gradient(
+                            self.device.image_space(),
+                            &sh_obj,
+                            resources,
+                            &mut self.env.gradients,
+                        )?;
                     }
                     self.device.paint(&mut sampler, pat_ctm, alpha)
                 }
@@ -4336,6 +4350,51 @@ pub(crate) fn mul_matrix(outer: [f64; 6], inner: [f64; 6]) -> [f64; 6] {
         outer[0] * inner[4] + outer[2] * inner[5] + outer[4],
         outer[1] * inner[4] + outer[3] * inner[5] + outer[5],
     ]
+}
+
+/// PDF paths already contain the construction transform at this point. A
+/// tiny print unit can make the *inverse* pen translation or a control
+/// point exceed the canvas range. Match the native painter's power-of-two
+/// change of units without moving the path, dash boundaries or pen origin.
+fn fit_stroke_units(path: &BezPath, style: &mut PdfPathStyle) -> Result<()> {
+    use hayro_interpret::kurbo::PathEl;
+    let Some(matrix) = style.stroke_matrix.as_mut() else {
+        return Ok(());
+    };
+    let [a, b, c, d, x, y] = *matrix;
+    let scale = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
+    let bound = Limits::MAX_COORD * (a * d - b * c).abs();
+    if scale <= 0. || scale >= 1. || scale > bound {
+        return Ok(());
+    }
+    let outside = |u: f64, v: f64| (d * u - c * v).abs() > bound || (a * v - b * u).abs() > bound;
+    let check = |p: Point| outside(p.x - x, p.y - y);
+    if !outside(x, y)
+        && (scale >= 1. / 1024.
+            || !path.elements().iter().any(|el| match *el {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) => check(p),
+                PathEl::QuadTo(a, b) => check(a) || check(b),
+                PathEl::CurveTo(a, b, c) => check(a) || check(b) || check(c),
+                PathEl::ClosePath => false,
+            }))
+    {
+        return Ok(());
+    }
+    if style.dashes.len() > 1024 {
+        return Err(Error::limit("PDF dash array exceeds 1024 lengths"));
+    }
+    // The inverse range check above excludes subnormal scales. This is
+    // 2^exp for the frexp exponent, including exact powers of two.
+    let unit = f64::from_bits(((scale.to_bits() >> 52) + 1) << 52);
+    for value in &mut matrix[..4] {
+        *value /= unit;
+    }
+    style.line.width *= unit;
+    style.dash_phase *= unit;
+    for dash in &mut style.dashes {
+        *dash *= unit;
+    }
+    Ok(())
 }
 
 fn as_finite(obj: &Object<'_>) -> Result<f64> {

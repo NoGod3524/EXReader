@@ -3,9 +3,10 @@
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {pathToFileURL} from "node:url";
-import {dynamicForms, invoiceXfa} from "../../tests/pdf_feature_fixtures.mjs";
+import {sdkEntry} from "./scratch.mjs";
+import {dynamicForms, invoiceXfa, pdfBytes} from "../../tests/pdf_feature_fixtures.mjs";
 
-const entry = process.argv[2] ? pathToFileURL(process.argv[2]) : new URL("./pdf.mjs", import.meta.url);
+const entry = process.argv[2] ? pathToFileURL(process.argv[2]) : sdkEntry;
 const {createPDFEngine, createPDFWorkerEngine, createPDFWorkerPool} = await import(entry);
 const wasm = await readFile(new URL("./pkg/exreader_bg.wasm", entry));
 assert.ok(WebAssembly.validate(wasm));
@@ -15,6 +16,18 @@ const links = await fixture("pdf-reader-links.pdf");
 const form = await fixture("pdf-reader-form.pdf");
 const encrypted = await fixture("pdf-crypto/r6-inspect.pdf");
 const fallback = await fixture("fonts/fallback.ttf");
+const redInk = await fixture("pdf-color/cmyk-fill.pdf");
+function calculated(script) {
+  return pdfBytes([
+    "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /CO [5 0 R] >> >>",
+    "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 40] /Annots [4 0 R 5 0 R] >>",
+    "<< /FT /Tx /Subtype /Widget /Rect [0 0 90 24] /T (units) /V (2) >>",
+    "<< /FT /Tx /Subtype /Widget /Rect [100 0 190 24] /T (price) /Ff 1 /V (5) " +
+      "/AA << /C << /S /JavaScript /JS 6 0 R >> >> >>",
+    "<< /Length " + script.length + " >>\nstream\n" + script + "\nendstream",
+  ]);
+}
 const originalText = text.slice();
 const tile = {x:3, y:5, w:36, h:24, scale:2};
 const collection = await fixture("fonts/collection.ttc");
@@ -81,6 +94,18 @@ try {
       assert.deepEqual(await pdf.save(), saved);
       await pdf.open(saved);
       assert.equal((await pdf.formFields(0))[0].values[0], "AVa");
+      const order = calculated("event.value=Math.round(2.5*this.getField('units').value);");
+      await pdf.open(order);
+      await assert.rejects(async () => pdf.setCalculatedFormFields({units:"5"}), /lacks a glyph/);
+      assert.deepEqual(await pdf.save(), order);
+      const unsafe = calculated("event.value = 1; app.alert('blocked');");
+      await pdf.open(unsafe);
+      await assert.rejects(async () => pdf.setCalculatedFormFields({units:"5"}));
+      assert.deepEqual(await pdf.save(), unsafe);
+      await pdf.open(redInk);
+      const [r,g,b,a] = (await pdf.render(0,16)).rgba;
+      assert.ok(r > 150 && r < 255 && g < 100 && b < 100 && a === 255,
+        "Expected profile-mapped print red, received " + [r,g,b,a].join(","));
       await pdf.open(invoiceXfa({xdp: true}));
       const fields = await pdf.xfaLayout();
       assert.equal(fields[6].value, "16.5");
@@ -100,6 +125,13 @@ try {
       await pdf.close();
       assert.equal(pdf.pageCount, 0);
     } finally { await pdf.destroy(); }
+    const calculator = await create({fallback:await fixture("fonts/combine.ttf")});
+    try {
+      await calculator.open(calculated("event.value=Math.round(2.5*this.getField('units').value);"));
+      const revision = await calculator.setCalculatedFormFields({units:"5"});
+      await calculator.open(revision);
+      assert.deepEqual((await calculator.formFields(0)).map(f=>f.values[0]), ["5","13"]);
+    } finally { await calculator.destroy(); }
     console.log(create.name, "passed");
   }
   const pool = await createPDFWorkerPool({workers:2, fallback});

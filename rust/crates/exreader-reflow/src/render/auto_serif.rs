@@ -54,7 +54,7 @@ pub(super) fn fix_false_serif(
     if style_class.script.group != ScriptGroup::Default {
         return false;
     }
-    let Ok(input) = font_set.source(index) else {
+    let Ok(input) = font_set.face_input(index) else {
         return false;
     };
     let Ok(font_ref) = FontRef::from_index(&input.data, input.collection_index()) else {

@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use exreader_core::error::{Control, Error, Limits, Result, Stage, check_cancelled, poll_control};
-use exreader_core::source::read_file_limited;
+use exreader_core::source::{FontBytes, read_file_limited};
 use exreader_core::text::Direction;
 use harfrust::UnicodeBuffer;
 use skrifa::color::ColorGlyphFormat;
@@ -608,16 +608,73 @@ impl FontInput {
         Some(Self::from_vec(sfnt, 0))
     }
 
-    pub(crate) fn collection_index(&self) -> u32 {
-        self.face_index & 0xffff
-    }
-
     /// Create a font input from owned bytes.
     pub fn from_vec(data: Vec<u8>, face_index: u32) -> Self {
         Self {
             data: Arc::new(data),
             face_index,
         }
+    }
+}
+
+/// The renderer keeps a view of the owner's bytes. The public Rust
+/// `source` accessor still returns the original, Vec-backed input type.
+#[derive(Clone)]
+pub(crate) struct FaceInput {
+    pub(crate) data: FontBytes,
+    face_index: u32,
+    owned: Arc<OnceLock<FontInput>>,
+    encoded: Option<FontBytes>,
+}
+
+/// Decoded WOFF bytes that keep their borrowed source alive.
+struct DecodedFont {
+    sfnt: Vec<u8>,
+    _source: FontBytes,
+}
+
+impl AsRef<[u8]> for DecodedFont {
+    fn as_ref(&self) -> &[u8] {
+        &self.sfnt
+    }
+}
+
+impl FaceInput {
+    fn owned(input: &FontInput) -> Self {
+        Self {
+            data: FontBytes::new(input.data.clone()),
+            face_index: input.face_index,
+            owned: Arc::new(OnceLock::from(input.clone())),
+            encoded: None,
+        }
+    }
+
+    fn shared(data: FontBytes, face_index: u32) -> Self {
+        Self {
+            data,
+            face_index,
+            owned: Arc::default(),
+            encoded: None,
+        }
+    }
+
+    pub(crate) fn collection_index(&self) -> u32 {
+        self.face_index & 0xffff
+    }
+
+    fn decoded(&self, sfnt: Vec<u8>) -> Self {
+        // WOFF needs decoded bytes for rendering, but a borrowed host must
+        // get its original pointer back and stay alive in dependent documents.
+        if self.owned.get().is_some() {
+            return Self::owned(&FontInput::from_vec(sfnt, self.face_index));
+        }
+        let data = FontBytes::new(Arc::new(DecodedFont {
+            sfnt,
+            _source: self.data.clone(),
+        }));
+        let mut decoded = Self::shared(data, self.face_index);
+        decoded.encoded = Some(self.data.clone());
+        decoded
     }
 }
 
@@ -932,7 +989,7 @@ pub(crate) struct DecorationMetrics {
 
 #[derive(Clone)]
 struct FontFace {
-    input: FontInput,
+    input: FaceInput,
     shaping_data: Option<Arc<Vec<u8>>>,
     // Cloned faces keep the same normalized bytes and variation settings.
     shaper: Arc<OnceLock<shaping::FaceShaper>>,
@@ -1110,6 +1167,29 @@ impl FontSet {
         if inputs.len() > MAX_FONT_FACES {
             return Err(Error::limit("Font set exceeds 32 faces"));
         }
+        let faces: Vec<_> = inputs.iter().map(FaceInput::owned).collect();
+        Self::create_sources(&faces, allow_glyph_only, coords, byte_budget)
+    }
+
+    /// Use immutable application-owned bytes for a Unicode fallback set.
+    /// Each owner is retained by the faces, layouts and scalers using it.
+    pub fn create_shared(inputs: &[(FontBytes, u32)]) -> Result<Self> {
+        if inputs.len() > MAX_FONT_FACES {
+            return Err(Error::limit("Font set exceeds 32 faces"));
+        }
+        let faces: Vec<_> = inputs
+            .iter()
+            .map(|(data, index)| FaceInput::shared(data.clone(), *index))
+            .collect();
+        Self::create_sources(&faces, false, &[], MAX_FONT_BYTES)
+    }
+
+    fn create_sources(
+        inputs: &[FaceInput],
+        allow_glyph_only: bool,
+        coords: &[FontCoordinate],
+        byte_budget: usize,
+    ) -> Result<Self> {
         if inputs.is_empty() {
             return Err(Error::argument("Font set requires 1..=32 faces"));
         }
@@ -1149,10 +1229,7 @@ impl FontSet {
                         ));
                     }
                     unpacked_budget = unpacked_budget.saturating_sub(sfnt.len());
-                    FontInput {
-                        data: Arc::new(sfnt),
-                        face_index: input.face_index,
-                    }
+                    input.decoded(sfnt)
                 } else {
                     unpacked_budget = unpacked_budget.saturating_sub(input.data.len());
                     input.clone()
@@ -1425,8 +1502,30 @@ impl FontSet {
         self.faces.len()
     }
 
-    /// Borrow the raw encoded bytes and face index for `index` (`exr_font_source`).
+    /// Access an owned Rust input. Only explicitly requesting this Vec-backed
+    /// view of an external byte source materializes a copy, once per face.
     pub fn source(&self, index: usize) -> Result<&FontInput> {
+        let f = self.face_input(index)?;
+        Ok(f.owned
+            .get_or_init(|| FontInput::from_vec(f.data.to_vec(), f.face_index)))
+    }
+
+    /// Original encoded bytes for `exr_font_source`, including borrowed WOFF.
+    pub fn encoded_source(&self, index: usize) -> Result<(&[u8], u32)> {
+        let f = self.face_input(index)?;
+        Ok((
+            f.encoded.as_ref().unwrap_or(&f.data).as_slice(),
+            f.face_index,
+        ))
+    }
+
+    /// Share an SFNT or collection with another renderer without copying.
+    pub fn shared_source(&self, index: usize) -> Result<(FontBytes, u32)> {
+        let f = self.face_input(index)?;
+        Ok((f.data.clone(), f.face_index))
+    }
+
+    pub(crate) fn face_input(&self, index: usize) -> Result<&FaceInput> {
         self.faces
             .get(index)
             .map(|f| &f.input)
@@ -1679,7 +1778,7 @@ impl FontSet {
 
     /// Return CPAL `(palette_count, entries_per_palette)` (`exr_font_color_palettes`).
     pub fn color_palettes(&self, index: usize) -> Result<(usize, usize)> {
-        let face = self.source(index)?;
+        let face = self.face_input(index)?;
         let font_ref = SkrifaFontRef::from_index(face.data.as_slice(), face.collection_index())
             .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
         let Ok(cpal) = font_ref.cpal() else {
@@ -1692,7 +1791,7 @@ impl FontSet {
     }
 
     fn validate_glyph(&self, index: usize, glyph: u32) -> Result<()> {
-        let face = self.source(index)?;
+        let face = self.face_input(index)?;
         let count = SkrifaFontRef::from_index(&face.data, face.collection_index())
             .ok()
             .and_then(|f| f.maxp().ok())
@@ -1960,7 +2059,7 @@ impl FontSet {
             return Err(Error::argument("Invalid bitmap glyph size"));
         }
         check_cancelled(control)?;
-        let face = self.source(index)?;
+        let face = self.face_input(index)?;
         let font = SkrifaFontRef::from_index(&face.data, face.collection_index())
             .map_err(|_| Error::new(exreader_core::error::Status::Font, "Invalid font"))?;
         let image = if let Some(data) = font.table_data(Tag::new(b"sbix")) {
@@ -2035,7 +2134,7 @@ impl FontSet {
             .faces
             .iter()
             .map(|f| {
-                let bytes = Arc::clone(&f.input.data);
+                let bytes = f.input.data.owner();
                 cosmic_text::fontdb::Source::Binary(bytes)
             })
             .collect();

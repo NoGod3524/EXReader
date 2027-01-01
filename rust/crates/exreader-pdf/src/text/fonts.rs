@@ -581,6 +581,34 @@ impl Metrics {
                 )?;
             }
         }
+        // A symbolic Symbol subset has its own byte encoding, whatever text
+        // encoding the PDF names. Only a mapping or a glyph name precedes it.
+        if kind == FontKind::TrueType
+            && family == "SymbolMT"
+            && review.is_some()
+            && descriptor
+                .as_ref()
+                .and_then(|desc| desc.get::<u32>(b"Flags"))
+                .is_some_and(|flags| flags & 4 != 0)
+            && let Some(data) = font_file2()
+            && data.len() <= exreader_core::document::MAX_RESOURCE_BYTES
+            && skrifa::FontRef::new(&data).is_ok_and(|face| super::identity::has_byte_map(&face, 3))
+            && let Some(coverage) = program_coverage(dict)
+        {
+            for code in 0..=u8::MAX {
+                let slot = u32::from(code);
+                if coverage[usize::from(code)] || differences.contains_key(&slot) {
+                    continue;
+                }
+                if let Some(ch) = super::symbol_encoding::lookup(code) {
+                    explicit.insert(slot, ch.to_string());
+                } else {
+                    explicit
+                        .entry(slot)
+                        .or_insert_with(|| char::REPLACEMENT_CHARACTER.to_string());
+                }
+            }
+        }
         // A partial ToUnicode map can accompany a font with only a
         // Macintosh cmap. Its code indices are not ASCII. Inspect only
         // holes, preserving even empty or placeholder destinations.
@@ -602,6 +630,52 @@ impl Metrics {
                 &mut explicit,
                 control,
             )?;
+            // The map declares these codes without naming them. Ink that no
+            // outline identifies is unknown text, not the byte's ASCII value.
+            let declared = declared_bytes(dict);
+            for code in super::identity::roman_ink(&face) {
+                let slot = usize::from(code);
+                if declared[slot] && !coverage[slot] {
+                    explicit
+                        .entry(u32::from(code))
+                        .or_insert_with(|| char::REPLACEMENT_CHARACTER.to_string());
+                }
+            }
+        }
+        // Review every other unresolved slot, whatever encoding or partial
+        // map accompanies it. Explicit text, even if empty, is not a gap.
+        if matches!(kind, FontKind::TrueType | FontKind::Type1)
+            && embedded
+            && let Some((desc, page)) = descriptor.as_ref().zip(review.as_deref_mut())
+            && let Some((coverage, placeholders)) = program_slots(dict)
+        {
+            let resolved: [bool; 256] = std::array::from_fn(|slot| {
+                let code = slot as u32;
+                let unknown = explicit
+                    .get(&code)
+                    .map_or_else(|| page.needs_byte(code), |text| text == "\u{fffd}");
+                !unknown || (coverage[slot] && !placeholders[slot])
+            });
+            if resolved.iter().all(|known| *known) {
+                // Most fonts need no outline at all.
+            } else if kind == FontKind::Type1 {
+                let codes: Vec<u8> = (0..=u8::MAX)
+                    .filter(|&code| {
+                        !resolved[usize::from(code)] && !differences.contains_key(&u32::from(code))
+                    })
+                    .collect();
+                page.builtin_symbols(desc, &family, &codes, &mut named_symbols, control)?;
+            } else if let Some(data) = font_file2()
+                && data.len() <= exreader_core::document::MAX_RESOURCE_BYTES
+                && let Ok(face) = skrifa::FontRef::new(&data)
+            {
+                let codes = if super::identity::has_byte_map(&face, 1) {
+                    super::identity::SymbolCodes::Roman(&resolved)
+                } else {
+                    super::identity::SymbolCodes::Symbol(&resolved)
+                };
+                page.simple_symbols(&face, &family, &codes, &mut explicit, control)?;
+            }
         }
         // Without a character map, an absent symbolic program leaves only
         // its private codes. The slots are not ASCII in any such face.
@@ -702,6 +776,26 @@ impl Metrics {
             && let Some((desc, page)) = descriptor.as_ref().zip(review.as_deref_mut())
         {
             reviewed_cids = page.recover_cff(dict, desc, control)?;
+        }
+        // Some SimSun subsets replace GBK-EUC-H with Identity-H. The code of
+        // the full-width ellipsis is never sufficient without its geometry.
+        if matches!(family.as_str(), "SimSun-GBK-EUC-H" | "宋体-GBK-EUC-H")
+            && encoding.as_deref() == Some(b"Identity-H")
+            && matches!(kind, FontKind::CidType0 | FontKind::CidType2)
+            && let Some((desc, page)) = descriptor.as_ref().zip(review.as_deref_mut())
+        {
+            let code = super::identity::ELLIPSIS_CID;
+            let end = widths.partition_point(|row| row.0 <= u32::from(code));
+            let width = widths[..end]
+                .last()
+                .filter(|row| row.1 >= u32::from(code))
+                .map_or_else(|| font.get::<f64>(b"DW").unwrap_or(1000.), |row| row.2);
+            if (width - 1000.).abs() < 1e-9
+                && !reviewed_cids.contains_key(&u32::from(code))
+                && let Some(found) = page.ellipsis(font, desc, || parsed.as_ref(), control)?
+            {
+                reviewed_cids.insert(u32::from(code), found);
+            }
         }
         let latin_bounds = if kind == FontKind::TrueType && embedded {
             let [lo, hi] = extents;
@@ -1248,6 +1342,39 @@ fn program_slots(dict: &Dict<'_>) -> Option<Slots> {
         return None;
     }
     parse_slots(&stream.decoded_data().ok()?)
+}
+
+/// The byte codes inside the codespaces of a simple font's map. Some writers
+/// declare the full two-byte space for their single-byte codes.
+fn declared_bytes(dict: &Dict<'_>) -> [bool; 256] {
+    let mut declared = [false; 256];
+    let Some(data) = dict
+        .get::<Stream<'_>>(b"ToUnicode")
+        .and_then(|stream| stream.decoded_data().ok())
+        .filter(|data| data.len() <= Limits::MAX_PAGE_STRING_BYTES)
+    else {
+        return declared;
+    };
+    let normalized = cmap_declarations(&data);
+    let Ok(content) = lopdf::content::Content::decode(normalized.as_deref().unwrap_or(&data))
+    else {
+        return declared;
+    };
+    for op in &content.operations {
+        if op.operator != "endcodespacerange" {
+            continue;
+        }
+        for [first, last] in op.operands.as_chunks().0 {
+            match (first.as_str(), last.as_str()) {
+                (Ok(&[lo]), Ok(&[hi])) if lo <= hi => {
+                    declared[usize::from(lo)..=usize::from(hi)].fill(true);
+                }
+                (Ok(&[0, 0]), Ok(&[0xff, 0xff])) => declared = [true; 256],
+                _ => {}
+            }
+        }
+    }
+    declared
 }
 
 fn indexed_latin(family: &str, names: &HashMap<u32, String>) -> bool {
@@ -1833,55 +1960,133 @@ fn symbol(family: &str, name: &str, code: u32) -> Option<char> {
     Some(ch)
 }
 
-pub(super) fn arabic(parts: &[(u8, TextRegion)]) -> Option<Vec<(String, TextRegion)>> {
-    if parts.len() > 128 {
-        return None;
-    }
-    let is_mark = |c| matches!(c, 9..=21 | 46);
-    let mut letters = Vec::new();
-    for &(stem, region) in parts {
-        if is_mark(stem) {
-            continue;
-        }
-        let [x, y, x2, _, _, top, _, _] = region.quad;
-        let height = top - y;
-        if x2 <= x || height <= 0. {
-            return None;
-        }
-        let mut accent = None;
-        let mut vowel = None;
-        let mut dots = None;
-        for &(mark, m) in parts {
-            if !is_mark(mark) || (m.quad[0] - x).abs() > height * 0.2 {
-                continue;
-            }
-            let up = m.quad[1] > y;
-            let old = match mark {
-                13 | 14 => accent.replace(if mark == 14 {
-                    '\u{622}'
-                } else if up {
-                    '\u{623}'
-                } else {
-                    '\u{625}'
-                }),
-                11 | 12 | 15 | 21 => vowel.replace(match mark {
+/// One `xnsh14` glyph: its byte, its box and the separator before it.
+pub(super) type Fragment = (u8, TextRegion, Option<char>);
+
+/// The length of the first run whose stems and marks can belong together.
+pub(super) fn arabic_run(parts: &[Fragment]) -> usize {
+    let Some((_, first, _)) = parts.first() else {
+        return 0;
+    };
+    let em = first.quad[5] - first.quad[1];
+    1 + parts
+        .windows(2)
+        .take_while(|pair| {
+            let (last, next) = (&pair[0].1, &pair[1].1);
+            next.flags == first.flags
+                && next.quad[0] >= last.quad[0] - 0.8 * em
+                && next.quad[0] <= last.quad[2] + em
+                && (next.quad[1] - first.quad[1]).abs() <= em
+        })
+        .count()
+}
+
+struct ArabicLetter {
+    stem: u8,
+    region: TextRegion,
+    accent: Option<char>,
+    vowel: Option<char>,
+    dots: Option<u8>,
+}
+
+impl ArabicLetter {
+    /// Add a mark at `dy` from the baseline. Each kind occurs at most once.
+    fn attach(&mut self, mark: u8, dy: f64) -> Option<()> {
+        let up = dy > 0.;
+        let previous = match mark {
+            13 | 14 => self.accent.replace(match mark {
+                14 => '\u{622}',
+                _ if up => '\u{623}',
+                _ => '\u{625}',
+            }),
+            11 | 12 | 15 | 21 => {
+                if self.stem == 44 {
+                    return None;
+                }
+                self.vowel.replace(match mark {
                     11 if up => '\u{64e}',
                     11 => '\u{650}',
                     12 => '\u{64f}',
                     15 => '\u{651}',
                     _ => '\u{652}',
-                }),
-                _ => {
-                    if matches!(mark, 10 | 46) == up || dots.replace(mark).is_some() {
-                        return None;
-                    }
-                    None
-                }
-            };
-            if old.is_some() {
-                return None;
+                })
             }
+            _ if matches!(mark, 10 | 46) == up => return None,
+            _ => return self.dots.replace(mark).is_none().then_some(()),
+        };
+        previous.is_none().then_some(())
+    }
+}
+
+/// Decode a complete horizontal run in which every mark lies over exactly one
+/// stem. Keep the box of each stem, in logical order. The flag asks for a
+/// word space before the letter.
+pub(super) fn arabic(parts: &[Fragment]) -> Option<Vec<(bool, String, TextRegion)>> {
+    if parts.len() > 128 {
+        return None;
+    }
+    let is_mark = |c| matches!(c, 9..=21 | 46);
+    let first = parts.first()?.1.quad;
+    let em = first[5] - first[1];
+    if em <= 0. || em.is_nan() {
+        return None;
+    }
+    let mut stems: Vec<ArabicLetter> = Vec::new();
+    for &(stem, region, _) in parts {
+        let q = region.quad;
+        // A mark can omit its width, in which case it stays at its origin.
+        if (q[1] - q[3]).abs() > 1e-6
+            || (q[0] - q[6]).abs() > 1e-6
+            || q[2] < q[0]
+            || (q[5] - q[1] - em).abs() > 0.01 * em
+        {
+            return None;
         }
+        if is_mark(stem) {
+            continue;
+        }
+        if q[2] <= q[0]
+            || stems.last().is_some_and(|last| {
+                q[0] < last.region.quad[2] - 0.06 * em
+                    || (q[1] - stems[0].region.quad[1]).abs() > 0.25 * em
+            })
+        {
+            return None;
+        }
+        stems.push(ArabicLetter {
+            stem,
+            region,
+            accent: None,
+            vowel: None,
+            dots: None,
+        });
+    }
+    for &(mark, region, _) in parts.iter().filter(|part| is_mark(part.0)) {
+        let center = region.quad[0].midpoint(region.quad[2]);
+        let mut hits = stems
+            .iter_mut()
+            .filter(|s| (s.region.quad[0]..=s.region.quad[2]).contains(&center));
+        let (Some(hit), None) = (hits.next(), hits.next()) else {
+            return None;
+        };
+        let dy = region.quad[1] - hit.region.quad[1];
+        if !(0.03 * em..=0.95 * em).contains(&dy.abs()) {
+            return None;
+        }
+        hit.attach(mark, dy)?;
+    }
+    let mut letters = Vec::new();
+    // The letter to the right of the current one: its left edge, and whether
+    // it is a comma.
+    let mut right: Option<(f64, bool)> = None;
+    for letter in stems.into_iter().rev() {
+        let ArabicLetter {
+            stem,
+            region,
+            accent,
+            vowel,
+            dots,
+        } = letter;
         let stem_char = match (stem, dots.unwrap_or(0)) {
             (64 | 65, 0) => accent.unwrap_or('\u{627}'),
             _ if accent.is_some() => return None,
@@ -1915,15 +2120,15 @@ pub(super) fn arabic(parts: &[(u8, TextRegion)]) -> Option<Vec<(String, TextRegi
             (240 | 241, 0) => '\u{648}',
             _ => return None,
         };
+        let comma = stem == 44;
+        let space =
+            !comma && right.is_some_and(|(edge, comma)| comma || edge - region.quad[2] > 0.2 * em);
+        right = Some((region.quad[0], comma));
         let mut value = stem_char.to_string();
         value.extend(vowel);
-        letters.push((value, region));
+        letters.push((space, value, region));
     }
-    if letters.is_empty() {
-        return None;
-    }
-    letters.sort_by(|a, b| b.1.quad[0].total_cmp(&a.1.quad[0]));
-    Some(letters)
+    (!letters.is_empty()).then_some(letters)
 }
 
 // An embedded Microsoft symbol subtable can reuse ASCII positions in the

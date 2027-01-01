@@ -1822,7 +1822,11 @@ fn stream_body(dict_extra: &str, data: &str) -> String {
 fn calculator_pdf(op: &str, order: &str, source: &str, trailing: &str, extra: &str) -> Vec<u8> {
     let script =
         format!(" AFSimple_Calculate(\"{op}\", new Array(\"{source}\", \"cost\"));\n{trailing}");
-    let stream = stream_body("", &script);
+    calculator_script(&script, order, extra)
+}
+
+fn calculator_script(script: &str, order: &str, extra: &str) -> Vec<u8> {
+    let stream = stream_body("", script);
     let objects = vec![
         (
             1,
@@ -1862,6 +1866,66 @@ fn calculator_pdf(op: &str, order: &str, source: &str, trailing: &str, extra: &s
         .map(|(id, body)| (*id, body.as_str()))
         .collect();
     build_pdf(&refs)
+}
+
+#[test]
+fn pdf_form_event_expression_obeys_calculation_order_and_limits() {
+    use exreader_core::error::Status;
+    let changes = [PdfFormChange::single("quantity", "4")];
+    let evaluate = |script: &str| {
+        let pdf = calculator_script(script, "7 0 R 8 0 R", "");
+        write_forms_calculated(&pdf, &changes, None, None)
+    };
+    for (expression, total, invoice) in [
+        (
+            "this.getField('quantity').value * this.getField(\"cost\").value",
+            "10",
+            "12.5",
+        ),
+        (
+            "Math.round(Number(this.getField('cost').value) * (4 + 1))",
+            "13",
+            "15.5",
+        ),
+        (
+            "Math.max(-1, Math.min(4, 9), Math.abs(-3)) + 3 * 2",
+            "10",
+            "12.5",
+        ),
+        ("20 / 5 / 2 - Math.round(-2.5)", "4", "6.5"),
+    ] {
+        let output = evaluate(&format!("event.value = {expression};")).unwrap();
+        let fields = read_forms(&output, None, None).unwrap();
+        assert_eq!(fields[2].values, [total]);
+        assert_eq!(fields[3].values, [invoice]);
+    }
+    for (script, expected) in [
+        ("event.value = this.getField('total').value", Status::Format),
+        (
+            "event.value = this.getField('missing').value",
+            Status::Format,
+        ),
+        ("event.value = 1 / 0;", Status::Argument),
+        ("event.value = 1; event.value = 2;", Status::Unsupported),
+        (
+            "event.value = this.getField('cost').value++;",
+            Status::Unsupported,
+        ),
+        ("event.value = app.alert('x');", Status::Unsupported),
+        ("event.value = Math.random();", Status::Unsupported),
+        ("event.value = 1000000000 * 1000000000;", Status::Limit),
+    ] {
+        assert_eq!(evaluate(script).unwrap_err().status, expected, "{script}");
+    }
+    for body in [
+        format!("{}1{}", "(".repeat(40), ")".repeat(40)),
+        "1+".repeat(4096) + "1",
+    ] {
+        assert_eq!(
+            evaluate(&format!("event.value={body}")).unwrap_err().status,
+            Status::Limit
+        );
+    }
 }
 
 #[test]
@@ -2623,6 +2687,173 @@ fn pdf_encrypted_authenticated_snapshots_and_security_info() {
             assert!(green >= 80, "{name}");
         }
     }
+}
+
+/// Lay out a dynamic form whose rendering flag is an indirect object.
+fn dynamic_layout(
+    template: &str,
+    data: &str,
+) -> exreader_core::error::Result<Vec<exreader_pdf::PdfXfaField>> {
+    let template = stream_body(
+        "",
+        &format!(
+            "<template xmlns='http://www.xfa.org/schema/xfa-template/3.3/'>{template}</template>"
+        ),
+    );
+    let data = stream_body("", &datasets_xml(data));
+    let pdf = build_pdf(&[
+        (
+            1,
+            "<< /Type /Catalog /Pages 2 0 R /NeedsRendering 7 0 R /AcroForm 4 0 R >>",
+        ),
+        (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+        (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>"),
+        (
+            4,
+            "<< /Fields [] /XFA [(template) 5 0 R (datasets) 6 0 R] >>",
+        ),
+        (5, &template),
+        (6, &data),
+        (7, "true"),
+    ]);
+    xfa_layout_read(&pdf, None)
+}
+
+#[test]
+fn pdf_xfa_layout_flows_table_columns_and_wrapped_lines() {
+    let field = |name: &str, size: &str| format!("<field name='{name}' {size} h='10pt'/>");
+    // The content area also applies after the medium. A bare 1 is an inch.
+    let template = format!(
+        "<subform name='form' layout='tb' w='180pt'><pageSet><pageArea name='sheet'>\
+<medium short='200pt' long='300pt'/><contentArea x='10pt' y='20pt' w='180pt' h='100pt'/>\
+<contentArea x='1pt' y='1pt' w='9pt' h='9pt'/>\
+<field name='folio' w='9pt' h='9pt'><event activity='ready' ref='$layout'>\
+<script contentType='application/x-javascript'>this.rawValue = xfa.layout.pageCount();</script>\
+</event></field></pageArea></pageSet>\
+<subform name='grid' layout='table' columnWidths='30pt 50pt 1'>\
+<subform name='row' layout='row'>{}{}{}</subform></subform>\
+<subform name='flow' layout='lr-tb' w='180pt'>{}{}{}{}</subform>\
+<subform name='rest' layout='tb'>{}</subform></subform>",
+        field("a", ""),
+        field("b", ""),
+        field("c", ""),
+        field("d", "w='80pt'"),
+        field("e", "w='80pt'"),
+        field("f", "w='80pt'"),
+        field("g", "w='80pt'"),
+        "<field name='tall' w='80pt' h='75pt'/>"
+    );
+    let fields = dynamic_layout(&template, "<form/>").expect("flow layout");
+    let boxes: Vec<_> = fields.iter().map(|f| (f.page, f.bounds)).collect();
+    assert_eq!(
+        boxes,
+        [
+            (0, [10., 20., 30., 10.]),
+            (0, [40., 20., 50., 10.]),
+            (0, [90., 20., 72., 10.]),
+            (0, [10., 30., 80., 10.]),
+            (0, [90., 30., 80., 10.]),
+            (0, [10., 40., 80., 10.]),
+            (0, [90., 40., 80., 10.]),
+            // 30 points are taken, so the last field starts a new page.
+            (1, [10., 20., 80., 75.]),
+            (0, [0., 0., 9., 9.]),
+            (1, [0., 0., 9., 9.]),
+        ]
+    );
+    assert_eq!(fields[8].value.as_deref(), Some("2"));
+}
+
+#[test]
+fn pdf_xfa_layout_binds_below_the_declared_group() {
+    let template = "<subform name='form' layout='tb' w='100pt'>\
+<subform name='missing' layout='tb'><field name='title' h='10pt'/></subform>\
+<subform name='group' layout='tb'>\
+<field name='v' h='10pt'><bind match='dataRef' ref='$.item'/></field>\
+<field name='w' h='10pt'><bind match='dataRef' ref='item'/></field>\
+<field name='x' h='10pt'><bind match='dataRef' ref='$record.title'/></field></subform>\
+<subform name='title' layout='tb'><keep intact='pageArea'/>\
+<field name='v' h='10pt'><value><text>plain</text></value></field></subform></subform>";
+    let data = "<form><title>outer</title><group><item>7</item></group></form>";
+    let fields = dynamic_layout(template, data).expect("bound layout");
+    let values: Vec<_> = fields
+        .iter()
+        .map(|f| (f.path.as_deref(), f.value.as_deref().unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        values,
+        [
+            // A group absent from the data cannot expose its parent's values.
+            (None, ""),
+            (Some("form[0].group[0].item[0]"), "7"),
+            (Some("form[0].group[0].item[0]"), "7"),
+            (Some("form[0].title[0]"), "outer"),
+            (None, "plain"),
+        ]
+    );
+}
+
+#[test]
+fn pdf_xfa_calculations_search_every_enclosing_scope() {
+    let number = |name: &str, script: &str| {
+        format!("<field name='{name}' w='9pt' h='9pt'><ui><numericEdit/></ui>{script}</field>")
+    };
+    let calc = |mime: &str, script: &str| {
+        format!("<calculate><script contentType='{mime}'>{script}</script></calculate>")
+    };
+    let formula = "application/x-formcalc";
+    let javascript = "application/x-javascript";
+    let template = format!(
+        "<subform name='form' layout='tb'>{}{}<subform name='a'><subform name='b'>{}{}{}{}{}\
+</subform></subform></subform>",
+        number("rate", ""),
+        number("_unit", ""),
+        number("outer", &calc(formula, "rate * 2")),
+        number("under", &calc(formula, "_unit + Sum(_unit[*], rate)")),
+        number(
+            "script",
+            &calc(javascript, "rate.rawValue * _unit.rawValue")
+        ),
+        number("dollar", &calc(javascript, "$.outer.rawValue")),
+        number("absent", &calc(formula, "$data.form.a.rate")),
+    );
+    let data = "<form><rate>3</rate><_unit>4</_unit><a><b><absent>0</absent></b></a></form>";
+    let fields = dynamic_layout(&template, data).expect("scoped layout");
+    let results: Vec<_> = fields[2..]
+        .iter()
+        .map(|f| (f.calculation, f.value.as_deref().unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        results,
+        [
+            (PdfXfaCalculation::Computed, "6"),
+            (PdfXfaCalculation::Computed, "11"),
+            (PdfXfaCalculation::Computed, "12"),
+            (PdfXfaCalculation::Unsupported, ""),
+            (PdfXfaCalculation::Unresolved, "0"),
+        ]
+    );
+}
+
+#[test]
+fn pdf_xfa_template_limits_follow_the_element_tree() {
+    use exreader_core::error::Status;
+    let field = "<field name='a' w='9pt' h='9pt'><value><text>one<b>two</b>\
+<![CDATA[<!ENTITY]]></text></value></field>";
+    // More nodes than the dataset budget, but few enough template elements.
+    let large = format!(
+        "<subform name='form' layout='tb'><extras>{}</extras>{field}</subform>",
+        "<b/>\n".repeat(40_000)
+    );
+    let fields = dynamic_layout(&large, "<form/>").expect("large template");
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0].value.as_deref(), Some("one<!ENTITY"));
+    let status = |template: &str| dynamic_layout(template, "<form/>").unwrap_err().status;
+    let nested = |n: usize| format!("{}{field}{}", "<subform>".repeat(n), "</subform>".repeat(n));
+    assert_eq!(status(&nested(64)), Status::Limit);
+    assert_eq!(dynamic_layout(&nested(40), "<form/>").unwrap().len(), 1);
+    assert_eq!(status(&"<b/>".repeat(524_288)), Status::Limit);
+    assert_eq!(status("<subform>"), Status::Format);
 }
 
 #[test]

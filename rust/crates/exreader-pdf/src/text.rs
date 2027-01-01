@@ -23,6 +23,7 @@ mod identity;
 mod plot;
 mod recovery;
 mod shape;
+mod symbol_encoding;
 mod tex_names;
 mod tips;
 mod type3;
@@ -817,7 +818,7 @@ struct Projection {
     marks: Vec<Option<(u32, usize)>>,
     pending_ranges: usize,
     ink: std::collections::HashMap<u128, [f64; 2]>,
-    fragments: Vec<(u8, TextRegion)>,
+    fragments: Vec<fonts::Fragment>,
     brace: braces::Assembly,
     tip: tips::Overlay,
     plots: Vec<usize>,
@@ -902,17 +903,25 @@ impl Projection {
     }
 
     fn flush_fragments(&mut self) -> Result<()> {
-        if !self.fragments.is_empty() {
-            if let Some(letters) = fonts::arabic(&self.fragments) {
-                for (s, r) in letters {
+        let fragments = std::mem::take(&mut self.fragments);
+        let mut rest = fragments.as_slice();
+        while !rest.is_empty() {
+            let (run, tail) = rest.split_at(fonts::arabic_run(rest));
+            rest = tail;
+            if let Some(letters) = fonts::arabic(run) {
+                self.text.extend(run[0].2);
+                for (space, s, r) in letters {
+                    if space {
+                        self.text.push(' ');
+                    }
                     self.append(&s, r)?;
                 }
             } else {
-                for i in 0..self.fragments.len() {
-                    self.append("\u{fffd}", self.fragments[i].1)?;
+                for &(_, region, gap) in run {
+                    self.text.extend(gap);
+                    self.append("\u{fffd}", region)?;
                 }
             }
-            self.fragments.clear();
         }
         Ok(())
     }
@@ -1088,7 +1097,7 @@ impl Projection {
                     && first
                     && self.pending_space.is_none()
                     && !separator
-                    && !self.text.ends_with(separates_runs)
+                    && (!self.fragments.is_empty() || !self.text.ends_with(separates_runs))
                 {
                     // Use only a pen consistent with the interpreted glyphs.
                     // A missing width or skipped glyph can invalidate the
@@ -1180,7 +1189,7 @@ impl Projection {
             if self.fragments.len() >= Limits::MAX_ITEMS {
                 return Err(Error::limit("PDF text fragments exceed limit"));
             }
-            self.fragments.push((part, region));
+            self.fragments.push((part, region, gap));
         } else {
             self.flush()?;
             if let Some(sep) = gap {

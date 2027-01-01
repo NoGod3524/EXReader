@@ -13,7 +13,7 @@ import re
 import subprocess
 from xml.etree import ElementTree as ET
 
-from wild_forms import HERE, ROOT, NS, documents, leaves, require
+from wild_forms import HERE, ROOT, NS, documents, leaves, native as read_datasets, require
 
 
 class Field(c.Structure):
@@ -124,29 +124,47 @@ def inspect(row, fields, data):
         row["body_controls"] = counts
 
 
-def audit(work, library):
+def audit(work, library, web_sdk=None, runtime=None, reference_library=None):
     import pypdf
     rows, read = documents(), native(library)
+    web_sdk = (web_sdk or ROOT / "wasm").resolve()
+    runtime_arg = [runtime.resolve()] if runtime else []
+    wasm = web_sdk / "pkg/exreader_bg.wasm"
+    if not wasm.is_file():
+        wasm = web_sdk / "exreader.wasm"
+    if reference_library:
+        other = native(reference_library)
+        datasets, comparison = read_datasets(library), read_datasets(reference_library)
     for row in rows:
         data = (work/"corpus"/(row["sha256"]+".pdf")).read_bytes()
         require(sha256(data).hexdigest() == row["sha256"], row["id"])
-        inspect(row, read(data, row["id"]), data)
-    run = json.loads(subprocess.check_output(["node", HERE/"wild_layout.mjs", work],
+        name = row["id"]
+        fields = read(data, name)
+        if reference_library:
+            require(fields == other(data, name), name+" native field snapshot mismatch")
+            require(datasets(data, name) == comparison(data, name), name+" native XFA data mismatch")
+        inspect(row, fields, data)
+    run = json.loads(subprocess.check_output(["node", HERE/"wild_layout.mjs", work, web_sdk, *runtime_arg],
                                              input=json.dumps(rows).encode(), timeout=300))
     for row, result in zip(rows, run["output"], strict=True):
         require(row["id"] == result["id"], "Web order")
         row["web"] = result["sha256"]
         if row["dynamic"]:
             row["pdfjs_controls"] = result["controls"]
-    return dict(schema=1, chrome=run["chrome"], pdfjs=run["pdfjs"], pypdf=pypdf.__version__,
-                native_sha256=sha256(library.read_bytes()).hexdigest(),
-                wasm_sha256=sha256((ROOT/"wasm/exreader.wasm").read_bytes()).hexdigest(), documents=rows)
+    report = dict(schema=1, chrome=run["chrome"], pdfjs=run["pdfjs"], pypdf=pypdf.__version__,
+                  native_sha256=sha256(library.read_bytes()).hexdigest(),
+                  wasm_sha256=sha256(wasm.read_bytes()).hexdigest(), documents=rows)
+    if reference_library:
+        report["reference_sha256"] = sha256(reference_library.read_bytes()).hexdigest()
+    return report
 
 
 def check(report):
     require(report["schema"] == 1 and report["pdfjs"] == "6.5.438", "Unexpected layout study")
     for key in ("native_sha256", "wasm_sha256"):
         require(len(bytes.fromhex(report[key])) == 32, "Invalid build hash")
+    if "reference_sha256" in report:
+        require(len(bytes.fromhex(report["reference_sha256"])) == 32, "Invalid reference digest")
     total = Counter()
     for row, original in zip(report["documents"], documents(), strict=True):
         name = original["id"]
@@ -179,12 +197,16 @@ if __name__ == "__main__":
     parser.add_argument("--check", type=Path)
     parser.add_argument("--work", type=Path, default=ROOT/"build/wild")
     parser.add_argument("--library", type=Path)
+    parser.add_argument("--reference", type=Path, help="also compare native XFA data and field snapshots")
+    parser.add_argument("--web-sdk", type=Path, help="directory containing pdf.mjs and the built WebAssembly SDK")
+    parser.add_argument("--runtime", type=Path, help="Node folder containing build/pdfjs and playwright-core")
     parser.add_argument("--out", type=Path, default=ROOT/"build/wild/layout.json")
     args = parser.parse_args()
     if args.check:
         print(check(json.loads(args.check.read_bytes())))
     elif args.library:
-        evidence = audit(args.work.resolve(), args.library.resolve())
+        evidence = audit(args.work.resolve(), args.library.resolve(), args.web_sdk, args.runtime,
+                         args.reference.resolve() if args.reference else None)
         print(check(evidence))
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_bytes((json.dumps(evidence, indent=2)+"\n").encode())

@@ -68,16 +68,24 @@ def checked_root(path):
 
 def usage(path, *, disposable=False, heartbeat=None):
     """Retry a complete measurement if Windows is still unlinking an entry."""
-    for attempt in range(4):
+    # Another job may be removing its entire QA tree while we measure it.
+    # Windows can keep that directory delete-pending for several polls.
+    delays = iter((.01, .02, .04, .08, .16, .25, .25, .25))
+    while True:
         try:
             return _usage_once(path, disposable=disposable, heartbeat=heartbeat)
         except OSError as exc:
             # A delete-pending directory (e.g. rustc's rmeta*) can report
             # access denied or a sharing violation before it disappears.
             # Start over to revalidate the tree and discard partial totals.
-            if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 3:
+            if getattr(exc, "winerror", None) not in (5, 32, 33):
                 raise
-            time.sleep(0.01 * (2 ** attempt))
+            delay = next(delays, None)
+            if delay is None:
+                raise
+            if heartbeat:
+                heartbeat(0)
+            time.sleep(delay)
 
 
 def _usage_once(path, *, disposable, heartbeat):

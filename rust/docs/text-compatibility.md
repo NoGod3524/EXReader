@@ -130,33 +130,40 @@ cases it recovered characters missing in the native output, including
 `Ȳ`, `ἄ` and `Ą`. In the other 15 cases Rust shaped the Mongolian Baiti
 samples for which the native engine returned `EXR_FONT`.
 
-On a first paint without callbacks the desktop renderer can prepare independent
-TrueType outlines in advance. It inspects up to 128 glyphs first. If at least
-three quarters of those glyphs are distinct, it can look ahead up to 768
-glyphs in that run. A separate cap limits the plans to 65,536 points. Glyphs
-with diagonal vector programs, including those in components, stay on the
-serial path. The painter applies styling, clipping and coverage in the
-original order.
+On the first paint without callbacks the desktop renderer can prepare
+independent TrueType outlines and small coverage masks in advance. It
+examines up to 128 glyphs initially, or up to 768 if at least three quarters
+of the first group are distinct. The limits are 65,536 points, four workers
+and 16 MiB of speculative masks. All masks for a run must have the same
+synthetic style. Drawing, clipping and blending stay in document order.
 
-### First and repeated paints
+Large static TrueType programs (at least 1,024 bytes of `fpgm` and 64
+function definitions) can reuse the interpreter's scratch storage. For
+these faces the scheduler also counts glyph programs with `CALL` or
+`LOOPCALL`, skipping instruction operands. It schedules at least twelve
+callers per worker and requires two workers. Glyphs using diagonal vectors
+stay on the serial path. Variable-font and dense-outline scheduling still
+use the point count.
 
-With `--runs 11 --repeats 5`, the previous Rust DLL at `a371a019e`
-(`afa0223a2977`) and this build produced identical frames on all 24 text
-samples and 39 variable-font samples. Times are medians in milliseconds
-from one paired run on Windows x64. Each row uses a fresh layout.
+### Paired first paints on Windows x64
 
-| Sample | Previous first | New first | Previous repeat | New repeat |
-| --- | ---: | ---: | ---: | ---: |
-| Sitka, weight 559, 64 distinct characters | 1.044 | 0.627 | 0.318 | 0.315 |
-| Sitka, weight 559, one character | 0.333 | 0.339 | 0.321 | 0.320 |
-| Latin, regular | 1.810 | 2.678 | 0.517 | 0.512 |
+The benchmark used a fresh layout per trial and five repeat paints. Each
+pair alternated engines and compared the RGBA hashes. The font changes
+were measured before the PDF-only fixes. See
+[benchmark_text_render.py](../crates/exreader-abi/tools/benchmark_text_render.py).
 
-In a separate comparison with native, the median Rust/native first-paint
-ratio was 0.88 across the 24 text samples and 1.08 across the 39 variable
-font samples. The corresponding repeat-paint ratios were 0.89 and 0.99.
-For regular Latin the Rust and native first-paint medians were 2.64 and
-1.30 ms respectively. For the 64-character Sitka case they were 0.64 and
-0.69 ms. Concurrent builds can substantially increase first-paint times.
+| Latin regular, median ms | Trials | Reference first | Rust first | Reference repeat | Rust repeat |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Previous Rust `f1b101013` | 23 | 2.664 | 1.273 | 0.516 | 0.533 |
+| Native `51116ec0d` | 35 | 1.513 | 1.501 | 0.635 | 0.584 |
+
+The new DLL (`ad22772dfcc7`) cut regular Latin first-paint time by 52%
+in the first pair. Wall times vary between runs. Across a separate
+11-trial sweep with native, all 24 standard and 39 variable-font frames
+matched exactly. The median Rust/native ratios were 0.925 and 1.101 for
+first paint and 0.914 and 0.971 for repeat paint, respectively. In this
+sweep regular Latin took 1.514 ms in Rust and 1.428 ms in native. These
+measurements cover reflow text, independently of PDF rendering.
 
 ## Layout regression coverage
 

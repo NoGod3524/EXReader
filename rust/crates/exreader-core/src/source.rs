@@ -10,6 +10,44 @@ use std::sync::{Arc, Mutex};
 
 use crate::error::{Control, Error, Limits, Result, check_cancelled};
 
+/// Contiguous immutable font data. The owner can be a vector, a mapped file,
+/// or an application-provided lease. Clones share both the bytes and lifetime.
+#[derive(Clone)]
+pub struct FontBytes(Arc<dyn AsRef<[u8]> + Send + Sync>);
+
+impl FontBytes {
+    /// The owner must expose the same immutable bytes throughout its lifetime.
+    pub fn new(owner: Arc<dyn AsRef<[u8]> + Send + Sync>) -> Self {
+        Self(owner)
+    }
+
+    /// Share the backing storage with a font loader.
+    pub fn owner(&self) -> Arc<dyn AsRef<[u8]> + Send + Sync> {
+        self.0.clone()
+    }
+
+    /// Read the whole font without materializing a separate buffer.
+    pub fn as_slice(&self) -> &[u8] {
+        self.0.as_ref().as_ref()
+    }
+}
+
+impl std::ops::Deref for FontBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl std::fmt::Debug for FontBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FontBytes")
+            .field("len", &self.len())
+            .finish()
+    }
+}
+
 /// Immutable random-access byte source.
 ///
 /// Implementations may return short positive reads; callers retry until the

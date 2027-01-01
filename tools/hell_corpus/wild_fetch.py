@@ -121,12 +121,20 @@ def load_rows(manifest):
     return rows
 
 
+# Official archival locations only for frozen revisions whose public download
+# URL now serves another edition. The manifest and content check stay unchanged.
+ARCHIVES = {
+    "22f32092f51ecde350ca6650d75de0334a40b1633552a7f1bf9c4faf90617f8b":
+        "https://www.irs.gov/pub/irs-prior/f8882--2017.pdf",
+}
+
+
 def restore(work, row):
     url = row["url"]
     if not allowed(row["category"], url):
         raise ValueError(f"unexpected origin: {url}")
     path = pdf_path(work, row["sha256"])
-    data = path.read_bytes() if path.exists() else download(url)
+    data = path.read_bytes() if path.exists() else download(ARCHIVES.get(row["sha256"], url))
     if len(data) != row["bytes"] or sha256(data).hexdigest() != row["sha256"]:
         raise ValueError(f"source drift: {url}. Supply the original PDF under {path}")
     if not path.exists():

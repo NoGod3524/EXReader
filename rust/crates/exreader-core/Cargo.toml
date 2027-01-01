@@ -12,7 +12,8 @@ repository.workspace = true
 workspace = true
 
 [features]
-icc = ["dep:flate2", "dep:lcms2"]
+icc = ["icc-data", "dep:lcms2"]
+icc-data = ["dep:flate2"]
 
 [dependencies]
 flate2 = { workspace = true, optional = true }

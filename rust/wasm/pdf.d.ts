@@ -189,5 +189,11 @@ export function createPDFWorkerEngine(options?: EngineOptions): Promise<PDFWorke
 export function createPDFWorkerPool(options?: WorkerPoolOptions): Promise<PDFWorkerPool>;
 export function renderTextLayer(container: HTMLElement, layer: TextLayer, info: PageInfo,
   options?: { scale?: number }): HTMLElement;
+/** Project tagged structure and image descriptions into a dedicated screen-reader layer. */
+export function renderStructureLayer(container: HTMLElement, layer: TextLayerSnapshot, structure: StructureItem[],
+  options?: { page?: number }): HTMLElement;
+/** Widgets for the page returned by formFields(page). The caller persists accepted edits. */
+export function renderFormLayer(container: HTMLElement, fields: FormField[], info: PageInfo,
+  options?: { scale?: number; onChange?: (name: string, value: string | string[]) => void }): HTMLElement;
 export function renderAnnotationLayer(container: HTMLElement, annotations: Annotation[], info: PageInfo,
   options?: { scale?: number; onNavigate?: (page: number) => void }): HTMLElement;

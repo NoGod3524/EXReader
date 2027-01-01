@@ -2,7 +2,7 @@
 // Local build/test tooling only. Never include this file in the published SDK.
 import { lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const env = process.env;
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -14,10 +14,16 @@ if (env.EXR_RUN_DIR || agent) {
     throw new Error("Use python -I -B tools/exr_guard.py run --agent NAME -- COMMAND");
 }
 
+// Keep generated glue next to a disposable copy of its ES modules. All
+// integration checks resolve this same entry, never an older workspace pkg.
+export const sdkRoot = env.EXR_QA_DIR ? resolve(env.EXR_QA_DIR, "wasm-sdk") : join(root, "wasm");
+export const sdkEntry = pathToFileURL(join(sdkRoot, "pdf.mjs"));
+
 export async function scratch(prefix, task) {
   if (!/^[a-z-]+-$/.test(prefix)) throw new Error("Invalid scratch directory prefix");
-  await mkdir(target, {recursive:true});
-  const parent = await realpath(target);
+  const scratchRoot = env.EXR_QA_DIR || target;
+  await mkdir(scratchRoot, {recursive:true});
+  const parent = await realpath(scratchRoot);
   const path = await mkdtemp(join(parent, prefix));
   const id = await lstat(path, {bigint:true});
   try {

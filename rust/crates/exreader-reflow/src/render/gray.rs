@@ -22,6 +22,13 @@ use std::{
     sync::Arc,
 };
 
+const MASK_STYLE: u32 = super::GLYPH_BOLD | super::GLYPH_ITALIC | super::GLYPH_SIDEWAYS;
+
+struct PreparedMask {
+    key: (usize, u32, u16, u32),
+    image: super::Result<super::SwashImage>,
+}
+
 struct HintedPath {
     key: (usize, u32, u16),
     // A failed draw takes the usual Swash fallback when its turn comes.
@@ -312,6 +319,24 @@ impl Adjustment {
     }
 }
 
+/// Static faces with a substantial set of shared functions benefit from
+/// retaining the interpreter's scratch storage between glyphs.
+fn shared_functions(face: &FontRef<'_>) -> bool {
+    face.fpgm().is_ok_and(|p| p.len() >= 1024)
+        && face
+            .maxp()
+            .ok()
+            .and_then(|m| m.max_function_defs())
+            .is_some_and(|n| n >= 64)
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+#[derive(Clone, Copy)]
+enum HintSource<'a> {
+    Scaler(&'a ScalerFont),
+    Direct(&'a super::tt_hint::TtInstance, &'a FontRef<'a>, u32),
+}
+
 struct Instance {
     key: (usize, u32),
     scaler: Option<Arc<ScalerFont>>,
@@ -328,6 +353,7 @@ pub(super) struct Gray {
     pen: Outline,
     tags: Tags,
     pending: Vec<HintedPath>,
+    masks: Vec<PreparedMask>,
     tt_runner: super::tt_hint::TtRunner,
 }
 
@@ -350,13 +376,18 @@ impl Gray {
         let mut tt_instance = None;
         if let Some(diagonal) = font.bytecode_vectors(index) {
             if !coords.is_empty()
-                && let Ok(input) = font.source(index)
+                && let Ok(input) = font.face_input(index)
                 && let Ok(face) = FontRef::from_index(&input.data, input.collection_index())
                 && let Some((_, _, scalars)) = Adjustment::location(font, index, &coords, &face)
             {
                 tt_scalars = scalars;
             }
-            if diagonal || !tt_scalars.is_empty() {
+            let shared = coords.is_empty()
+                && font.face_input(index).is_ok_and(|input| {
+                    FontRef::from_index(&input.data, input.collection_index())
+                        .is_ok_and(|f| shared_functions(&f))
+                });
+            if diagonal || shared || !tt_scalars.is_empty() {
                 tt_instance = font.tt_instance(index, size);
             }
         }
@@ -390,8 +421,9 @@ impl Gray {
 
     /// On the first page, independent TrueType programs can share the
     /// already configured, immutable interpreter. Only look ahead within a
-    /// single run. The painter still owns cache lookups, styling, clipping,
-    /// scan conversion, work accounting and the order of any failures.
+    /// single run. A uniform style also allows bounded scan conversion.
+    /// The painter still owns cache lookups, clipping, work accounting
+    /// and the order of any failures.
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     pub(super) fn prepare<'a>(
         &mut self,
@@ -400,15 +432,14 @@ impl Gray {
         pixels: usize,
     ) {
         use crate::text::{GLYPH_HIDDEN, GLYPH_STRIKE, GLYPH_UNDERLINE, glyph_matrix};
-        use skrifa::raw::model::glyph::outline::OutlineGlyph;
 
         // Starting another thread costs more than fitting a short run.
         // Count distinct programs and outline points so small alphabets stay
         // on the main thread while dense CJK pages amortize worker threads.
         const PER_THREAD: usize = 32;
-        const MIN_PROGRAMS: usize = 2 * PER_THREAD;
+        const CALLERS_PER_THREAD: usize = 12;
+        const MIN_PROGRAMS: usize = 2 * CALLERS_PER_THREAD;
         const POINTS_PER_THREAD: usize = 4_096;
-        const MIN_POINTS: usize = 2 * POINTS_PER_THREAD;
         const INITIAL: usize = 128;
         const LOOKAHEAD: usize = 768;
         let mut visible = glyphs.take(LOOKAHEAD).filter(|g| {
@@ -429,6 +460,7 @@ impl Gray {
             return;
         }
         let mut ids = Vec::with_capacity(limit.min(LOOKAHEAD));
+        let mut style = Some(first.flags & MASK_STYLE);
         for (n, g) in std::iter::once(first)
             .chain(visible)
             .take(limit)
@@ -450,6 +482,9 @@ impl Gray {
             let Ok(gid) = u16::try_from(g.glyph) else {
                 break;
             };
+            if style != Some(g.flags & MASK_STYLE) {
+                style = None;
+            }
             if !ids.contains(&gid) {
                 ids.push(gid);
             }
@@ -458,38 +493,54 @@ impl Gray {
             return;
         }
         let pos = self.instance(font, index, size);
-        if self.instances[pos].adjustment.is_some() || self.instances[pos].tt_always {
+        let entry = &self.instances[pos];
+        if entry.adjustment.is_some() {
             return;
         }
-        let Some(instance) = self.instances[pos].scaler.clone() else {
+        let Ok(input) = font.face_input(index) else {
             return;
         };
-        if instance.hint_engine() != Some(HintEngine::TrueType) || !instance.is_hinted() {
+        let Ok(face) = FontRef::from_index(&input.data, input.collection_index()) else {
+            return;
+        };
+        let shared_program = shared_functions(&face);
+        if entry.tt_always && (!shared_program || !entry.coords.is_empty()) {
             return;
         }
-        // The plan counts all components and phantom points. Bound the
-        // paths retained until painting, independent of the surface budget.
-        let outlines = instance.font().outline_glyphs();
+        if !entry.tt_always
+            && !entry
+                .scaler
+                .as_ref()
+                .is_some_and(|s| s.hint_engine() == Some(HintEngine::TrueType) && s.is_hinted())
+        {
+            return;
+        }
+        // Count components and phantom points on the same original outlines
+        // in either interpreter. The hinting setup only replaces CVT / prep.
+        let Ok(tables) = OutlineTables::new(&face) else {
+            return;
+        };
+        let outlines = tables.at(&entry.coords, &entry.tt_scalars);
         let mut remaining = 65_536;
         let mut total_points = 0usize;
+        let mut callers = 0;
         ids.retain(|&id| {
-            let Some(OutlineGlyph::Glyf(outline)) = outlines.get(GlyphId::from(id)) else {
+            let Ok(plan) = OutlinePlan::new(&outlines, GlyphId::from(id)) else {
                 return false;
             };
-            let plan = outline.plan();
             if !plan.has_hinting || plan.num_points > remaining.min(256) {
                 return false;
             }
-            if let Some(Glyph::Simple(simple)) = &plan.glyph_data
-                && super::tt_hint::has_diagonal_vector_ops(simple.instructions())
-            {
-                return false;
+            if let Some(Glyph::Simple(simple)) = &plan.glyph_data {
+                let program = super::tt_hint::inspect_program(simple.instructions());
+                if program.diagonal {
+                    return false;
+                }
+                callers += usize::from(shared_program && program.calls);
             }
             // A component may use diagonal vectors even if the parent
             // program does not. Keep it on the same path as serial paint.
             if let Some(Glyph::Composite(_)) = &plan.glyph_data
-                && let Ok(input) = font.source(index)
-                && let Ok(face) = FontRef::from_index(&input.data, input.collection_index())
                 && super::tt_hint::TtRunner::glyph_uses_diagonal_vectors(&face, GlyphId::from(id))
             {
                 return false;
@@ -498,48 +549,99 @@ impl Gray {
             total_points += plan.num_points as usize;
             true
         });
-        if ids.len() < MIN_PROGRAMS || total_points < MIN_POINTS {
+        let dense = (ids.len() / PER_THREAD).min(total_points / POINTS_PER_THREAD);
+        let workers = dense.max(callers / CALLERS_PER_THREAD);
+        if workers < 2 {
             return;
         }
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        let workers = threads
-            .min(ids.len() / PER_THREAD)
-            .min(total_points / POINTS_PER_THREAD)
-            .min(4);
+        let workers = workers.min(threads).min(4);
         if workers > 1 {
-            self.prepare_paths(&instance, index, size, &ids, workers);
+            // Keep at most 16 MiB of masks even for a malicious font whose
+            // glyphs cover the full permitted square. Larger and mixed runs
+            // still share the outline work without retaining any bitmaps.
+            let masks = style.filter(|_| ids.len() <= (16 * 1024 * 1024) / (edge * edge));
+            if entry.tt_always {
+                if let (Some(instance), Some(flags)) = (entry.interpreter.clone(), masks) {
+                    self.prepare_paths(
+                        HintSource::Direct(&instance, &face, flags),
+                        index,
+                        size,
+                        &ids,
+                        workers,
+                        masks,
+                    );
+                }
+            } else if let Some(instance) = entry.scaler.clone() {
+                self.prepare_paths(
+                    HintSource::Scaler(&instance),
+                    index,
+                    size,
+                    &ids,
+                    workers,
+                    masks,
+                );
+            }
         }
     }
 
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     fn prepare_paths(
         &mut self,
-        instance: &ScalerFont,
+        source: HintSource<'_>,
         index: usize,
         size: f32,
         ids: &[u16],
         workers: usize,
+        style: Option<u32>,
     ) {
         // Keep first-use order at the end, where swap_remove is a pop.
         let hint = |group: &[u16]| {
-            let mut paths = Vec::with_capacity(group.len());
-            paths.extend(group.iter().rev().filter_map(|&gid| {
-                let glyph = instance.outline(GlyphId::from(gid))?;
-                // Keep larger interpreter workspaces on the serial path.
+            let mut paths = Vec::new();
+            let mut masks = Vec::new();
+            let mut pen = Outline::default();
+            let mut tags = Tags::default();
+            let mut runner = super::tt_hint::TtRunner::default();
+            for &gid in group.iter().rev() {
+                let id = GlyphId::from(gid);
+                let instance = match source {
+                    HintSource::Direct(tt, face, flags) => {
+                        pen.clear();
+                        if let Some(overlap) = runner.draw_direct(tt, face, &[], &[], id, &mut pen)
+                        {
+                            masks.push(PreparedMask {
+                                key: (index, size.to_bits(), gid, flags),
+                                image: super::outline_mask(&mut pen, overlap, size, flags),
+                            });
+                        }
+                        // Leave an unsupported program for serial fallback.
+                        continue;
+                    }
+                    HintSource::Scaler(scaler) => scaler,
+                };
+                let Some(glyph) = instance.outline(id) else {
+                    continue;
+                };
                 if glyph.required_memory_size() > 16 * 1024 {
-                    return None;
+                    continue;
                 }
-                let mut pen = Outline::default();
-                let path = glyph
-                    .draw(DrawMemory::Scratch, &mut pen)
-                    .ok()
-                    .map(|metrics| (pen, metrics.has_overlaps));
-                Some(HintedPath {
-                    key: (index, size.to_bits(), gid),
-                    path,
-                })
-            }));
-            paths
+                pen.clear();
+                let metrics = glyph.draw(DrawMemory::Scratch, &mut pen).ok();
+                if let (Some(flags), Some(m)) = (style, &metrics) {
+                    let styled = flags & (super::GLYPH_BOLD | super::GLYPH_ITALIC) != 0;
+                    pen.prepare(instance.font(), id, styled || m.has_overlaps, &mut tags);
+                    masks.push(PreparedMask {
+                        key: (index, size.to_bits(), gid, flags),
+                        image: super::outline_mask(&mut pen, m.has_overlaps, size, flags),
+                    });
+                } else {
+                    paths.push(HintedPath {
+                        key: (index, size.to_bits(), gid),
+                        path: metrics.map(|m| (std::mem::take(&mut pen), m.has_overlaps)),
+                    });
+                }
+            }
+            (paths, masks)
         };
         std::thread::scope(|scope| {
             let mut own = ids;
@@ -555,14 +657,32 @@ impl Gray {
                 }
             }
             let own = hint(own);
-            self.pending.reserve(ids.len());
+            if style.is_some() {
+                self.masks.reserve(ids.len());
+            } else {
+                self.pending.reserve(ids.len());
+            }
             for handle in handles {
-                if let Ok(paths) = handle.join() {
+                if let Ok((paths, masks)) = handle.join() {
                     self.pending.extend(paths);
+                    self.masks.extend(masks);
                 }
             }
-            self.pending.extend(own);
+            self.pending.extend(own.0);
+            self.masks.extend(own.1);
         });
+    }
+
+    pub(super) fn take_mask(
+        &mut self,
+        index: usize,
+        size: f32,
+        gid: u16,
+        flags: u32,
+    ) -> Option<super::Result<super::SwashImage>> {
+        let key = (index, size.to_bits(), gid, flags & MASK_STYLE);
+        let i = self.masks.iter().rposition(|pending| pending.key == key)?;
+        Some(self.masks.swap_remove(i).image)
     }
 
     pub(super) fn outline(
@@ -577,9 +697,16 @@ impl Gray {
         let pos = self.instance(font, index, size);
         let glyph = GlyphId::from(gid);
         let entry = &mut self.instances[pos];
+        // A prepared path owns the scaler's overlap and contour decisions.
+        // Consume it before attempting to interpret the same glyph again.
+        let prepared = self
+            .pending
+            .iter()
+            .rposition(|p| p.key == (index, scale, gid));
         if entry.tt_always {
-            if let Some(tt_inst) = entry.interpreter.as_ref()
-                && let Ok(input) = font.source(index)
+            if prepared.is_none()
+                && let Some(tt_inst) = entry.interpreter.as_ref()
+                && let Ok(input) = font.face_input(index)
                 && let Ok(face) = FontRef::from_index(&input.data, input.collection_index())
                 && let Some(overlap) = self.tt_runner.draw_direct(
                     tt_inst,
@@ -601,11 +728,7 @@ impl Gray {
             }
         }
         let instance = entry.scaler.as_ref()?;
-        let overlap = if let Some(i) = self
-            .pending
-            .iter()
-            .rposition(|p| p.key == (index, scale, gid))
-        {
+        let overlap = if let Some(i) = prepared {
             let (path, overlap) = self.pending.swap_remove(i).path?;
             self.pen.use_path(path);
             overlap
@@ -614,7 +737,7 @@ impl Gray {
                 && entry.adjustment.is_none()
                 && instance.hint_engine() == Some(HintEngine::TrueType)
                 && instance.is_hinted()
-                && let Ok(input) = font.source(index)
+                && let Ok(input) = font.face_input(index)
                 && let Ok(face) = FontRef::from_index(&input.data, input.collection_index())
                 && super::tt_hint::TtRunner::glyph_uses_diagonal_vectors(&face, glyph)
             {
@@ -885,7 +1008,7 @@ mod tests {
         let mut single = Gray::default();
         let ids = ['B', 'g', 'Í', 'é'].map(|ch| fonts.nominal_glyph(0, u32::from(ch)) as u16);
         let scaler = fonts.scaler(0, 17.5).unwrap();
-        batch.prepare_paths(&scaler, 0, 17.5, &ids, 2);
+        batch.prepare_paths(super::HintSource::Scaler(&scaler), 0, 17.5, &ids, 2, None);
         assert!(!batch.pending.is_empty());
         // Use a different scale and a named variable instance before
         // consuming the prepared paths out of order.
@@ -938,6 +1061,35 @@ mod tests {
     }
 
     #[test]
+    fn compact_calling_glyphs_match_the_serial_interpreter() {
+        let input = FontInput::from_vec(noto(), 0);
+        let make_font = || FontSet::create(std::slice::from_ref(&input)).unwrap();
+        let doc = exreader_formats::open_memory(
+            Format::Txt,
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789",
+        )
+        .unwrap();
+        let layout = Layout::create_ex(
+            &doc,
+            Some(Arc::new(make_font())),
+            &LayoutConfig::default(),
+            None,
+        )
+        .unwrap();
+        let (batch, serial) = (make_font(), make_font());
+        let mut gray = Gray::default();
+        gray.prepare(&batch, layout.glyphs().iter(), usize::MAX);
+        if std::thread::available_parallelism().is_ok_and(|n| n.get() > 1) {
+            assert!(!gray.masks.is_empty());
+        }
+        let expected =
+            render_page_ex(&layout, Some(&serial), 0, 4, Some(&Control::default())).unwrap();
+        let actual = render_page_ex(&layout, Some(&batch), 0, 4, None).unwrap();
+        assert_eq!(actual.pixels, expected.pixels);
+        assert_eq!(batch.cache_stats(), serial.cache_stats());
+    }
+
+    #[test]
     fn first_page_matches_controlled_paint_and_cache_statistics() {
         let input = FontInput::from_vec(noto(), 0);
         let create = || FontSet::create(std::slice::from_ref(&input)).unwrap();
@@ -953,12 +1105,12 @@ mod tests {
         let (batch, single) = (create(), create());
         let mut gray = Gray::default();
         gray.prepare(&batch, layout.glyphs().iter(), 1);
-        assert!(gray.pending.is_empty());
+        assert!(gray.pending.is_empty() && gray.masks.is_empty());
         // Repeating a short alphabet does not justify a worker, even with
         // enough budget and a page full of glyphs.
         let repeated = layout.glyphs().iter().take(16).cycle();
         gray.prepare(&batch, repeated, usize::MAX);
-        assert!(gray.pending.is_empty());
+        assert!(gray.pending.is_empty() && gray.masks.is_empty());
         let ctrl = Control::default();
         for channels in [4, 1] {
             let a = render_page_ex(&layout, Some(&batch), 0, channels, None).unwrap();

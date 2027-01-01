@@ -100,7 +100,8 @@ static int bitmap_metrics(exr_face *face) {
   }
   return 1;
 }
-static exr_status create_font(const exr_font_input *inputs,exr_font_blob *const *blobs,size_t count,int unicode,size_t limit,exr_font **out,exr_error *e) {
+static exr_status create_font(const exr_font_input *inputs,exr_font_blob *const *blobs,size_t borrowed,
+                              size_t count,int unicode,size_t limit,exr_font **out,exr_error *e) {
   exr_font *font;
   size_t i, total = 0;
   exr_status status = EXR_FONT;
@@ -130,11 +131,14 @@ static exr_status create_font(const exr_font_input *inputs,exr_font_blob *const 
     goto bad;
   }
   font->count = font->base_count = count;
+  font->borrowed_count = borrowed;
   if (FT_Init_FreeType(&font->library))
     goto bad;
   for (i = 0; i < count; i++) {
     exr_face *face = &font->faces[i];
-    if (blobs) {
+    if (i < borrowed) {
+      face->bytes = (unsigned char *)inputs[i].data;
+    } else if (blobs) {
       face->blob = blobs[i]; blobs[i]->refs++;
       face->bytes = blobs[i]->data;
     } else {
@@ -182,13 +186,42 @@ bad:
   return exr_fail(e, status, "%s", message);
 }
 exr_status exr_font_create(const exr_font_input *inputs,size_t count,exr_font **out,exr_error *e) {
-  return create_font(inputs,NULL,count,1,EXR_MAX_INPUT,out,e);
+  return create_font(inputs,NULL,0,count,1,EXR_MAX_INPUT,out,e);
+}
+exr_status exr_font_create_borrowed(const exr_font_input *inputs,size_t count,
+                                    void *context,exr_context_release_fn release,exr_font **out,exr_error *e) {
+  exr_status status;
+  if (!release) {
+    if (out) *out = NULL;
+    return exr_fail(e,EXR_ARGUMENT,"Missing font release callback");
+  }
+  status = create_font(inputs,NULL,count,count,1,EXR_MAX_INPUT,out,e);
+  if (status == EXR_OK) {
+    (*out)->source_context = context;
+    (*out)->source_release = release;
+  }
+  return status;
+}
+/* An embedded book font needs its own face state but can share immutable
+   bytes with the retained base font. The tail is decoded from the book. */
+exr_status exr_font_extend(exr_font *fallback,const exr_font_input *inputs,size_t base,
+                           size_t count,exr_font **out,exr_error *e) {
+  size_t limit = fallback->manager_order ? EXR_FONT_MANAGER_MAX_BYTES : EXR_MAX_INPUT;
+  exr_status status = create_font(inputs,NULL,base,count,1,limit,out,e);
+  if (status == EXR_OK) {
+    (*out)->base_count = base;
+    (*out)->manager_order = fallback->manager_order;
+    (*out)->manager_required = fallback->manager_required;
+    (*out)->fallback = fallback;
+    exr_font_ref(fallback);
+  }
+  return status;
 }
 exr_status exr_font_create_glyphs(const exr_font_input *inputs,size_t count,exr_font **out,exr_error *e) {
-  return create_font(inputs,NULL,count,0,EXR_MAX_INPUT,out,e);
+  return create_font(inputs,NULL,0,count,0,EXR_MAX_INPUT,out,e);
 }
 exr_status exr_font_create_managed(const exr_font_input *inputs,size_t count,exr_font **out,exr_error *e) {
-  return create_font(inputs,NULL,count,1,EXR_FONT_MANAGER_MAX_BYTES,out,e);
+  return create_font(inputs,NULL,0,count,1,EXR_FONT_MANAGER_MAX_BYTES,out,e);
 }
 exr_font_blob *exr_font_blob_take(unsigned char *data,size_t size) {
   exr_font_blob *blob=malloc(sizeof(*blob));
@@ -207,7 +240,7 @@ exr_status exr_font_create_shared(exr_font_blob *const *blobs,const unsigned *fa
   }
   /* Shared blobs are already charged once by their owner; each font only
      borrows them, so the per-font byte limit is not the residency limit. */
-  return create_font(inputs,blobs,count,1,SIZE_MAX,out,e);
+  return create_font(inputs,blobs,0,count,1,SIZE_MAX,out,e);
 }
 exr_status exr_font_open(const char *path, exr_font **out, exr_error *e) {
   unsigned char *bytes = NULL;
@@ -226,7 +259,7 @@ exr_status exr_font_open(const char *path, exr_font **out, exr_error *e) {
     exr_font_blob *blob = exr_font_blob_take(bytes, size);
     if (!blob)
       return exr_fail(e, EXR_MEMORY, "Font file allocation failed");
-    status = create_font(&input, &blob, 1, 1, EXR_MAX_INPUT, out, e);
+    status = create_font(&input, &blob, 0, 1, 1, EXR_MAX_INPUT, out, e);
     exr_font_blob_release(blob);
   }
   return status;
@@ -261,11 +294,12 @@ void exr_font_free(exr_font *f) {
       free(face->advances);
       free(face->measured);
       if (face->blob) exr_font_blob_release(face->blob);
-      else free(face->bytes);
+      else if (i >= f->borrowed_count) free(face->bytes);
     }
     if (f->library)
       FT_Done_FreeType(f->library);
     exr_font_free(f->fallback);
+    if (f->source_release) f->source_release(f->source_context);
     free(f->faces);
     free(f);
   }

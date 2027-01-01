@@ -191,6 +191,48 @@ fn jbig(mask: bool, width: u32, extra: &str) -> PdfDocument {
 }
 
 #[test]
+fn jbig2_page_info_can_define_a_uniform_stencil() {
+    // No regions are required to paint the default pixel. Exercise a width
+    // that does not align to a byte, including the case with no EndOfPage.
+    let stencil = |flags, page, tail: &[u8]| {
+        let mut data = vec![
+            0, 0, 0, 0, 48, 0, page, 0, 0, 0, 19, 0, 0, 0, 13, 0, 0, 0, 4,
+        ];
+        data.extend([0; 8]);
+        data.extend([flags, 0, 0]);
+        data.extend(tail);
+        let mut image = format!("<< /Type /XObject /Subtype /Image /Width 13 /Height 4 /ImageMask true /BitsPerComponent 1 /Filter /JBIG2Decode /Length {} >>\nstream\n",data.len()).into_bytes();
+        image.extend(data);
+        image.extend_from_slice(b"\nendstream");
+        pdf("q 1 0 0 rg 4 0 0 4 2 2 cm /I Do Q", image, None).render(
+            0,
+            1.,
+            &RenderOptions::default(),
+            None,
+        )
+    };
+    let end = &[0, 0, 0, 1, 49, 0, 1, 0, 0, 0, 0];
+    for extra in [&[][..], &end[..]] {
+        assert_eq!(
+            stencil(64, 1, extra).unwrap().pixel_rgba(4, 4),
+            Some([255; 4])
+        );
+        assert_eq!(
+            stencil(68, 1, extra).unwrap().pixel_rgba(4, 4),
+            Some([255, 0, 0, 255])
+        );
+    }
+    for invalid in [
+        stencil(128, 1, &[]),
+        stencil(0, 0, &[]),
+        stencil(64, 1, &end[..10]),
+        stencil(0, 2, end),
+    ] {
+        assert_eq!(invalid.unwrap_err().status, Status::Format);
+    }
+}
+
+#[test]
 fn packed_jbig2_scan_and_explicit_mask_honor_decode() {
     for mask in [false, true] {
         for inverted in [false, true] {

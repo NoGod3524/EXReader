@@ -175,7 +175,7 @@ pub(crate) unsafe fn options(p: *const exr_fixed_open_options) -> Result<exr_fix
     }
 }
 pub(crate) unsafe fn pdf_options(o: &exr_fixed_open_options) -> Result<PdfOpenOptions> {
-    // SAFETY: passwords and host font handles are borrowed during open only.
+    // SAFETY: borrowed handles are read only during open. Options retain shared font bytes.
     unsafe {
         let mut opts = PdfOpenOptions::default().host_fonts_only();
         if !o.pdf_password.is_null() || o.pdf_password_size != 0 {
@@ -185,8 +185,8 @@ pub(crate) unsafe fn pdf_options(o: &exr_fixed_open_options) -> Result<PdfOpenOp
             let font = get(o.fallback_font)?;
             let fonts = (0..font.count())
                 .map(|i| {
-                    let f = font.source(i)?;
-                    Ok(PdfFallbackFont::from_bytes(f.data.as_slice(), f.face_index))
+                    let (bytes, index) = font.shared_source(i)?;
+                    Ok(PdfFallbackFont::from_shared(bytes, index))
                 })
                 .collect::<Result<Vec<_>>>()?;
             opts = opts.with_fallback_fonts(&fonts)?;

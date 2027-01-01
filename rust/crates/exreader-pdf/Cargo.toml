@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 exreader-core.workspace = true
+moxcms = { version = "0.8.2", optional = true, default-features = false, features = ["lut"] }
 der = { workspace = true, optional = true }
 flate2.workspace = true
 hayro-interpret.workspace = true
@@ -50,6 +51,7 @@ crypto = [
     "dep:x509-cert",
 ]
 icc = ["exreader-core/icc"]
+portable-icc = ["exreader-core/icc-data", "dep:moxcms"]
 
 # Enable the browser's cryptographically secure random source on bare wasm.
 # Both major dependency lines are used transitively by PDF dependencies.

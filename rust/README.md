@@ -84,12 +84,12 @@ See [native C client checks](docs/native-tests.md) for the full 249-scenario
 manifest, extra test dependencies and per-scenario logs.
 完整的 249 项场景清单、额外依赖及逐项日志见[原版 C 客户端验证](docs/native-tests.md)。
 
-The Windows MSVC check compared 532 exported functions with the public headers.
+The Windows MSVC check compared 533 exported functions with the public headers.
 Matching names and layouts do not establish identical behavior on all documents.
 Fonts, unsupported formats and resource budgets can change results. Run the
 host tests against the exact build being deployed.
 
-Windows MSVC 验证核对了 532 个公开导出。接口核对只覆盖符号和数据布局。
+Windows MSVC 验证核对了 533 个公开导出。接口核对只覆盖符号和数据布局。
 实际阅读结果还取决于字体、格式特性和资源预算，部署前应使用目标构建进行宿主测试。
 
 ## Windows package · Windows 打包
@@ -150,7 +150,8 @@ python -B packaging/windows.py --with-python --no-icc --input target/noicc/relea
   files, use a restricted worker process with host memory and time limits.
   取消由操作主动检查。输入、解码、缓存与工作量各有上限。处理不可信文件时，建议使用受限子进程并设置内存和时间上限。
 
-[PDF](docs/pdf.md) · [Presentations / 幻灯片](docs/presentations.md) ·
+[PDF](docs/pdf.md) · [PDF comparison / 三引擎对照](docs/pdf-three-way.md) ·
+[Presentations / 幻灯片](docs/presentations.md) ·
 [Formats / 格式](docs/format-parity.md) · [Layout / 排版](docs/layout-abi.md) ·
 [Tables / 表格](docs/tables.md) · [Graphics / 绘制](docs/graphics.md) ·
 [Editing / 编辑](docs/edit-abi.md) · [Library and audio / 书库与音频](docs/library-audio-abi.md) ·

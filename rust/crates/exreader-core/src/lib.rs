@@ -11,6 +11,8 @@ pub mod error;
 pub mod fixed;
 #[cfg(feature = "icc")]
 pub mod icc;
+#[cfg(feature = "icc-data")]
+pub mod icc_profile;
 #[doc(hidden)]
 pub mod scanlines;
 pub mod source;

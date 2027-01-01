@@ -581,7 +581,7 @@ pub(super) fn render(
     color: u32,
     control: Option<&Control<'_>>,
 ) -> Result<GlyphImage> {
-    let src = font.source(g.font_index)?;
+    let src = font.face_input(g.font_index)?;
     let face = FontRef::from_index(&src.data, src.collection_index()).map_err(|_| invalid())?;
     let glyph = face
         .color_glyphs()

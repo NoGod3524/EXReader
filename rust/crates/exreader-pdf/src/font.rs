@@ -35,7 +35,7 @@ impl Face {
         .map(|n| n.to_string())
         .collect();
         Ok(Self {
-            data: Arc::new(font.data.clone()),
+            data: font.data.owner(),
             index: font.face_index(),
             names,
             latin: has('A') || has('a'),
