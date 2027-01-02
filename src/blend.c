@@ -850,7 +850,10 @@ static exr_status composite_frame_impl(exr_bitmap *target,const exr_bitmap *sour
   const uint16_t *solid=clip && clip->solid_is_rect ? clip->solid_rect : NULL;
   const unsigned char *previous_mask=NULL;
   unsigned char last_rgb[3];double inks[4];int have_inks=0;
+  uint32_t last_gray=0,last_color=0; /* black converts to black */
   unsigned row_coverage=255;
+  int gray_only=target_state && target_state->gray && !target_state->pixels && !target_state->cmyk_pixels &&
+    !target_state->soft_mask && !target_state->shape && !target_state->knockout;
   int plain=opacity==1 && mode==EXR_BLEND_NORMAL && source->channels==4 && target->channels==4 &&
     (!target_state || (!target_state->pixels && !target_state->soft_mask && !target_state->shape &&
       !target_state->knockout && !target_state->gray && !target_state->cmyk_pixels)) &&
@@ -1029,7 +1032,9 @@ static exr_status composite_frame_impl(exr_bitmap *target,const exr_bitmap *sour
         continue;
       }
       if(target_state && target_state->gray) {
-        color=exr_gray_color(((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3]);
+        color=((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8);
+        if(color!=last_color) { last_gray=exr_gray_color(color);last_color=color; }
+        color=last_gray;
         gray_pixel[0]=gray_pixel[1]=gray_pixel[2]=(unsigned char)(color>>24);gray_pixel[3]=p[3];p=gray_pixel;
       }
       if(target_state && target_state->knockout) {
@@ -1136,8 +1141,9 @@ static exr_status composite_frame_impl(exr_bitmap *target,const exr_bitmap *sour
       if(!a) continue;
       if(!exr_vector_work(work,cost)) return exr_fail(e,EXR_LIMIT,"Layer blend work budget exceeded");
       color=((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|a;
-      if(!target_state && target->channels==4 && (!source_state || !source_state->shape) &&
+      if((!target_state || gray_only) && target->channels==4 && (!source_state || !source_state->shape) &&
          exr_vector_work_fits(work,(last-x-1)*cost)) {
+        p=source->pixels+y*source->stride+x*4;
         unsigned char *dst=target->pixels+ty*target->stride+tx*4;
         size_t end=x+1;
         while(end<last && (!clip_row || clip_row[tx+end-x]==coverage) &&

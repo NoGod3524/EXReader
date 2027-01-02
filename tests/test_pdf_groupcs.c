@@ -307,6 +307,44 @@ static void axial_ink_rows(void) {
     exr_canvas_free(canvas);exr_fixed_free(doc);
   }
 }
+/* Each column of a striped child must match a child painted in that
+   column's colour alone. Runs and remembered grays may not leak across. */
+static void gray_parent_runs(void) {
+  static const char *ink[]={"/A gs 1 0 0 rg","/B gs 0 0 0 rg","/A gs 0 0 1 rg","/A gs 1 1 1 rg","/B gs .1 .9 .6 rg","/A gs .1 .9 .6 rg"};
+  enum { N=sizeof(ink)/sizeof(*ink),W=4*N };
+  exr_bitmap first={0};
+  for(unsigned pass=0;pass<=N;pass++) {
+    char ops[2048];size_t used=0;
+    for(unsigned x=0;x<W;x++) {
+      /* Single columns first, then runs of three. */
+      unsigned k=pass ? pass-1 : x<N ? x : (x-N)/3;
+      used+=(size_t)snprintf(ops+used,sizeof(ops)-used,"%s %u 0 1 6 re f ",ink[k],x);CHECK(used<sizeof(ops));
+    }
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /Pages 2 0 R >>");
+    sample_object(2,"<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+    sample_object(3,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 24 6] /Contents 4 0 R /Resources << /XObject << /F 5 0 R >> >> >>");
+    sample_stream(4,"",".3 .7 .2 rg 5 0 9 6 re f /F Do");
+    sample_stream(5,"/Type /XObject /Subtype /Form /BBox [0 0 24 6] /Group << /S /Transparency /I true /CS /DeviceGray >> "
+      "/Resources << /ExtGState << /M << /ca .75 /BM /Multiply >> >> /XObject << /C 6 0 R >> >>",
+      ".25 .4 .5 rg 0 3 24 3 re f /M gs /C Do");
+    sample_stream(6,"/Type /XObject /Subtype /Form /BBox [0 0 24 6] /Group << /S /Transparency /I true /CS /DeviceRGB >> "
+      "/Resources << /ExtGState << /A << /ca .5 >> /B << /ca 1 >> >> >>",ops);
+    sample_end();
+    exr_fixed_document *d=NULL;exr_fixed_render_options opts={0};exr_bitmap b={0};opts.channels=4;
+    OK(exr_fixed_open_memory(EXR_PDF,sample_pdf,sample_length,NULL,&d,&error));
+    OK(exr_fixed_render_ex(d,0,1,&opts,&b,&error));exr_fixed_free(d);
+    CHECK(b.width==W && b.height==6);
+    if(!pass) {
+      CHECK(memcmp(b.pixels,b.pixels+4,4));
+      first=b;continue;
+    }
+    for(unsigned x=0;x<W;x++) if((x<N ? x : (x-N)/3)==pass-1)
+      for(unsigned y=0;y<6;y++) CHECK(!memcmp(first.pixels+y*first.stride+4*x,b.pixels+y*b.stride+4*x,4));
+    exr_bitmap_free(&b);
+  }
+  exr_bitmap_free(&first);
+}
 /* The same document pool alternates a dirty plane, full and narrow repeated
    rows, a sparse diagonal pair, an empty clip and a group with no marks.
    A second document renders without row sharing as an independent pool. */
@@ -433,7 +471,7 @@ int main(int argc,char **argv) {
   exr_bitmap page; const unsigned char *p;
   CHECK(argc==2); directory=argv[1];
   group_flags();mixed_groups();rejected_groups();canvas_boundaries();repeated_ink_rows();repeated_ink_planes();recycled_ink_planes();cmyk_soft_masks();
-  axial_ink_rows();
+  axial_ink_rows();gray_parent_runs();
   page=render("groupgray.pdf");
   p=page.pixels+8*page.stride+8*4;
   CHECK(p[0]==p[1] && p[1]==p[2]);          /* grey, not red */
