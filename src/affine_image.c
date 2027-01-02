@@ -230,10 +230,22 @@ static exr_status mask_axis(exr_bitmap *target,const exr_vector_texture *source,
     int b=nearest_index(inv[1]*px0+inv[3]*(y+inv[7]+.75)+inv[5],src->height);
     int row[2]={a,b};
     unsigned char *dst=target->pixels+(size_t)y*target->stride;
+    /* An enlarged image repeats its four taps along the row. The sampled
+       colour then repeats, and so does the result on an equal backdrop. */
+    int from=-1;
+    uint32_t color=0,below=0,result=0;
+    unsigned covered=0;
     for(int x=x0;x<x1;x++) {
       unsigned coverage=cr ? cr[x] : 255;
       if(!coverage) continue;
       const int *col=columns+2*(x-x0);
+      if(from>=0 && !memcmp(col,columns+2*from,2*sizeof(*col))) {
+        if(!color) continue;
+        if(state) { exr_pixel_composite(target,x,y,color,coverage,EXR_BLEND_NORMAL,state);continue; }
+        if(covered==coverage && !memcmp(dst+4*x,&below,4)) { memcpy(dst+4*x,&result,4);continue; }
+        goto blend;
+      }
+      from=x-x0;color=0;
       unsigned red=0,green=0,blue=0,count=0;
       int binary=1;
       int mode1=source->mask_mode==1;
@@ -248,16 +260,10 @@ static exr_status mask_axis(exr_bitmap *target,const exr_vector_texture *source,
         if((mode1 && q[0]!=255) || opacity!=255 || (n==4 && p[3]!=255)) { binary=0;break; }
         red+=p[0];green+=p[n==1 ? 0 : 1];blue+=p[n==1 ? 0 : 2];count++;
       }
-      uint32_t color;
       /* Fully covered samples have alpha 255 and contribute whole bytes.
          RGB divides by the number of opaque taps, alpha by all four. */
       if(binary) {
         if(!count) continue;
-        if(count==4 && !state && coverage==255) {
-          unsigned char *p=dst+4*x;
-          p[0]=(unsigned char)((red+2)/4);p[1]=(unsigned char)((green+2)/4);
-          p[2]=(unsigned char)((blue+2)/4);p[3]=255;continue;
-        }
         unsigned h=count/2;
         color=((red+h)/count)<<24|((green+h)/count)<<16|((blue+h)/count)<<8|(255*count+2)/4;
       } else {
@@ -275,8 +281,11 @@ static exr_status mask_axis(exr_bitmap *target,const exr_vector_texture *source,
         color=image_byte(sums[3]/4);
         for(unsigned k=0;k<3;k++) color|=image_byte(sums[k]/sums[3])<<(24-8*k);
       }
-      if(state) exr_pixel_composite(target,x,y,color,coverage,EXR_BLEND_NORMAL,state);
-      else exr_pixel(target,x,y,color,coverage);
+      if(state) { exr_pixel_composite(target,x,y,color,coverage,EXR_BLEND_NORMAL,state);continue; }
+blend:
+      memcpy(&below,dst+4*x,4);covered=coverage;
+      exr_pixel(target,x,y,color,coverage);
+      memcpy(&result,dst+4*x,4);
     }
   }
   return exr_fail(e,EXR_OK,"");
