@@ -100,17 +100,7 @@ static exr_status acquire_mask(exr_canvas *c,const exr_clip_mask *match,exr_clip
 static exr_status new_mask(exr_canvas *c,exr_clip_mask **out,exr_error *e) {
   return acquire_mask(c,NULL,out,e);
 }
-/* A full-height rectangle on a fresh private ink plane leaves every
-   row identical. The complete allocation and work charge are retained.
-   Expand once before any general writer or child can use the plane. */
-static void expand_ink_rows(exr_canvas *c) {
-  exr_composite_state *s=c->composite;
-  if(!s || !s->repeated_ink_rows) return;
-  size_t stride=(size_t)c->bitmap.width*6;
-  for(unsigned y=1;y<c->bitmap.height;y++)
-    memcpy(s->cmyk_pixels+y*stride,s->cmyk_pixels,stride*sizeof(float));
-  s->repeated_ink_rows=0;
-}
+static void expand_ink_rows(exr_canvas *c) { exr_expand_ink_rows(&c->bitmap,c->composite); }
 /* The soft mask rides on the composite state so every pixel writer applies it. */
 static exr_composite_state *paint_state(exr_canvas *c) {
   exr_composite_state *s=c->composite ? c->composite : ((c->soft_mask || c->gray_groups || (c->alpha_flags&EXR_ALPHA_CONSTANT_SHAPE)) ? &c->mask_state : NULL);
@@ -238,8 +228,7 @@ static int repeat_rectangle(exr_canvas *c,const exr_vector_polyline *path,uint32
   /* Horizontal coverage may vary, including fractional edges. Only
      postpone replication when the vertical coverage is exactly one
      and the existing rows are known to agree, including unpainted x. */
-  int repeat_inks=!preview && s->isolated && !s->knockout && c->layer_depth &&
-    !c->layers[c->layer_depth-1].composite && box[1]<=0 && box[3]>=b->height &&
+  int repeat_inks=!preview && s->isolated && !s->knockout && c->layer_depth && box[1]<=0 && box[3]>=b->height &&
     (!s->right || s->repeated_ink_rows);
   if(repeat_inks) bottom=1;
   else expand_ink_rows(c);
@@ -1640,7 +1629,7 @@ exr_status exr_canvas_image_cmyk(exr_canvas *c,const exr_image_layer *image,cons
   if(!inks) return finish(c,exr_fail(e,EXR_ARGUMENT,"Missing native CMYK image samples"),e);
   use=shifted(c,matrix,local);
   status=exr_vector_texture_blend_inks(&c->bitmap,image,inks,use,alpha,c->clip,
-    c->blend,masked_state(c),NULL,0,image_grid(c,matrix,&grid),&c->work,&c->control,e);
+    c->blend,paint_state(c),NULL,0,image_grid(c,matrix,&grid),&c->work,&c->control,e);
   if(status==EXR_OK) mark_image(c,use);
   return finish(c,status,e);
 }
@@ -2646,7 +2635,8 @@ exr_status exr_canvas_begin_group(exr_canvas *c,double opacity,exr_blend_mode mo
   if(!pixels || (needs_state && (!state || (preview && !state->pixels) || (cmyk && !state->cmyk_pixels) || (track_shape && !state->shape)))) {
     free(pixels);composite_free(state);free(layer.pending_groups);return finish(c,exr_fail(e,EXR_MEMORY,"Group working buffer allocation failed"),e);
   }
-  expand_ink_rows(c);
+  /* An isolated child reads nothing from its parent before the commit. */
+  if(!(flags&EXR_GROUP_ISOLATED)) expand_ink_rows(c);
   next=c->bitmap;next.channels=4;next.width=(uint32_t)region_width;next.height=(uint32_t)region_height;next.stride=(uint32_t)(region_width*4);next.pixels=pixels;
   if(state) {
     state->cmyk_profile=c->cmyk_profile;
@@ -2737,7 +2727,7 @@ exr_status exr_canvas_end_layer(exr_canvas *c,unsigned commit,exr_error *e) {
       status=exr_composite_frame_zeroed(&c->bitmap,&source,layer.opacity,layer.blend,c->clip,masked_state(c),
         source_state,&layer.damage,layer.origin_x,layer.origin_y,&c->work,&c->control,e,&recycle_zeroed);
     } else {
-      status=exr_composite_frame(&c->bitmap,&source,layer.opacity,layer.blend,c->clip,masked_state(c),
+      status=exr_composite_frame(&c->bitmap,&source,layer.opacity,layer.blend,c->clip,paint_state(c),
         source_state,&layer.damage,layer.origin_x,layer.origin_y,&c->work,&c->control,e);
     }
   }

@@ -45,6 +45,7 @@ exr_status exr_sink_alpha_source(const exr_draw_sink_ex *sink,unsigned flags,exr
 exr_status exr_sink_extent(const exr_draw_sink_ex *sink,unsigned *width,unsigned *height,exr_error *error);
 /* DeviceCMYK device model shared by page painting, mesh shadings and groups. */
 uint32_t exr_gray_color(uint32_t color);
+void exr_expand_ink_rows(const exr_bitmap *bitmap,exr_composite_state *state);
 void exr_cmyk_from_rgb(const double rgb[3],double cmyk[4]);
 /* A dense clip has one row per device row. Rectangular intersections store
    zero, first, interior and last rows. Only the two boundary rows can differ

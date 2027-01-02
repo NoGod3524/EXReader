@@ -320,6 +320,16 @@ static void write_cmyk(exr_bitmap *b,exr_composite_state *state,size_t x,size_t 
   for(k=0;k<3;k++) { v[k]=(float)(rgb[k]*a);p[k]=unit_byte(rgb[k]); }
   v[3]=(float)a;v[4]=q[5];p[3]=unit_byte(a);
 }
+/* A full-height rectangle on a fresh private ink plane leaves every
+   row identical. The complete allocation and work charge are retained.
+   Expand once before any general writer or child can use the plane. */
+void exr_expand_ink_rows(const exr_bitmap *b,exr_composite_state *s) {
+  if(!s || !s->repeated_ink_rows) return;
+  size_t stride=(size_t)b->width*6;
+  for(unsigned y=1;y<b->height;y++)
+    memcpy(s->cmyk_pixels+y*stride,s->cmyk_pixels,stride*sizeof(float));
+  s->repeated_ink_rows=0;
+}
 /* A flat ink source over an identical isolated backdrop can be blended
    once. The scalar radial sampler interpolates two identical 8-bit samples
    at variable positions. Its normalized colors can therefore differ by a
@@ -818,6 +828,31 @@ static exr_status frame_cmyk(exr_bitmap *target,const exr_bitmap *source,double 
   }
   return EXR_OK;
 }
+/* While row zero stands for the whole ink plane, an element whose rows
+   also agree needs compositing once. The other rows take the same charge.
+   Anything else writes the plane out first. Returns 1 when finished. */
+static int composite_ink_row(exr_bitmap *target,const exr_bitmap *source,double opacity,exr_blend_mode mode,
+  const exr_clip_mask *clip,exr_composite_state *target_state,const exr_composite_state *source_state,
+  int origin_x,int origin_y,exr_raster_work *work,const exr_control *control,exr_error *e,exr_status *status) {
+  size_t rows=target->height,width=target->width,before=work->used;
+  unsigned cost=mode==EXR_BLEND_NORMAL ? 1 : mode<EXR_BLEND_HUE ? 24 : 64;
+  int same=!origin_x && !origin_y && source->width==width && source->height==rows && source->channels==4 &&
+    !clip && !target_state->soft_mask && !target_state->shape && !target_state->knockout && !target_state->pixels &&
+    (!control || !control->cancelled) && exr_vector_work_fits(work,rows*width*(cost+97));
+  if(same && source_state)
+    same=source_state->repeated_ink_rows && source_state->isolated && !source_state->pixels &&
+      !source_state->shape && !source_state->top && source_state->bottom==rows;
+  else if(same) same=!memcmp(source->pixels,source->pixels+source->stride,(rows-1)*source->stride);
+  if(!same) { exr_expand_ink_rows(target,target_state);return 0; }
+  exr_bitmap row=*source;exr_composite_state inks;
+  row.height=1;
+  if(source_state) { inks=*source_state;inks.bottom=1;source_state=&inks; }
+  target_state->repeated_ink_rows=0;
+  *status=exr_composite_frame(target,&row,opacity,mode,NULL,target_state,source_state,NULL,0,0,work,control,e);
+  target_state->repeated_ink_rows=1;
+  if(*status==EXR_OK) exr_vector_work(work,(rows-1)*(work->used-before));
+  return 1;
+}
 static int zero_source_nonzero(const unsigned char *source,size_t bytes) {
   if(!bytes) return 0;
 #if defined(__SSE2__) || defined(_M_X64)
@@ -858,6 +893,11 @@ static exr_status composite_frame_impl(exr_bitmap *target,const exr_bitmap *sour
     (!target_state || (!target_state->pixels && !target_state->soft_mask && !target_state->shape &&
       !target_state->knockout && !target_state->gray && !target_state->cmyk_pixels)) &&
     (!source_state || (!source_state->cmyk_pixels && !source_state->shape && (!source_state->pixels || source_state->isolated)));
+  if(target_state && target_state->repeated_ink_rows) {
+    exr_status status;
+    if(composite_ink_row(target,source,opacity,mode,clip,target_state,source_state,origin_x,origin_y,work,control,e,&status))
+      return status;
+  }
   if(source_state && source_state->cmyk_pixels)
     return frame_cmyk(target,source,opacity,mode,clip,target_state,source_state,origin_x,origin_y,work,control,e);
   if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;

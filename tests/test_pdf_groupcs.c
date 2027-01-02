@@ -307,6 +307,70 @@ static void axial_ink_rows(void) {
     exr_canvas_free(canvas);exr_fixed_free(doc);
   }
 }
+/* Images and isolated children over an ink plane whose rows agree, and
+   over one whose rows do not. A cancellation callback disables sharing. */
+static void shared_ink_children(void) {
+  static const char *paint[]={
+    "/A gs q 23 0 0 11 0 0 cm /I Do Q","/M gs q 23 0 0 11 0 0 cm /I Do Q","/S gs q 23 0 0 11 0 0 cm /J Do Q",
+    "q 23 0 0 6 0 0 cm /I Do Q","q 20 0 0 11 2 0 cm /I Do Q","q 23 2 -2 11 0 0 cm /I Do Q",
+    "q 23 0 0 11 0 0 cm /K Do Q","q 0 2 23 5 re W n 23 0 0 11 0 0 cm /I Do Q",
+    "/A gs /R Do","/M gs /R Do","/V Do","/A gs /C Do","/S gs /C Do","/D Do","/N Do",
+    "/Soft gs /R Do","/Soft gs q 23 0 0 11 0 0 cm /I Do Q","3 1 9 4 re W n /R Do","/E Do"
+  };
+  static const char *before[]={"0 0 23 11 re f","2.5 0 17.25 11 re f","0 0 23 11 re f 1 0 0 0 k 5 3 4 2 re f",""};
+  const char *isolated="/Type /XObject /Subtype /Form /BBox [0 0 23 11] /Group << /S /Transparency /I true /CS /%s >> "
+    "/Resources << /ExtGState << /A << /ca .5 >> >> /XObject << /R 7 0 R >> >>";
+  const char *pixel="/Type /XObject /Subtype /Image /Width 1 /BitsPerComponent 8";
+  for(unsigned i=0;i<sizeof(paint)/sizeof(*paint);i++) for(unsigned j=0;j<4;j++) {
+    char ops[256],dict[512];
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /Pages 2 0 R >>");
+    sample_object(2,"<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+    sample_object(3,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 23 11] /Contents 4 0 R "
+      "/Resources << /XObject << /F 5 0 R >> >> >>");
+    sample_stream(4,"","/F Do");
+    snprintf(ops,sizeof(ops),".2 .4 .6 .1 k %s %s",before[j],paint[i]);
+    sample_stream(5,"/Type /XObject /Subtype /Form /BBox [0 0 23 11] /Group << /S /Transparency /I true /CS /DeviceCMYK >> "
+      "/Resources << /ExtGState << /A << /ca .5 >> /M << /ca .7 /BM /Multiply >> /S << /ca .4 /BM /Screen >> "
+      "/Soft << /SMask << /S /Alpha /G 13 0 R >> >> >> /XObject << /I 6 0 R /J 14 0 R /K 15 0 R "
+      "/R 7 0 R /V 8 0 R /C 9 0 R /D 10 0 R /N 11 0 R /E 12 0 R >> >>",ops);
+    snprintf(dict,sizeof(dict),"%s /Height 1 /ColorSpace /DeviceCMYK",pixel);
+    sample_stream(6,dict,"xPZ#");
+    snprintf(dict,sizeof(dict),isolated,"DeviceRGB");
+    sample_stream(7,dict,"/A gs 1 0 0 rg 0 0 23 11 re f 0 .5 1 rg 7 0 9 11 re f");
+    sample_stream(8,dict,"1 0 0 rg 0 0 23 11 re f 0 0 1 rg 4 5 6 3 re f");
+    snprintf(dict,sizeof(dict),isolated,"DeviceCMYK");
+    sample_stream(9,dict,"/A gs 1 0 0 0 k 0 0 23 11 re f 0 1 0 0 k 7 0 9.5 11 re f");
+    sample_stream(10,dict,"0 1 0 0 k 0 0 23 11 re f /R Do 0 0 0 1 k 1 1 3 3 re f");
+    /* Nonisolated: the parent plane is this child's backdrop. */
+    sample_stream(11,"/Type /XObject /Subtype /Form /BBox [0 0 23 11] /Group << /S /Transparency /CS /DeviceCMYK >>",
+      "0 0 1 0 k 3 2 12 6 re f");
+    sample_stream(12,dict,"");
+    sample_stream(13,"/Type /XObject /Subtype /Form /BBox [0 0 23 11] /Resources << >> "
+      "/Group << /S /Transparency /I true /CS /DeviceGray >>","1 g 0 0 23 4 re f");
+    snprintf(dict,sizeof(dict),"%s /Height 1 /ColorSpace /DeviceCMYK /SMask 16 0 R",pixel);
+    sample_stream(14,dict,"xPZ#");
+    snprintf(dict,sizeof(dict),"%s /Height 2 /ColorSpace /DeviceCMYK",pixel);
+    sample_stream(15,dict,"xPZ#Zx#P");
+    snprintf(dict,sizeof(dict),"%s /Height 1 /ColorSpace /DeviceGray",pixel);
+    sample_stream(16,dict,"x");
+    sample_end();
+    exr_fixed_document *d=NULL;exr_fixed_render_options opts={0};exr_bitmap a={0},b={0};
+    OK(exr_fixed_open_memory(EXR_PDF,sample_pdf,sample_length,NULL,&d,&error));opts.channels=4;
+    for(unsigned scale=1;scale<=2;scale++) {
+      opts.control.cancelled=NULL;OK(exr_fixed_render_ex(d,0,scale,&opts,&a,&error));
+      opts.control.cancelled=keep_painting;OK(exr_fixed_render_ex(d,0,scale,&opts,&b,&error));
+      CHECK(a.width==23*scale && a.height==11*scale && b.width==a.width && b.height==a.height);
+      CHECK(a.pixels[5*a.stride+5*4+3]>0 || j==3);
+      for(unsigned y=0;y<a.height;y++) CHECK(!memcmp(a.pixels+y*a.stride,b.pixels+y*b.stride,a.width*4));
+      exr_bitmap_free(&a);exr_bitmap_free(&b);
+    }
+    /* A shared row still pays for the whole plane. */
+    opts.control.cancelled=NULL;opts.work_budget=23*11*80;
+    if(!j) CHECK(exr_fixed_render_ex(d,0,1,&opts,&a,&error)==EXR_LIMIT && !a.pixels);
+    exr_fixed_free(d);
+  }
+}
 /* Each column of a striped child must match a child painted in that
    column's colour alone. Runs and remembered grays may not leak across. */
 static void gray_parent_runs(void) {
@@ -471,7 +535,7 @@ int main(int argc,char **argv) {
   exr_bitmap page; const unsigned char *p;
   CHECK(argc==2); directory=argv[1];
   group_flags();mixed_groups();rejected_groups();canvas_boundaries();repeated_ink_rows();repeated_ink_planes();recycled_ink_planes();cmyk_soft_masks();
-  axial_ink_rows();gray_parent_runs();
+  axial_ink_rows();shared_ink_children();gray_parent_runs();
   page=render("groupgray.pdf");
   p=page.pixels+8*page.stride+8*4;
   CHECK(p[0]==p[1] && p[1]==p[2]);          /* grey, not red */

@@ -1513,6 +1513,27 @@ EXR_WEB_MINSIZE exr_status exr_vector_texture_blend_inks(exr_bitmap *target,cons
     !state->pixels && !state->shape && !state->knockout && !state->soft_mask;
   for(i=0;single_ink && i<depth;i++)
     single_ink=layers[i]->bitmap.width==1 && layers[i]->bitmap.height==1;
+  if(state && state->repeated_ink_rows) {
+    /* A full-height flat image keeps the rows equal. */
+    size_t charge=(size_t)(x1>x0 ? x1-x0 : 0)*cost;
+    int shared=single_ink && !y0 && y1>0 && (unsigned)y1==target->height && (!control || !control->cancelled) &&
+      fegetround()==FE_TONEAREST && exr_vector_work_fits(work,y1*charge);
+    for(y=y0;shared && y<y1;y++) shared=full_ink_row(inv,x0,x1,y);
+    if(shared) {
+      double rgba[4];
+      texture_sample(source,.5,.5,rgba,NULL,0);
+      double a=rgba[3];
+      if(!a || exr_flat_ink_run(target,x0,x1,0,inks->pixels,(a+a+a+a)*alpha/(4*255),mode,state)) {
+        exr_vector_work(work,y1*charge);
+        return exr_fail(e,EXR_OK,"");
+      }
+    }
+  }
+#endif
+  exr_expand_ink_rows(target,state);
+#ifdef EXR_SKEWED_IMAGE
+  int skewed=source->interpolate && !source->mask && !inks && !state && !cover && mode==EXR_BLEND_NORMAL && alpha==1 &&
+    target->channels==4 && source->bitmap.channels==4 && source->bitmap.width<=65536 && source->bitmap.height<=65536;
 #endif
 #ifdef EXR_PROFILE_IMAGE
   memset(&image_profile,0,sizeof(image_profile));
