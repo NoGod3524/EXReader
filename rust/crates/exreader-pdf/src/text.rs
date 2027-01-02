@@ -427,7 +427,12 @@ impl Trace<'_, '_> {
                 }
                 b"Tc" | b"Tw" | b"Ts" | b"Tz" => {
                     if let Some(Object::Number(n)) = args.next() {
-                        let value = n.as_f64();
+                        let value = native_operands(
+                            content,
+                            op.operator,
+                            op.operands().count(),
+                            [n.as_f64()],
+                        )[0];
                         match &**op.operator {
                             b"Tc" => self.output.spacing.character = value,
                             b"Tw" => self.output.spacing.word = value,
@@ -475,8 +480,8 @@ impl Trace<'_, '_> {
                         && let (Some(Object::Number(word)), Some(Object::Number(character))) =
                             (args.next(), args.next())
                     {
-                        self.output.spacing.word = word.as_f64();
-                        self.output.spacing.character = character.as_f64();
+                        self.output.spacing.word = native_number(word.as_f64());
+                        self.output.spacing.character = native_number(character.as_f64());
                     }
                     if let Some(Object::String(text)) = args.last() {
                         self.show(text.as_bytes(), face.as_deref())?;
@@ -487,7 +492,7 @@ impl Trace<'_, '_> {
                         for part in parts.iter::<Object<'_>>() {
                             match part {
                                 Object::Number(n) => {
-                                    self.output.spacing.move_tracking(n.as_f64());
+                                    self.output.spacing.move_tracking(native_number(n.as_f64()));
                                     self.output.adjustment += n.as_f64();
                                     self.output.positioned |= n.as_f64() != 0.;
                                 }
@@ -521,7 +526,7 @@ impl Trace<'_, '_> {
                         let spacing = self.output.spacing;
                         let positioned = std::mem::take(&mut self.output.positioned);
                         if let Some(matrix) = form.dict().get::<[f64; 6]>(b"Matrix") {
-                            self.output.spacing.ctm *= Affine::new(matrix);
+                            self.output.spacing.ctm *= Affine::new(matrix.map(native_number));
                         }
                         self.visit(
                             &data,
@@ -729,10 +734,9 @@ fn native_operands<const N: usize>(
     else {
         return values;
     };
+    // A percent sign between the operands stays inside one of these tokens
+    // and fails to parse. One in an earlier string or comment is unrelated.
     let data = &content[end.saturating_sub(256)..end];
-    if data.contains(&b'%') {
-        return values;
-    }
     let mut tokens = data
         .rsplit(u8::is_ascii_whitespace)
         .filter(|v| !v.is_empty());
@@ -755,6 +759,16 @@ fn native_operands<const N: usize>(
         *value = number;
     }
     exact
+}
+
+// An operand inside an array or object has no source position. The shortest
+// decimal of its parsed value has the same significant digits as an ordinary
+// token, and trailing zeros do not change the native sum.
+fn native_number(value: f64) -> f64 {
+    if value.fract() == 0. {
+        return value;
+    }
+    crate::decimal(value.to_string().as_bytes()).unwrap_or(value)
 }
 
 // Keep text movement in PDF operator order. Rounding each font size to
@@ -1001,7 +1015,22 @@ impl Projection {
         let tip = font
             .filter(|_| fragment.is_none() && text == "\u{fffd}")
             .and_then(|f| f.tip(code));
+        let advance = font.map_or(advance, |f| f.advance_width(code, advance));
+        let word = if code == 32 && !font.is_some_and(|f| f.composite) {
+            self.spacing.word
+        } else {
+            0.
+        };
         if text.is_empty() {
+            // An explicit empty mapping still moves the PDF cursor. It leaves
+            // no pen to measure the next glyph from and settles a deferred
+            // space, so its own width never reads as a word break.
+            self.spacing.advance_origin(advance, word);
+            self.logical_pen = None;
+            self.pen = None;
+            if self.pending_space.is_some() {
+                self.flush()?;
+            }
             return Ok(());
         }
         let separator = match declared {
@@ -1009,7 +1038,6 @@ impl Projection {
             Declared::Missing if text == " " => false,
             _ => !outline_recovery && text.starts_with(separates_runs),
         };
-        let advance = font.map_or(advance, |f| f.advance_width(code, advance));
         let vertical = flags & REGION_VERTICAL != 0;
         let [vertical_step, vx, vy] = if vertical {
             font.map_or([-1000., advance / 2., 880.], |f| f.vertical(code, advance))
@@ -1054,11 +1082,6 @@ impl Projection {
             transform = axes.with_translation(transform.translation());
         }
         let rise = units * spacing.rise;
-        let word = if code == 32 && !font.is_some_and(|f| f.composite) {
-            spacing.word
-        } else {
-            0.
-        };
         let (logical, logical_next) = self.spacing.advance_origin(advance, word);
         let last = self.logical_pen.take();
         if !vertical && flags == 0 && advance > 0. {
@@ -1092,13 +1115,7 @@ impl Projection {
                     baseline = baseline.with_translation(predicted.translation());
                     transform = baseline * Affine::translate((0., rise));
                 }
-                if flags == 0
-                    && positioned
-                    && first
-                    && self.pending_space.is_none()
-                    && !separator
-                    && (!self.fragments.is_empty() || !self.text.ends_with(separates_runs))
-                {
+                if flags == 0 && positioned && first {
                     // Use only a pen consistent with the interpreted glyphs.
                     // A missing width or skipped glyph can invalidate the
                     // declared cursor, in which case retain measured spacing.
@@ -1115,6 +1132,15 @@ impl Projection {
                     }
                 }
             }
+        }
+        // A space reached by a word or line movement is a real separator, not
+        // a tab stop, even though it needs no second one inferred before it.
+        let moved = gap.is_some();
+        if separator
+            || self.pending_space.is_some()
+            || (self.fragments.is_empty() && self.text.ends_with(separates_runs))
+        {
+            gap = None;
         }
         self.pen = (advance > 0.).then(|| (baseline * Affine::translate(step), flags));
         let corners = if let Some(quad) = font.and_then(|f| f.type3_quad) {
@@ -1175,7 +1201,7 @@ impl Projection {
         if flags == 0
             && positioned
             && !text.starts_with(' ')
-            && gap.is_none()
+            && !moved
             && self.pending_space.is_some_and(|(_, origin, mode)| {
                 mode == spacing.render_mode && same_tab_origin(origin, transform)
             })
@@ -1213,7 +1239,7 @@ impl Projection {
                 && code == 32
                 && text == " "
                 && advance > 30.
-                && gap.is_none()
+                && !moved
                 && font.is_some_and(|f| !f.composite && f.kind != fonts::FontKind::Type3)
             {
                 self.pending_space = Some((region, transform, spacing.render_mode));
@@ -1296,11 +1322,93 @@ mod separation_tests {
             assert!(!separates_runs(ch));
         }
     }
+
+    // Show glyphs of a 10-point font with half-em advances. Each entry is a
+    // new position, or None to continue at the pen, and its mapped text.
+    fn place(glyphs: &[(Option<f64>, &str)]) -> String {
+        use super::{Affine, BfString, Declared, Dict, Metrics, Projection, Sample};
+        let font = Metrics::read(&Dict::empty()).unwrap();
+        let mut out = Projection::default();
+        out.spacing.size = 10.;
+        let mut pen = 0.;
+        for &(position, text) in glyphs {
+            if let Some(x) = position {
+                pen = x;
+                out.spacing.axes = Affine::translate((x, 30.));
+                out.spacing.cursor = out.spacing.axes;
+                out.positioned = true;
+            }
+            let sample = Sample {
+                outline: None,
+                code: text.bytes().next().map_or(1, u32::from),
+                unicode: Some(BfString::String(text.to_owned())),
+                transform: Affine::translate((pen, 30.)) * Affine::scale(0.01),
+                advance: 500.,
+                flags: 0,
+                declared: if text == " " {
+                    Declared::Separator
+                } else {
+                    Declared::Text
+                },
+            };
+            out.glyph(sample, Some(&font), position.is_some()).unwrap();
+            pen += 5.;
+        }
+        out.flush().unwrap();
+        out.text
+    }
+
+    #[test]
+    fn only_a_space_at_the_pen_is_a_tab_stop() {
+        // The next glyph returns to the origin of the space in both cases.
+        let at_pen = [(Some(20.), "A"), (Some(25.), " "), (Some(25.), "B")];
+        assert_eq!(place(&at_pen), "AB");
+        let apart = [(Some(20.), "A"), (Some(30.), " "), (Some(30.), "B")];
+        assert_eq!(place(&apart), "A B");
+    }
+
+    #[test]
+    fn an_empty_mapping_is_not_a_word_gap() {
+        let skipped = [(Some(20.), "A"), (None, ""), (Some(30.), "B")];
+        assert_eq!(place(&skipped), "AB");
+        let apart = [(Some(20.), "A"), (Some(30.), "B")];
+        assert_eq!(place(&apart), "A B");
+        // It also settles a space deferred before it.
+        let settled = [(Some(20.), "A"), (None, " "), (None, ""), (Some(25.), "B")];
+        assert_eq!(place(&settled), "A B");
+    }
 }
 
 #[cfg(test)]
 mod numeric_tests {
-    use super::native_operands;
+    use super::{native_number, native_operands};
+
+    #[test]
+    fn array_numbers_accumulate_like_source_operands() {
+        for raw in ["-10.825", "1.14", "-0.7", "102.0625"] {
+            let exact = crate::decimal(raw.as_bytes()).unwrap();
+            let parsed = raw.parse::<f64>().unwrap();
+            assert_eq!(native_number(parsed).to_bits(), exact.to_bits(), "{raw}");
+        }
+        for value in [-102., 0., 1e-40] {
+            assert_eq!(native_number(value).to_bits(), value.to_bits());
+        }
+    }
+
+    #[test]
+    fn an_earlier_percent_sign_does_not_hide_the_operands() {
+        let parsed = [-10.825_f64, 2.5];
+        for raw in [
+            b"(5%) Tj -10.825 2.5 Td".as_slice(),
+            b"% note\n-10.825 2.5 Td",
+        ] {
+            let operator = &raw[raw.len() - 2..];
+            assert_eq!(
+                native_operands(raw, operator, 2, parsed)[0].to_bits(),
+                (-10.825_000_000_000_001_f64).to_bits()
+            );
+        }
+    }
 
     #[test]
     fn decimal_positions_require_intact_matching_operands() {
