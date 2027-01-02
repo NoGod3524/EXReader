@@ -177,20 +177,28 @@ static void squared_bins(uint32_t *pixels) {
     pixels[i]=color;
   }
 }
+/* Mean displacement of t over the four samples of a pixel whose centre
+   has the given root. See open_setup for the two bounds. */
+static inline double open_error(const radial_cone *c,const exr_gradient_steps *q,double root) {
+  return (q->curvature+q->bend/(c->a ? root*root : root))/root;
+}
 static void gradient_bins(exr_shading_paint_source *s,const exr_gradient_steps *q) {
   const radial_context *radial=s->radial_context;
-  double speed=radial ? radial->cone.dr-hypot(radial->cone.dx,radial->cone.dy) : 0;
+  double speed=radial ? fabs(radial->cone.dr)-hypot(radial->cone.dx,radial->cone.dy) : 0;
   if(!s->bins) s->bins=malloc(sizeof(*s->bins));
   if(!s->bins) return;
   for(unsigned i=0;i<AXIAL_SAMPLES-1;i++) {
     const double *a=s->rgb+3*i;
     double pad=q->error[i][0];
     if(radial) {
-      /* sqrt(D) >= radius(t) * (dr - |delta centre|) for an expanding
-         cone. Use the smallest radius in the interval and a roundoff
-         allowance. Values below .02 take the per-pixel test. */
-      double radius=radial->cone.r+radial->cone.dr*((double)i/(AXIAL_SAMPLES-1));
-      pad+=q->error[i][1]/fmax(.02,radius*speed-1e-7);
+      /* sqrt(D) >= radius(t) * (|dr| - |delta centre|) for nested
+         circles. Use the smallest radius in the interval and a roundoff
+         allowance. Values below .02 take the per-pixel test. Other
+         cones only use the table above a fixed root. */
+      if(radial->cone.a<0) {
+        double radius=radial->cone.r+radial->cone.dr*((double)(i+(radial->cone.dr<0))/(AXIAL_SAMPLES-1));
+        pad+=q->error[i][1]/fmax(.02,radius*speed-1e-7);
+      } else pad+=q->error[i][1]*open_error(&radial->cone,q,q->flat);
       /* Radial fills have a fixed half-byte phase. Store a complete
          pixel for intervals whose three channels all round unambiguously. */
       uint32_t *pixels=s->bins->radial+i*RADIAL_BINS;
@@ -231,6 +239,46 @@ static void gradient_bins(exr_shading_paint_source *s,const exr_gradient_steps *
   if(radial && squared_radius(s)) squared_bins(s->bins->radial);
 }
 
+/* Bounds for circles that are not nested, including equal radii. With
+   L the distance between centres, s the offset along that line and q the
+   offset across it, D=b*b-a*d=(dr*s+L*r)^2-a*q*q. Within a footprint of
+   radius e, D changes by at most h and its second-order part is at most m.
+   Requiring D>=8h keeps D positive at every sample, so all of them see the
+   same side of the apex. Linear terms cancel over the four samples. The
+   remaining error of sqrt(D) is at most m/(2 sqrt(D))+.16*h*h/D^1.5.
+   When a is zero the single root is d/(2b). Its four displacements are
+   (n1+n2-t*q1)/(2b+q1), where n1, n2 and q1 are the linear and quadratic
+   changes of d and the change of 2b. Keep q1 below a quarter of 2b. */
+static int open_setup(const exr_shading_paint_source *s,const radial_cone *c,
+                      double mx,double my,double e,exr_gradient_steps *q) {
+  double line=hypot(c->dx,c->dy),dr=fabs(c->dr);
+  double far=hypot(mx*fabs(q->xx)+my*fabs(q->xy)+fabs(q->x[0]),mx*fabs(q->yx)+my*fabs(q->yy)+fabs(q->y[0]))+e;
+  if(c->a>=.002) {
+    double wide=dr*far+line*c->r,m=fmax(dr*dr,c->a)*e*e;
+    double h=(2*dr*wide+2*c->a*fmin(far,wide/sqrt(c->a)))*e+m;
+    q->reach2=4.001*e*e;q->second=m+1e-9;
+    q->root=fmax(.002,sqrt(8*h));
+    q->span=(line*e+.586*h/q->root)/c->a;
+    q->curvature=.5*m/c->a;q->bend=.16*h*h/c->a;
+    q->flat=fmax(q->root,fmax(q->curvature*5e4,cbrt(q->bend*5e4)));
+    return 1;
+  }
+  /* Outside the original normalization range a can round to a tiny value.
+     That adds a huge second root, which only an extension can admit. */
+  if(c->a || dr<.02 || (c->dr>0 ? s->extend1 : s->extend0)) return 0;
+  double turn=2*line*e,change=0,root=fmax(.002,2*turn);
+  for(;;root*=1.25) {
+    /* An offset with |t|<=1 satisfies |o|^2<=r^2+2|b|. Beyond that the
+       displacement grows no faster than t. */
+    change=2*e*sqrt(c->r*c->r+2*root)+e*e+turn;
+    q->span=1.05*change/(1.5*root);
+    if(root>=.25 || q->span*(AXIAL_SAMPLES-1)<7) break;
+  }
+  q->root=root;q->reach2=4.001*e*e;q->second=e*e+1e-9;
+  q->curvature=.5*e*e;q->bend=(2*e*far+e*e+turn)*turn/3;
+  q->flat=fmax(root,fmax(q->curvature*5e4,sqrt(q->bend*5e4)));
+  return 1;
+}
 /* A pixel's four device samples form a parallelogram in gradient space.
    Evaluate the transform once, then add its half-pixel basis vectors.
    Keep the original path for extreme coordinates, extension boundaries,
@@ -239,10 +287,10 @@ static void gradient_setup(void *context,const double inv[6],double mx,double my
   const exr_shading_paint_source *s=context;
   const radial_context *radial=s->radial_context;
   double scale=radial ? radial->cone.scale : s->axial_scale;
-  if(!s->unit_rgb || !(scale>1e-100 && scale<1e100)) return;
+  if(!s->unit_rgb || !(scale>1e-280 && scale<1e280)) return;
   double tx=inv[4],ty=inv[5],limit=4*scale;
   if(radial) {
-    if(!(radial->cone.a<-.05 && radial->cone.dr>0)) return;
+    if(radial->cone.a<0 && radial->cone.a>=-.05) return;
     /* The cone uses offsets from its first centre. Bound the polynomial
        terms in that frame, so a page flip does not count the whole height
        twice. Four units for the transform plus one for the centre give
@@ -258,33 +306,44 @@ static void gradient_setup(void *context,const double inv[6],double mx,double my
     q->x[0]=inv[4]/scale-radial->cone.x;
     q->y[0]=inv[5]/scale-radial->cone.y;
   } else {
-    if(s->axial_length<.05) return;
+    /* Without a perpendicular component a short axis far from the origin
+       only loses the digits of its own offset. */
+    if(s->axial_length<(!s->axial_ux || !s->axial_uy ? 1e-5 : .05)) return;
     double ux=s->axial_ux/s->axial_length,uy=s->axial_uy/s->axial_length;
     q->xx=q->xx*ux+q->yx*uy;q->xy=q->xy*ux+q->yy*uy;
     q->x[0]=(inv[4]/scale-s->axial_x)*ux+(inv[5]/scale-s->axial_y)*uy;
   }
+  /* The fixed-point positions of a run hold up to 2^14 axis lengths. */
+  if(!radial && !(mx*fabs(q->xx)+my*fabs(q->xy)+fabs(q->x[0])<1000)) return;
   for(unsigned i=1;i<4;i++) {
     q->x[i]=q->x[0]+(i&1 ? .5*q->xx : 0)+(i&2 ? .5*q->xy : 0);
     q->y[i]=q->y[0]+(i&1 ? .5*q->yx : 0)+(i&2 ? .5*q->yy : 0);
   }
-  q->enabled=1;
   /* Bound the footprint of four subpixel samples about the pixel centre.
-     For expanding circles, t=(sqrt(D)-b)/A where A=-a>0 and sqrt(D)
-     is a norm of an affine function with operator norm dr. Its average
-     exceeds the centre by at most E[delta' M delta]/(2 sqrt(D)), using
-     concavity of sqrt and M=d d' + A I. Linear terms cancel. */
+     For nested circles, t=(+-sqrt(D)-b)/A where A=-a>0, the sign is that
+     of dr and sqrt(D) is a norm of an affine function with operator norm
+     |dr|. Its average exceeds the centre by at most
+     E[delta' M delta]/(2 sqrt(D)), using concavity of sqrt and
+     M=d d' + A I. Linear terms cancel. */
   double span=.25*(fabs(q->xx)+fabs(q->xy));
   if(radial) {
     const radial_cone *c=&radial->cone;
     double ax=hypot(q->xx,q->yx),ay=hypot(q->xy,q->yy);
     double plus=hypot(q->xx+q->xy,q->yx+q->yy),minus=hypot(q->xx-q->xy,q->yx-q->yy);
-    span=.25*fmax(plus,minus)/(c->dr-hypot(c->dx,c->dy));
-    q->curvature=(ax*ax+ay*ay)*c->dr*c->dr/(-32*c->a);
+    if(c->a<0) {
+      span=.25*fmax(plus,minus)/(fabs(c->dr)-hypot(c->dx,c->dy));
+      q->curvature=(ax*ax+ay*ay)*c->dr*c->dr/(-32*c->a);
+    } else {
+      if(!open_setup(s,c,mx,my,.25*fmax(plus,minus),q)) return;
+      span=q->span;
+    }
   }
+  q->enabled=1;
   q->span=span+1e-8;
   double radius=q->span*(AXIAL_SAMPLES-1);
-  if(!(radius<=8)) return;
-  int reach=(int)ceil(radius);
+  if(!(radius<1e6)) return;
+  /* On a steep ramp only the two extensions are worth a run. */
+  int steep=radius>8,reach=steep ? 0 : (int)ceil(radius);
   /* Write the piecewise linear ramp as a line plus one hinge at
      each knot. At distance d from a hinge, zero-mean offsets in
      [-r,r] contribute at most max(0,r-d)/2 times its slope change
@@ -313,11 +372,13 @@ static void gradient_setup(void *context,const double inv[6],double mx,double my
     /* Scale the position uncertainty in sample units by the local
        slope. Keep an absolute allowance for the colour arithmetic. */
     q->error[i][2]=.000001+.001*slope;
-    q->error[i][0]=q->error[i][2]+(255./2)*bend;
-    q->error[i][1]=255*slope*(AXIAL_SAMPLES-1)*q->curvature;
+    q->error[i][0]=steep ? 1 : q->error[i][2]+(255./2)*bend;
+    q->error[i][1]=255*slope*(AXIAL_SAMPLES-1);
+    if(!radial || radial->cone.a<0) q->error[i][1]*=q->curvature;
   }
   q->enabled=2;
-  if(s->bins || mx*my>=65536) gradient_bins(context,q);
+  if(steep) { free(s->bins);((exr_shading_paint_source *)context)->bins=NULL; }
+  else if(s->bins || mx*my>=65536) gradient_bins(context,q);
 }
 static int gradient_quad(const exr_shading_paint_source *s,const exr_gradient_steps *q,
                          double px,double py,double threshold,double rgb[4]) {
@@ -328,13 +389,21 @@ static int gradient_quad(const exr_shading_paint_source *s,const exr_gradient_st
   } else {
     const radial_cone *c=&radial->cone;
     double y=q->yx*px+q->yy*py;
-    double rr=c->r*c->r,rd=c->r*c->dr,inv_a=1/c->a;
+    double rr=c->r*c->r,rd=c->r*c->dr,inv_a=1/c->a,turn=c->a<0 && c->dr>0 ? -1 : 1;
     for(unsigned i=0;i<4;i++) {
       double ox=x+q->x[i],oy=y+q->y[i];
       double b=ox*c->dx+oy*c->dy+rd,d=ox*ox+oy*oy-rr;
       double disc=b*b-c->a*d;
       if(!(disc>1e-6)) return -1;
-      t[i]=(b-sqrt(disc))*inv_a;
+      double root=turn*sqrt(disc);
+      t[i]=(b+root)*inv_a;
+      if(c->a>=0) {
+        /* The larger root wins unless its extension is disabled. Both
+           lie on the same side of the apex. */
+        if(!c->a) t[i]=.5*d/b;
+        else if(t[i]>1+1e-8 && !s->extend1) t[i]=(b-root)*inv_a;
+        if((t[i]<0 || t[i]>1) && !(c->r+t[i]*c->dr>1e-8)) return -1;
+      }
     }
   }
   double r=0,g=0,b=0,precision=q->enabled==2 ? 0 : .001;
@@ -364,6 +433,77 @@ static int gradient_quad(const exr_shading_paint_source *s,const exr_gradient_st
   rgb[0]=r*.25;rgb[1]=g*.25;rgb[2]=b*.25;
   return 4;
 }
+/* Write one pixel from the interval table when no channel is within the
+   margin of a byte boundary. t is strictly inside interval j. */
+static inline int gradient_line(const exr_shading_paint_source *s,unsigned j,double t,double margin,
+                                double threshold,unsigned char *dst) {
+  if(!(margin<.5)) return 0;
+  const double *line=s->rgb+3*AXIAL_SAMPLES+6*j;
+  double offset=threshold*65536;
+  /* Keep the fraction used for the boundary check and reuse the
+     integer part for output. The phase is at least 1/128 byte. */
+  unsigned edge=(unsigned)(margin*65536)+1;
+  unsigned ri=(unsigned)(line[0]+t*line[3]+offset);
+  unsigned gi=(unsigned)(line[1]+t*line[4]+offset);
+  unsigned bi=(unsigned)(line[2]+t*line[5]+offset);
+  if(!(((ri+edge)&65535)>2*edge && ((gi+edge)&65535)>2*edge && ((bi+edge)&65535)>2*edge)) return 0;
+  dst[0]=(unsigned char)(ri>>16);dst[1]=(unsigned char)(gi>>16);dst[2]=(unsigned char)(bi>>16);dst[3]=255;
+  return 1;
+}
+/* A scanline through circles that are not nested. Pixels outside the cone
+   stay untouched. Near its silhouette, a knot or an end of the ramp use
+   the four samples. Radial fills have no dither phase. */
+static unsigned open_run(const exr_shading_paint_source *s,const exr_gradient_steps *q,double x,double y,
+                         unsigned first,unsigned last,double threshold,unsigned char ends[2][8][4],
+                         unsigned char *row) {
+  const radial_cone *c=&((const radial_context *)s->radial_context)->cone;
+  const uint32_t *bins=s->bins ? s->bins->radial : NULL;
+  const double tx=q->xy*y+q->x[0],ty=q->yy*y+q->y[0],span=q->span;
+  const double a=c->a,rr=c->r*c->r,rd=c->r*c->dr,inverse=a ? 1/a : 0;
+  const double line2=c->dx*c->dx+c->dy*c->dy;
+  for(unsigned i=first;i<last;i++) {
+    double px=x+i,ox=q->xx*px+tx,oy=q->yx*px+ty,t;
+    double b=ox*c->dx+oy*c->dy+rd,d=ox*ox+oy*oy-rr,disc=b*b-a*d;
+    unsigned char *dst=row+4*i;
+    if(disc<0) {
+      /* The gradient at the centre bounds the change of D. */
+      double gx=b*c->dx-a*ox,gy=b*c->dy-a*oy,gap=-disc-q->second;
+      if(gap>0 && gap*gap>q->reach2*(gx*gx+gy*gy)) continue;
+    }
+    double root=sqrt(disc);
+    if(root>q->root) {
+      t=a ? (b+root)*inverse : .5*d/b;
+      if(t>1+span && !s->extend1) {
+        if(!a) continue;
+        t=(b-root)*inverse;
+        if(t>1+span) continue;
+      }
+      if(t< -span || t>1+span) {
+        if((t<0 ? s->extend0 : s->extend1) && c->r+t*c->dr>0) memcpy(dst,ends[t>0][0],4);
+        continue;
+      }
+      if(t>span && t<1-span) {
+        double pos=t*(AXIAL_SAMPLES-1);
+        if(bins && root>q->flat) {
+          uint32_t color=bins[(unsigned)(pos*RADIAL_BINS)];
+          if(color) { memcpy(dst,&color,4);continue; }
+        }
+        unsigned j=(unsigned)pos;
+        if(gradient_line(s,j,t,q->error[j][0]+q->error[j][1]*open_error(c,q,root),threshold,dst)) continue;
+      }
+    } else if(!a && !s->extend1 && b>0 && b*b>q->reach2*line2) {
+      /* Near the apex t is steep, but d-2b is the distance from the
+         second circle, |o-delta|^2-r1^2. Every t exceeds one outside it. */
+      double ex=ox-c->dx,ey=oy-c->dy,gap=d-2*b-q->second;
+      if(gap>0 && gap*gap>q->reach2*(ex*ex+ey*ey)) continue;
+    }
+    double rgb[4];
+    if(gradient_quad(s,q,px-.25,y-.25,threshold,rgb)!=4) return i;
+    for(unsigned k=0;k<3;k++) dst[k]=(unsigned char)(rgb[k]*255+threshold);
+    dst[3]=255;
+  }
+  return last;
+}
 /* Emit whole RGB pixels only when the four-sample result is guaranteed
    to quantize to the same bytes. Stop at a coverage boundary, where the
    caller can composite a partial pixel with the regular sampler. */
@@ -378,7 +518,7 @@ static unsigned gradient_run(void *context,const exr_gradient_steps *q,double x,
   const double dx=radial ? radial->cone.dx : 0,dy=radial ? radial->cone.dy : 0;
   const double r=radial ? radial->cone.r : 0,dr=radial ? radial->cone.dr : 0;
   const double a=radial ? radial->cone.a : 0,inverse=radial ? 1/a : 0;
-  const double min_root=.001+dr*span;
+  const double turn=dr<0 ? -1 : 1,min_root=.001+fabs(dr)*span;
   uint64_t phases[8];
   unsigned char ends[2][8][4];
   if(bins && !radial) for(unsigned k=0;k<=mask;k++)
@@ -390,6 +530,7 @@ static unsigned gradient_run(void *context,const exr_gradient_steps *q,double x,
       ends[side][j][3]=255;
     }
   }
+  if(radial && a>=0) return open_run(s,q,x,y,first,last,threshold[0],ends,row);
   uint64_t phase=0,advance=0,guard=0,length=0;
   /* Forty fractional bits per sample interval bound accumulated
      position error to < .00007 colour bytes over 2^18 pixels.
@@ -438,7 +579,7 @@ static unsigned gradient_run(void *context,const exr_gradient_steps *q,double x,
     } else if(radial_bins) {
       while(i<last) {
         double px=x+i,root=sqrt((d2*px+d1)*px+d0);
-        double pos=(b1*px+b0-root)*(inverse*factor);
+        double pos=(b1*px+b0-turn*root)*(inverse*factor);
         if(!(root>limit)) break;
         if(pos>factor+lower || pos< -lower) {
           if(pos<0 ? s->extend0 : s->extend1) memcpy(row+4*i,ends[pos>0][0],4);
@@ -469,7 +610,7 @@ static unsigned gradient_run(void *context,const exr_gradient_steps *q,double x,
       double d=t*t+oy*oy-r*r;
       root=sqrt(b*b-a*d);
       if(!(root>min_root)) goto resolve;
-      t=(b-root)*inverse;
+      t=(b-turn*root)*inverse;
     }
     if(t< -span || t>1+span) {
       if(t<0 ? !s->extend0 : !s->extend1) continue;
@@ -484,20 +625,7 @@ static unsigned gradient_run(void *context,const exr_gradient_steps *q,double x,
       unsigned j=(unsigned)pos;
       double margin=q->error[j][0];
       if(radial) margin+=q->error[j][1]/root;
-      if(margin<.5) {
-        const double *line=s->rgb+3*AXIAL_SAMPLES+6*j;
-        double offset=threshold[i&mask]*65536;
-        /* Keep the fraction used for the boundary check and reuse the
-           integer part for output. The phase is at least 1/128 byte. */
-        unsigned edge=(unsigned)(margin*65536)+1;
-        unsigned ri=(unsigned)(line[0]+t*line[3]+offset);
-        unsigned gi=(unsigned)(line[1]+t*line[4]+offset);
-        unsigned bi=(unsigned)(line[2]+t*line[5]+offset);
-        if(((ri+edge)&65535)>2*edge && ((gi+edge)&65535)>2*edge && ((bi+edge)&65535)>2*edge) {
-          dst[0]=(unsigned char)(ri>>16);dst[1]=(unsigned char)(gi>>16);dst[2]=(unsigned char)(bi>>16);dst[3]=255;
-          continue;
-        }
-      }
+      if(gradient_line(s,j,t,margin,threshold[i&mask],dst)) continue;
     }
 resolve:
     {

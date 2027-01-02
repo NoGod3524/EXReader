@@ -131,7 +131,7 @@ static void compare_rows(exr_fixed_document *doc,const double transform[6],unsig
     OK(exr_fixed_draw_ex(doc,0,transform,&sink,NULL,&error));
   }
   const exr_bitmap *a=exr_canvas_bitmap(c[0]),*b=exr_canvas_bitmap(c[1]);
-  CHECK(a->pixels[(side/2)*a->stride+(side/2)*4+3]==center_alpha);
+  if(center_alpha<=255) CHECK(a->pixels[(side/2)*a->stride+(side/2)*4+3]==center_alpha);
   unsigned edges=0;
   for(unsigned y=0;y<config.height;y++) {
     CHECK(!memcmp(a->pixels+y*a->stride,b->pixels+y*b->stride,4*config.width));
@@ -164,8 +164,8 @@ static void radial_limits(exr_fixed_document *doc,const double transform[6]) {
 static void exterior_rows(void) {
   static const double page[6]={20,0,0,-20,0,320},zoom[6]={40,0,0,-40,0,640};
   static const struct { unsigned id,alpha; } cases[]={
-    {0,0},{3,255},{5,255},{8,255},{12,0},{14,255},{17,255},{18,0},{29,255},
-    {30,64},{33,255},{34,255},{36,64},{39,255}
+    {0,0},{3,255},{5,255},{8,255},{12,0},{14,255},{17,255},{18,0},{28,255},{29,255},
+    {30,64},{33,255},{34,255},{35,255},{36,64},{39,255}
   };
   for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++) {
     char path[4096];exr_fixed_document *doc=NULL;
@@ -195,6 +195,49 @@ static void exterior_rows(void) {
   compare_rows(doc,fractional,320,0,1);
   exr_fixed_free(doc);
 }
+/* Cones whose circles are not nested, contracting circles and an axis far
+   from the origin. Rewrite one fixture in memory, keeping its offsets. */
+static void cone_rows(void) {
+  static const double transforms[][6]={
+    {20,0,0,-20,0,320}, {19,3,-2,-17,7,301.25}, {0,20,20,0,0,0}, {5,0,0,5,120.5,120.5}
+  };
+  static const struct { const char *coords;unsigned center; } cones[]={
+    {"0 8.5 4 16 8.5 4",255}, {"0 8.5 10 16 8.5 10",255}, {"0 8.5 20 1 8.5 20",255},
+    {"0 8 .01 1 8 .01",256}, {"0 8.5 0 16 8.5 16",255}, {"16 8 16 0 8 0",255},
+    {"2 8 1 14 8 5",255}, {"14 9 5 2 7 0",255}, {"3 3 2 13 12 2",255},
+    {"8.5 8.5 12 8 8 4",255}, {"7 8 9 8 8 0",255}, {"8 8 12 8 8 0",255}, {"0 0 8 7.999 0 0",256}
+  };
+  static const char *extend[]={"false false","true false ","false true ","true true  "};
+  char path[4096],data[4096],text[32];
+  snprintf(path,sizeof(path),"%s/pdf-color/shading-geometry-4.pdf",directory);
+  FILE *f=fopen(path,"rb");CHECK(f);
+  size_t size=fread(data,1,sizeof(data)-1,f);
+  CHECK(size && feof(f) && !ferror(f));fclose(f);data[size]=0;
+  char *coords=strstr(data,"[0 8.5 0 16 8.5 16]"),*ends=strstr(data,"false false"),*power=strstr(data,"/N 1 >>");
+  CHECK(coords && ends && power);
+  for(size_t i=0;i<sizeof(cones)/sizeof(*cones);i++) for(unsigned k=0;k<5;k++) {
+    unsigned ext=k<4 ? k : 3;
+    exr_fixed_document *doc=NULL;
+    size_t length=strlen(cones[i].coords);
+    CHECK(length<=18);
+    /* The longest entry borrows the space that follows the array. */
+    snprintf(text,sizeof(text),"[%s]%*s",cones[i].coords,(int)(18-length),"");
+    memcpy(coords,text,20);memcpy(ends,extend[ext],11);power[3]=k<4 ? '1' : '3';
+    OK(exr_fixed_open_memory(EXR_PDF,data,size,NULL,&doc,&error));
+    /* Alternate the page views between the extension pairs. */
+    for(size_t j=(i+k)&1;j<sizeof(transforms)/sizeof(*transforms);j+=2)
+      compare_rows(doc,transforms[j],320,ext==3 && !j ? cones[i].center : 256,0);
+    if(!k) radial_limits(doc,transforms[0]);
+    exr_fixed_free(doc);
+  }
+  for(unsigned i=8;i<12;i++) {
+    exr_fixed_document *doc=NULL;
+    snprintf(path,sizeof(path),"%s/pdf-color/shading-extent-%u.pdf",directory,i);
+    OK(exr_fixed_open(path,NULL,&doc,&error));
+    for(size_t j=0;j<sizeof(transforms)/sizeof(*transforms);j++) compare_rows(doc,transforms[j],320,256,0);
+    exr_fixed_free(doc);
+  }
+}
 static void radial_transforms(void) {
   static const double transforms[][6]={
     {16,0,0,-16,0,256}, {17,3,-2,-15,0,238.25}, {16,0,0,16,0,0},
@@ -219,7 +262,7 @@ static void radial_transforms(void) {
   OK(exr_fixed_open_memory(EXR_PDF,data,size,NULL,&doc,&error));
   radial_compare(doc,transforms[2],1);
   exr_fixed_free(doc);
-  /* An extreme radius paired with a reciprocal CTM stays on the full
+  /* An extreme radius paired with a reciprocal CTM matches the full
      precision path, including the partially covered outer edge. */
   snprintf(path,sizeof(path),"%s/pdf-color/shading-geometry-7.pdf",directory);
   OK(exr_fixed_open(path,NULL,&doc,&error));
@@ -230,6 +273,7 @@ int main(int argc,char **argv) {
   exr_bitmap page;
   CHECK(argc==2); directory=argv[1];domains();geometry();functions();extents();
   exterior_rows();
+  cone_rows();
   page=render("shading-axial.pdf");
   near(&page,0,8,247,0,8,3,"axial left");
   near(&page,8,8,120,0,135,3,"axial middle");

@@ -143,6 +143,7 @@ exr_status exr_tile_sample(void *context,double x,double y,unsigned space,double
 typedef struct {
   double x[4],y[4],xx,xy,yx,yy;
   double span,curvature,error[EXR_GRADIENT_SLOTS-1][3];
+  double reach2,second,root,flat,bend; /* limits for cones that are not nested */
   int enabled;
 } exr_gradient_steps;
 typedef struct {

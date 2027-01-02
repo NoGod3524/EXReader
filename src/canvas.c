@@ -1842,8 +1842,10 @@ static double gradient_threshold(unsigned x,unsigned y) {
 }
 /* Prove that every quarter-pixel tap is beyond the same endpoint.
    For horizontal or vertical axes test only the varying coordinate.
-   For concentric circles one separating coordinate puts the entire
-   footprint outside both disks, including the segment between corners. */
+   For concentric circles one separating direction puts the entire
+   footprint outside both disks, including the segment between corners.
+   Besides the two coordinates try the normal of the scanline, which
+   separates a skewed row that passes beside the disks. */
 static int gradient_exterior(const exr_shading_paint_source *s,const double inv[6],
                              double x0,double x1,double y0) {
   const double *p=s->coords;
@@ -1870,6 +1872,15 @@ static int gradient_exterior(const exr_shading_paint_source *s,const double inv[
     double lo=fmin(a,b)+fmin(c,d)+inv[k+4]-p[k];
     double hi=fmax(a,b)+fmax(c,d)+inv[k+4]-p[k];
     if(lo>1.000001*r || hi< -1.000001*r) outside=1;
+  }
+  if(!outside && s->type==3) {
+    double n=hypot(inv[0],inv[1]);
+    if(n>0) {
+      double ux=inv[1]/n,uy=-inv[0]/n;
+      double step=ux*inv[2]+uy*inv[3],base=ux*(inv[4]-p[0])+uy*(inv[5]-p[1]);
+      double a=step*y0+base,b=step*(y0+.5)+base;
+      outside=fmin(a,b)>1.000001*r || fmax(a,b)< -1.000001*r;
+    }
   }
   return outside;
 }
@@ -2245,7 +2256,14 @@ exr_status exr_canvas_paint_axis(exr_canvas *c,const exr_paint_source *input,con
             }
             if(sum_alpha) for(unsigned k=0;k<components;k++) colors[k]/=sum_alpha;
             row_alpha=sum_alpha/4;row_shape=sum_shape/4;
-            if(!aligned && x==first && row_alpha==1 && row_shape==1 && space==EXR_GROUP_RGB &&
+            /* A row beyond one end repeats its first pixel, whose four
+               samples have already run with the original checks. */
+            if(x==first && last-first>=8 && exr_vector_work_fits(axial->work,4*(size_t)(last-first-1)) &&
+               gradient_exterior(axial,inv,px0,(double)last+c->offset_x-.25,py0)) {
+              if(!row_shape) { axial->work->used+=4*(active-1);break; }
+              if(row_alpha==1 && row_shape==1 && space==EXR_GROUP_RGB) row_scale_safe=in_scale=1;
+            }
+            if(!row_scale_safe && !aligned && x==first && row_alpha==1 && row_shape==1 && space==EXR_GROUP_RGB &&
                quarter_row_safe(axial,inv,py0,c->offset_x,first,last,colors,phase_mask))
               row_scale_safe=in_scale=1;
             if(in_scale) {
@@ -2255,7 +2273,7 @@ exr_status exr_canvas_paint_axis(exr_canvas *c,const exr_paint_source *input,con
                 pixel_color=row[x&phase_mask].color;
               }
               in_alpha=row_alpha;in_shape=row_shape;have_in=1;
-              if(aligned && v_ok && space!=EXR_GROUP_CMYK && in_shape==1)
+              if(!row_scale_safe && aligned && v_ok && space!=EXR_GROUP_CMYK && in_shape==1)
                 row_scale_safe=axial_row_scale_safe(axial,v_row0,v_row1,u_max,in_colors,phase_mask,0);
             } else if(space!=EXR_GROUP_CMYK) pixel_color=paint_rgb(colors,threshold[x&phase_mask]);
           }
@@ -2287,6 +2305,7 @@ exr_status exr_canvas_paint_axis(exr_canvas *c,const exr_paint_source *input,con
     }
     unsigned run_end=first;
     int previous_hits=0;
+    unsigned probe=first,gap=8;
     int fast=axial && axial->rgb_pixel && !state && alpha==1 && c->bitmap.channels==4 &&
       space==EXR_GROUP_RGB && c->blend==EXR_BLEND_NORMAL &&
       exr_vector_work_fits(axial->work,(size_t)(last-first)*sample_cost);
@@ -2305,7 +2324,11 @@ exr_status exr_canvas_paint_axis(exr_canvas *c,const exr_paint_source *input,con
         }
       }
       if(fast && coverage==255) {
-        if(steps.enabled==2 && axial->rgb_run) {
+        /* A whole row beyond one end needs only its first pixel. */
+        int outside=steps.enabled && x==first && last-first>=8 && !clip_row && !phase_mask &&
+          gradient_exterior(axial,inv,(double)x+c->offset_x+.25,(double)last+c->offset_x-.25,
+                            (double)y+c->offset_y+.25);
+        if(!outside && steps.enabled==2 && axial->rgb_run) {
           if(!clip_row) run_end=last;
           else if(c->clip->solid_is_rect && y>=c->clip->solid_rect[1] && y<c->clip->solid_rect[3] &&
                   x>=c->clip->solid_rect[0] && x<c->clip->solid_rect[2]) {
@@ -2336,18 +2359,24 @@ exr_status exr_canvas_paint_axis(exr_canvas *c,const exr_paint_source *input,con
             double a=hits*.25;
             exr_pixel_object(&c->bitmap,(int)x,(int)y,paint_rgb(colors,threshold[x&phase_mask]),a,a,c->blend,NULL);
           }
-          /* Check the first pixel, then the first empty pixel
-             following a painted one, so a short gradient can end within
-             the scanline. The full span already fits its work budget. */
-          if((x==first || (!hits && previous_hits)) && last-x>=8 && !clip_row && !phase_mask && !steps.enabled &&
-             (hits==0 || hits==4) && gradient_exterior(axial,inv,(double)x+c->offset_x+.25,
-               (double)last+c->offset_x-.25,(double)y+c->offset_y+.25)) {
-            if(hits) {
-              unsigned char *p=c->bitmap.pixels+(size_t)y*c->bitmap.stride+4*x;
-              for(unsigned i=1;i<last-x;i++) memcpy(p+4*i,p,4);
-            }
-            axial->work->used+=(size_t)(last-x-1)*sample_cost;
-            break;
+          /* Check the first pixel and the first empty pixel following a
+             painted one. Unless the next eight pixels are beyond one end,
+             wait twice as long after each failure. Then find a longer
+             span. The full row already fits its work budget. */
+          if((x>=probe || (!hits && previous_hits)) && last-x>=8 && !clip_row && !phase_mask &&
+             (!steps.enabled || outside) && (hits==0 || hits==4)) {
+            double px=(double)x+c->offset_x+.25,py=(double)y+c->offset_y+.25;
+            unsigned count=last-x;
+            if(outside || gradient_exterior(axial,inv,px,px+7.5,py)) {
+              while(!outside && count>8 && !gradient_exterior(axial,inv,px,px+count-.5,py)) count/=2;
+              if(count<8) count=8;
+              if(hits) {
+                unsigned char *p=c->bitmap.pixels+(size_t)y*c->bitmap.stride+4*x;
+                for(unsigned i=1;i<count;i++) memcpy(p+4*i,p,4);
+              }
+              axial->work->used+=(size_t)(count-1)*sample_cost;
+              x+=count-1;probe=x+1;gap=8;
+            } else { probe=x+gap;gap*=2; }
           }
           previous_hits=hits;
           continue;
