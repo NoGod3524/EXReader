@@ -10,8 +10,8 @@
 #else
 #include "default_cmyk_profile.h"
 #endif
-/* Publish only immutable, build-pinned profile bytes. No document data,
-   transforms, callbacks or allocator state can cross a context boundary.
+/* Publish only immutable, build-pinned profile bytes. No document data
+   or callback can cross a context boundary.
    A concurrent first use decodes privately instead of waiting on the owner. */
 static unsigned char bundled[EXR_DEFAULT_CMYK_PROFILE_SIZE];
 #ifdef _MSC_VER
@@ -19,8 +19,21 @@ static unsigned char bundled[EXR_DEFAULT_CMYK_PROFILE_SIZE];
 static volatile long profile_state;
 static int claim_profile(void) { return (int)_InterlockedCompareExchange(&profile_state,1,0); }
 static void publish_profile(int state) { (void)_InterlockedExchange(&profile_state,state); }
+typedef exr_icc *volatile idle_slot;
+typedef volatile long idle_flag;
+#define flag_set(flag) _InterlockedExchange(flag,1)
+#define slot_swap(slot,value) ((exr_icc *)_InterlockedExchangePointer((void *volatile *)(slot),(value)))
+#define slot_fill(slot,value) (!_InterlockedCompareExchangePointer((void *volatile *)(slot),(value),NULL))
 #else
 #include <stdatomic.h>
+typedef _Atomic(exr_icc *) idle_slot;
+typedef atomic_int idle_flag;
+#define flag_set(flag) atomic_exchange(flag,1)
+#define slot_swap(slot,value) atomic_exchange(slot,value)
+static int slot_fill(idle_slot *slot,exr_icc *value) {
+  exr_icc *empty=NULL;
+  return atomic_compare_exchange_strong(slot,&empty,value);
+}
 static atomic_int profile_state;
 static int claim_profile(void) {
   int state=atomic_load_explicit(&profile_state,memory_order_acquire);
@@ -52,6 +65,7 @@ typedef struct {
 struct exr_icc {
   cmsContext context;cmsHTRANSFORM intents[4];cmsColorSpaceSignature space;
   size_t bytes,cost;unsigned channels;int limited,failed,invalid,cancelled,forward_only;
+  int builtin; /* opened from the bundled CMYK bytes */
   exr_control control;cmsHTRANSFORM reverse;exr_error deferred;
   display_transform display;
   rgb_shaper *shapers[4];
@@ -281,6 +295,12 @@ static void report(cmsContext context,cmsUInt32Number code,const char *message) 
    additional intent or failed transform may enter this slot. The entire
    context moves together, with exclusive ownership even on nested opens. */
 static exr_icc *idle_display;
+#else
+/* Two idle contexts of each built-in kind, [0] with the inverse and [1] for
+   display only. A page and its annotations can need a pair. Ownership moves through the slot, so a context is never
+   visible to two callers. Document profiles, callbacks and failed contexts
+   stay out. A caller that finds the slot empty opens its own. */
+static idle_slot idle_cmyk[2][2];
 #endif
 /* A compiled embedded transform can be retained by the owning PDF file.
    The caller still releases its own reference on every path. */
@@ -288,8 +308,23 @@ exr_icc *exr_icc_retain(exr_icc *p) {
   p->retained++;
   return p;
 }
-EXR_WEB_MINSIZE void exr_icc_free(exr_icc *p) {
+EXR_WEB_MINSIZE static void destroy(exr_icc *p) {
   unsigned i;
+  if(!p) return;
+  for(i=0;i<4;i++) { if(p->intents[i]) cmsDeleteTransform(p->intents[i]); free(p->shapers[i]); }
+  if(p->reverse) cmsDeleteTransform(p->reverse);
+  if(p->input_profile) cmsCloseProfile(p->input_profile);
+  if(p->output_profile) cmsCloseProfile(p->output_profile);
+  if(p->context) cmsDeleteContext(p->context);
+  free(p);
+}
+#if !defined(EXR_WEB_PROFILE) || defined(__EMSCRIPTEN_PTHREADS__)
+/* Runs at exit or when the library is unloaded. */
+static void release_idle(void) {
+  for(unsigned i=0;i<4;i++) destroy(slot_swap(&idle_cmyk[i/2][i%2],NULL));
+}
+#endif
+EXR_WEB_MINSIZE void exr_icc_free(exr_icc *p) {
   if(!p) return;
   if(p->retained) { p->retained--;return; }
 #if defined(EXR_WEB_PROFILE) && !defined(__EMSCRIPTEN_PTHREADS__)
@@ -300,13 +335,15 @@ EXR_WEB_MINSIZE void exr_icc_free(exr_icc *p) {
     idle_display=p;
     return;
   }
+#else
+  if(p->builtin && !p->limited && !p->failed && !p->cancelled && !p->invalid &&
+     !p->deferred.code && p->bytes<=4*1024*1024) {
+    memset(&p->control,0,sizeof(p->control));
+    idle_slot *slots=idle_cmyk[p->forward_only];
+    if(slot_fill(slots,p) || slot_fill(slots+1,p)) return;
+  }
 #endif
-  for(i=0;i<4;i++) { if(p->intents[i]) cmsDeleteTransform(p->intents[i]); free(p->shapers[i]); }
-  if(p->reverse) cmsDeleteTransform(p->reverse);
-  if(p->input_profile) cmsCloseProfile(p->input_profile);
-  if(p->output_profile) cmsCloseProfile(p->output_profile);
-  if(p->context) cmsDeleteContext(p->context);
-  free(p);
+  destroy(p);
 }
 #if defined(EXR_WEB_PROFILE) && !defined(__EMSCRIPTEN_PTHREADS__)
 void exr_web_release_display(void) {
@@ -436,12 +473,21 @@ EXR_WEB_MINSIZE static exr_status default_profile_bytes(const exr_control *contr
 }
 EXR_WEB_MINSIZE static exr_status default_cmyk(const exr_control *control,int forward_only,exr_icc **out,exr_error *e) {
   unsigned char *raw;exr_status status;*out=NULL;
+#if !defined(EXR_WEB_PROFILE) || defined(__EMSCRIPTEN_PTHREADS__)
+  if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
+  idle_slot *slots=idle_cmyk[forward_only!=0];
+  if((*out=slot_swap(slots,NULL)) || (*out=slot_swap(slots+1,NULL))) return EXR_OK;
+#endif
   status=default_profile_bytes(control,&raw,e);if(status!=EXR_OK) return status;
   status=open_profile(raw,EXR_DEFAULT_CMYK_PROFILE_SIZE,4,control,!forward_only,forward_only,forward_only ? 0 : 15,out,e);if(raw!=bundled) free(raw);
   if(status==EXR_OK && !*out) return exr_fail(e,EXR_FORMAT,"Bundled CMYK profile could not be opened");
   /* Raster loops already poll their active control, without retaining a callback
      to a completed PDF operation in the cached transform. */
-  if(*out) memset(&(*out)->control,0,sizeof((*out)->control));
+  if(*out) { memset(&(*out)->control,0,sizeof((*out)->control));(*out)->builtin=1; }
+#if !defined(EXR_WEB_PROFILE) || defined(__EMSCRIPTEN_PTHREADS__)
+  static idle_flag registered;
+  if(*out && !flag_set(&registered)) atexit(release_idle);
+#endif
   return status;
 }
 EXR_WEB_MINSIZE exr_status exr_icc_default_cmyk(const exr_control *control,exr_icc **out,exr_error *e) {

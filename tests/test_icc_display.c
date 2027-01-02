@@ -112,6 +112,32 @@ int main(void) {
   }
   exr_icc_free(display);
   exr_icc_free(full);
+  /* A released context may serve the next caller. Simultaneous owners
+     still get separate ones, and a cancelled request gets none. */
+  for(unsigned round=0;round<3;round++) {
+    exr_icc *held[6]={0};
+    const double ink[4]={.15,.8,.35,.2},paper[3]={.9,.4,.1};
+    double first[2][3],rgb[3],inverse[2][4];
+    exr_control stop={cancel_now,NULL};
+    for(unsigned i=0;i<6;i++) {
+      exr_status (*create)(const exr_control *,exr_icc **,exr_error *)=i%2 ? exr_icc_default_cmyk_forward : exr_icc_default_cmyk;
+      CHECK(create(&stop,&held[i],&error)==EXR_CANCELLED && !held[i]);
+      memset(&error,0,sizeof(error));
+      CHECK(create(NULL,&held[i],&error)==EXR_OK && held[i]);
+      for(unsigned j=0;j<i;j++) CHECK(held[j]!=held[i]);
+      for(unsigned intent=0;intent<2;intent++) {
+        CHECK(exr_icc_rgb_intent(held[i],ink,rgb,intent,&error)==EXR_OK);
+        if(!i) memcpy(first[intent],rgb,sizeof(rgb));
+        else CHECK(!memcmp(first[intent],rgb,sizeof(rgb)));
+      }
+      if(i%2==0) {
+        exr_device_cmyk_from_rgb(held[i],paper,inverse[i!=0]);
+        CHECK(!memcmp(inverse[0],inverse[i!=0],sizeof(inverse[0])));
+        CHECK(exr_icc_deferred_status(held[i],&error)==EXR_OK);
+      }
+    }
+    for(unsigned i=0;i<6;i++) exr_icc_free(held[(i+round)%6]);
+  }
 #ifdef EXR_ENABLE_ICC
   CHECK(linked_output_curves()==0);
   {
