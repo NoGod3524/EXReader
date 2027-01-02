@@ -181,6 +181,71 @@ static void masked_nearest_sample(const exr_vector_texture *texture,double u,dou
   const exr_bitmap *b=&texture->bitmap;
   masked_nearest_at(texture,image_texel(u,b->width),image_texel(v,b->height),out,shape,flags);
 }
+/* Bound the columns of a row whose four taps can touch the image, [0] to
+   [1], and those whose taps are all inside it, [2] to [3]. Each coordinate
+   is monotone in x. The margin exceeds its rounding error and one pixel
+   of slack covers the quotients. Leave extreme values to the checks. */
+static void image_columns(const double inv[8],int x0,int x1,int y,int out[4]) {
+  double first=x0,last=x1,from=x0,to=x1;
+  out[0]=x0;out[1]=x1;out[2]=out[3]=x0;
+  for(unsigned k=0;k<2;k++) {
+    double slope=inv[k],a=inv[k+2]*(y+inv[7]+.25)+inv[k+4],b=inv[k+2]*(y+inv[7]+.75)+inv[k+4];
+    double reach=fabs(slope)*(fmax(fabs(x0+inv[6]),fabs(x1+inv[6]))+1)+fabs(inv[k+2])*(fabs(y+inv[7])+1)+fabs(inv[k+4]);
+    if(!(reach<1e9)) return;
+    double margin=1e-9+16*DBL_EPSILON*reach,low=fmin(a,b),high=fmax(a,b);
+    if(!slope) {
+      if(high< -margin || low>1+margin) last=first;
+      if(low<margin || high>1-margin) to=from;
+      continue;
+    }
+    double enter=slope>0 ? -margin-high : 1+margin-low,leave=slope>0 ? 1+margin-low : -margin-high;
+    first=fmax(first,floor(enter/slope-inv[6]-.75)-1);last=fmin(last,ceil(leave/slope-inv[6]-.25)+2);
+    enter=slope>0 ? margin-low : 1-margin-high;leave=slope>0 ? 1-margin-high : margin-low;
+    from=fmax(from,ceil(enter/slope-inv[6]-.25)+1);to=fmin(to,floor(leave/slope-inv[6]-.75)-1);
+  }
+  out[1]=x0;
+  if(first<last) { out[0]=(int)first;out[1]=(int)last; }
+  if(from<to) { out[2]=(int)from;out[3]=(int)to; }
+}
+#if (defined(__SSE2__) || defined(_M_X64)) && !defined(__wasm__) && !defined(EXR_PROFILE_IMAGE)
+#define EXR_SKEWED_IMAGE 1
+/* Average four bilinear taps in single precision. The result is within
+   2e-4 of the double formula, so a channel is settled when it stays clear
+   of a rounding boundary. An alpha of exactly 255 excludes translucent
+   texels. Returns 0 to leave the pixel to the ordinary sampler. */
+static inline int skewed_pixel(const exr_bitmap *b,const double pos[4][2],unsigned char *dst) {
+  const __m128i zero=_mm_setzero_si128();
+  __m128 sum=_mm_setzero_ps();
+  for(unsigned i=0;i<4;i++) {
+    double px=pos[i][0],py=pos[i][1];
+    px=px<=0 ? 0 : px>b->width-1. ? b->width-1. : px;
+    py=py<=0 ? 0 : py>b->height-1. ? b->height-1. : py;
+    unsigned x=(unsigned)px,y=(unsigned)py;
+    size_t right=x+1<b->width ? 4 : 0,down=y+1<b->height ? b->stride : 0;
+    const unsigned char *p=b->pixels+(size_t)y*b->stride+4*(size_t)x;
+    int texel[4];
+    memcpy(texel,p,4);memcpy(texel+1,p+right,4);memcpy(texel+2,p+down,4);memcpy(texel+3,p+down+right,4);
+    __m128i all=_mm_loadu_si128((const __m128i *)texel);
+    __m128i lo=_mm_unpacklo_epi8(all,zero),hi=_mm_unpackhi_epi8(all,zero);
+    __m128 a=_mm_cvtepi32_ps(_mm_unpacklo_epi16(lo,zero)),c=_mm_cvtepi32_ps(_mm_unpackhi_epi16(lo,zero));
+    __m128 d=_mm_cvtepi32_ps(_mm_unpacklo_epi16(hi,zero)),e=_mm_cvtepi32_ps(_mm_unpackhi_epi16(hi,zero));
+    __m128 wx=_mm_set1_ps((float)(px-x)),wy=_mm_set1_ps((float)(py-y));
+    a=_mm_add_ps(a,_mm_mul_ps(_mm_sub_ps(c,a),wx));
+    d=_mm_add_ps(d,_mm_mul_ps(_mm_sub_ps(e,d),wx));
+    sum=_mm_add_ps(sum,_mm_add_ps(a,_mm_mul_ps(_mm_sub_ps(d,a),wy)));
+  }
+  __m128 value=_mm_add_ps(_mm_mul_ps(sum,_mm_set1_ps(.25f)),_mm_set1_ps(.5f));
+  __m128i whole=_mm_cvttps_epi32(value);
+  __m128 rest=_mm_sub_ps(value,_mm_cvtepi32_ps(whole));
+  __m128 settled=_mm_and_ps(_mm_cmpgt_ps(rest,_mm_set1_ps(.001f)),_mm_cmplt_ps(rest,_mm_set1_ps(.999f)));
+  settled=_mm_and_ps(settled,_mm_cmpge_ps(value,_mm_setr_ps(0,0,0,255.5f)));
+  if(_mm_movemask_ps(settled)!=15) return 0;
+  whole=_mm_packs_epi32(whole,whole);
+  int rgba=_mm_cvtsi128_si32(_mm_packus_epi16(whole,whole));
+  memcpy(dst,&rgba,4);
+  return 1;
+}
+#endif
 /* Sample sums produce finite, nonnegative channel values bounded by 255.
    Truncation after +.5 is the same rounding as floor, including saturation. */
 static uint32_t image_byte(double value) {
@@ -1562,9 +1627,20 @@ EXR_WEB_MINSIZE exr_status exr_vector_texture_blend_inks(exr_bitmap *target,cons
     }
 #endif
     const unsigned char *mask_row=exr_clip_row(clip,(size_t)y);
-    for(x=x0;x<x1;x++) {
+    int columns[4];
+    image_columns(inv,x0,x1,y,columns);
+    for(x=columns[0];x<columns[1];x++) {
       double sums[5]={0},shape_sum=0; unsigned sx,sy,k,coverage=mask_row ? mask_row[x] : 255; uint32_t color=0;
       if(!coverage) continue;
+#ifdef EXR_SKEWED_IMAGE
+      if(skewed && coverage==255 && x>=columns[2] && x<columns[3]) {
+        double px=x+inv[6]+.25,py=y+inv[7]+.25,w=source->bitmap.width,h=source->bitmap.height;
+        double u=(inv[0]*px+inv[2]*py+inv[4])*w-.5,v=(inv[1]*px+inv[3]*py+inv[5])*h-.5;
+        double ux=.5*inv[0]*w,uy=.5*inv[2]*w,vx=.5*inv[1]*h,vy=.5*inv[3]*h;
+        const double pos[4][2]={{u,v},{u+ux,v+vx},{u+uy,v+vy},{u+ux+uy,v+vx+vy}};
+        if(skewed_pixel(&source->bitmap,pos,target->pixels+(size_t)y*target->stride+4*(size_t)x)) continue;
+      }
+#endif
 #if defined(EXR_PROFILE_IMAGE) && EXR_PROFILE_IMAGE == 1
       image_profile.active=(image_profile.pixels++ % 256)==0;
       image_profile.sampled+=image_profile.active;

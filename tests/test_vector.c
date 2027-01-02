@@ -1148,7 +1148,59 @@ static void magnified_nearest_equivalence(void) {
     CHECK(u.used==v.used && u.used>0 && !memcmp(a,b,sizeof(a)));
     u.limit=u.used-1;u.used=0;
     CHECK(exr_vector_texture_paint(&dst,&image,m,opacity,NULL,&u,NULL,&error)==EXR_LIMIT);
+    if(kind<2) continue;
+    /* An opaque mask on the mask requires the general sampler. Flat
+       backdrops and runs of equal partial coverage may reuse a pixel. */
+    unsigned char solid[4]={255,255,255,255};
+    exr_vector_texture unit={.bitmap={1,1,4,solid,4}};
+    for(size_t i=0;i<sizeof(a);i++)
+      a[i]=b[i]=(unsigned char)(trial&16 ? (i%D%4==3 ? 255 : 90) : trial&1 ? 0 : 31*(i/24));
+    for(unsigned i=0;i<W*H;i++) white[i]=(unsigned char)(i%W<4 ? 0 : i/W%3 ? i%W/9*80+15 : 255);
+    OK(exr_vector_texture_paint(&dst,&image,m,1,&clip,NULL,NULL,&error));
+    mask.mask=&unit;mask.mask_mode=2;
+    OK(exr_vector_texture_paint(&ref,&image,m,1,&clip,NULL,NULL,&error));
+    mask.mask=NULL;memset(white,255,sizeof(white));
+    CHECK(!memcmp(a,b,sizeof(a)));
   }
+}
+/* An opaque one-pixel mask leaves every sample unchanged but requires the
+   general sampler. Cover rotation, skew, slivers, images that cross or
+   miss the target, and sources with and without translucent texels. */
+static void skewed_image_equivalence(void) {
+  enum { W=61,H=47,D=4*W+3,TW=9,TH=7,S=4*TW+2 };
+  static unsigned char a[D*H],b[D*H],before[D*H],cover[W*H];
+  unsigned char input[S*TH],white[4]={255,255,255,255};
+  exr_bitmap dst={W,H,D,a,4},ref={W,H,D,b,4},clip={W,H,W,cover,1};
+  exr_vector_texture unit={.bitmap={1,1,4,white,4}},image={.bitmap={TW,TH,S,input,4},.interpolate=1},masked;
+  uint32_t seed=2463534242u;unsigned painted=0;
+#define NEXT() (seed^=seed<<13,seed^=seed>>17,seed^=seed<<5,seed)
+  for(unsigned trial=0;trial<1200;trial++) {
+    unsigned kind=trial%6;
+    image.bitmap.width=trial%11==3 ? 1 : TW;image.bitmap.height=trial%11==5 ? 1 : TH;
+    for(unsigned i=0;i<sizeof(input);i++) input[i]=(unsigned char)(kind==2 ? 90+i%4 : kind==3 ? i/4*3 : NEXT()>>9);
+    for(unsigned y=0;y<TH;y++) for(unsigned x=0;x<TW;x++)
+      if(kind!=4 || (x+y)%5) input[y*S+4*x+3]=(unsigned char)(kind==5 && x==4 ? 254 : 255);
+    for(unsigned i=0;i<sizeof(a);i++) a[i]=b[i]=(unsigned char)(i%D%4==3 && trial%3 ? 255 : 7*i+trial);
+    for(unsigned i=0;i<W*H;i++) cover[i]=(unsigned char)(i%W<7 ? 0 : i%W<20 ? 30*(i/W%8) : 255);
+    double m[6];
+    for(unsigned k=0;k<4;k++) m[k]=(double)(NEXT()%2001)/1000-1;
+    double size=trial%7==1 ? 400 : trial%7==2 ? 5 : 60;
+    for(unsigned k=0;k<4;k++) m[k]*=size;
+    if(trial%13==0) m[0]=0;
+    if(trial%17==0) m[2]=m[0]*1.001,m[3]=m[1]*1.0005;
+    /* Place the centre in or just outside the target. */
+    m[4]=(double)(NEXT()%770)/10-8-(m[0]+m[2])/2;m[5]=(double)(NEXT()%630)/10-8-(m[1]+m[3])/2;
+    if(!(fabs(m[0]*m[3]-m[1]*m[2])>1e-6)) continue;
+    masked=image;masked.mask=&unit;masked.mask_mode=2;
+    const exr_bitmap *use=trial&1 ? &clip : NULL;
+    memcpy(before,a,sizeof(a));
+    OK(exr_vector_texture_paint(&dst,&image,m,1,use,NULL,NULL,&error));
+    OK(exr_vector_texture_paint(&ref,&masked,m,1,use,NULL,NULL,&error));
+    CHECK(!memcmp(a,b,sizeof(a)));
+    painted+=memcmp(before,a,sizeof(a))!=0;
+  }
+#undef NEXT
+  CHECK(painted>1000);
 }
 static void nearest_stencil_equivalence(void) {
   unsigned char white[4]={255,255,255,255};
@@ -1743,7 +1795,7 @@ int main(void) {
     CHECK(!exr_vector_rectangle_bounds(&line,box));
   }
   magnified_ink_equivalence();
-  magnified_nearest_equivalence();nearest_stencil_equivalence();small_path_equivalence();small_fill_tiny_equivalence();four_crossings();
+  magnified_nearest_equivalence();skewed_image_equivalence();nearest_stencil_equivalence();small_path_equivalence();small_fill_tiny_equivalence();four_crossings();
   small_fill_five_edge_rect_equivalence();
   prepared_crossings_equivalence();
   softlight_fast_equivalence();span_state_equivalence();diagonal_group_budget();diagonal_groups();
