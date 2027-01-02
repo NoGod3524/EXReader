@@ -195,25 +195,29 @@ static int count_polls(void *context) {
    A third canvas must preserve it. Compare every pixel, including edge AA. */
 static void repeated_groups(const char *dir) {
   const char *names[]={"native-mesh4-1-normal","native-mesh7-1-screen","mixed-rgb-inherit"};
-  for(unsigned i=0;i<3;i++) {
+  /* At 320 pixels a constant mesh also has long flat runs on both sides of
+     its diagonal. */
+  for(unsigned i=0;i<6;i++) {
+    const double scale=i<3 ? 2.5 : 20;
+    const unsigned side=i<3 ? 40 : 320;
     exr_fixed_document *doc=NULL;
     exr_fixed_render_options options={0};
     exr_bitmap first={0},controlled={0},last={0};
     unsigned polls=0;
     char path[4096];
-    snprintf(path,sizeof(path),"%s/pdf-color/%s.pdf",dir,names[i]);
+    snprintf(path,sizeof(path),"%s/pdf-color/%s.pdf",dir,names[i%3]);
     OK(exr_fixed_open(path,NULL,&doc,&error));
     options.channels=4;options.background=0xffffffff;
-    OK(exr_fixed_render(doc,0,2.5,&options,&first,&error));
+    OK(exr_fixed_render(doc,0,scale,&options,&first,&error));
     options.control.cancelled=count_polls;options.control.context=&polls;
-    OK(exr_fixed_render(doc,0,2.5,&options,&controlled,&error));
+    OK(exr_fixed_render(doc,0,scale,&options,&controlled,&error));
     CHECK(polls>0);
-    last=render(doc,2.5,options.background);
-    CHECK(first.width==40 && first.height==40 && controlled.width==40 && controlled.height==40);
-    CHECK(last.width==40 && last.height==40);
-    for(unsigned y=0;y<40;y++) {
-      CHECK(!memcmp(pixel(&first,0,y),pixel(&controlled,0,y),40*4));
-      CHECK(!memcmp(pixel(&first,0,y),pixel(&last,0,y),40*4));
+    last=render(doc,scale,options.background);
+    CHECK(first.width==side && first.height==side && controlled.width==side && controlled.height==side);
+    CHECK(last.width==side && last.height==side);
+    for(unsigned y=0;y<side;y++) {
+      CHECK(!memcmp(pixel(&first,0,y),pixel(&controlled,0,y),side*4));
+      CHECK(!memcmp(pixel(&first,0,y),pixel(&last,0,y),side*4));
     }
     exr_bitmap_free(&first);exr_bitmap_free(&controlled);exr_bitmap_free(&last);
   }

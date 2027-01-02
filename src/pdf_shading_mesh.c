@@ -5,6 +5,9 @@
 #include "pdf_internal.h"
 #include "pdf_function_internal.h"
 #include "vector_internal.h"
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 #define MESH_MAX_VERTICES 65536
 #define MESH_MAX_SIDE 1024
@@ -128,10 +131,166 @@ EXR_WEB_MINSIZE static void mesh_values(const mesh_vertex *a,const mesh_vertex *
   for(unsigned k=0;k<n;k++) out[k]=w0*a->rgb[k]+w1*b->rgb[k]+w2*c->rgb[k];
 }
 
-static exr_status mesh_triangle(exr_bitmap *bitmap,
-  const mesh_vertex *a,const mesh_vertex *b,const mesh_vertex *c,mesh_painter *p) {
-  mesh_point pa=mesh_project(p,bitmap,a->x,a->y),pb=mesh_project(p,bitmap,b->x,b->y);
-  mesh_point pc=mesh_project(p,bitmap,c->x,c->y);
+/* Opaque affine runs in 8.24 fixed point. Every value stays in [-.001,1.001]
+   and every |step| is at most .45 per texel. The start and the truncated
+   steps lose less than one unit each, so restarting every MESH_RUN texels
+   bounds the error by MESH_EDGE. The steps are shared by all rows of a
+   triangle or patch. */
+#define MESH_RUN 64
+#define MESH_EDGE (MESH_RUN+4)
+#define MESH_UNIT (255.*16777216.)
+typedef struct {
+  double delta[3];
+#if defined(__SSE2__) || defined(_M_X64)
+  __m128i lanes[3],next[3],rg,blue;
+#else
+  uint64_t rg;uint32_t blue;
+#endif
+} mesh_step;
+static void mesh_step_init(mesh_step *s,const double delta[3]) {
+  uint32_t step[3];
+  for(unsigned k=0;k<3;k++) { s->delta[k]=delta[k];step[k]=(uint32_t)(int32_t)(delta[k]*MESH_UNIT); }
+#if defined(__SSE2__) || defined(_M_X64)
+  for(unsigned k=0;k<3;k++) {
+    s->lanes[k]=_mm_set_epi32((int)(3*step[k]),(int)(2*step[k]),(int)step[k],0);
+    s->next[k]=_mm_set1_epi32((int)(4*step[k]));
+  }
+  s->rg=_mm_set_epi32(0,(int)step[1],0,(int)step[0]);s->blue=_mm_cvtsi32_si128((int)step[2]);
+#else
+  /* Without vectors advance the first two channels together. */
+  s->rg=(uint64_t)(int64_t)(int32_t)step[0]+((uint64_t)step[1]<<32);s->blue=step[2];
+#endif
+}
+#if defined(__SSE2__) || defined(_M_X64)
+/* Pack four texels and collect the lanes next to a rounding boundary. */
+static inline __m128i mesh_four(const __m128i value[3],__m128i *tie) {
+  const __m128i margin=_mm_set1_epi32(MESH_EDGE),low=_mm_set1_epi32(0xffffff),limit=_mm_set1_epi32(2*MESH_EDGE+1);
+  for(unsigned k=0;k<3;k++)
+    *tie=_mm_or_si128(*tie,_mm_cmplt_epi32(_mm_and_si128(_mm_add_epi32(value[k],margin),low),limit));
+  __m128i rg=_mm_or_si128(_mm_srli_epi32(value[0],24),_mm_and_si128(_mm_srli_epi32(value[1],16),_mm_set1_epi32(0xff00)));
+  __m128i ba=_mm_or_si128(_mm_and_si128(_mm_srli_epi32(value[2],8),_mm_set1_epi32(0xff0000)),_mm_set1_epi32((int)0xff000000u));
+  return _mm_or_si128(rg,ba);
+}
+#endif
+/* Return 0 if a texel is within MESH_EDGE of a rounding boundary. The
+   caller then repaints the complete run in double. */
+static inline int mesh_run(unsigned char *dst,int count,const double v[3],const mesh_step *s) {
+#if defined(__SSE2__) || defined(_M_X64)
+  /* Conversions are signed. Shift the range down by 2^31 and back. */
+  const __m128d unit=_mm_set1_pd(MESH_UNIT),bias=_mm_set1_pd(.5*16777216.-2147483648.);
+  const __m128i sign=_mm_set1_epi32((int)0x80000000u);
+  __m128i tie=_mm_setzero_si128();
+#endif
+  for(int x=0;x<count;x+=MESH_RUN) {
+    int n=count-x<MESH_RUN ? count-x : MESH_RUN;
+#if defined(__SSE2__) || defined(_M_X64)
+    __m128d rg=_mm_loadu_pd(v),b=_mm_load_sd(v+2);
+    if(x) {
+      __m128d offset=_mm_set1_pd(x);
+      rg=_mm_add_pd(rg,_mm_mul_pd(offset,_mm_loadu_pd(s->delta)));
+      b=_mm_add_sd(b,_mm_mul_sd(offset,_mm_load_sd(s->delta+2)));
+    }
+    __m128i two=_mm_xor_si128(_mm_cvttpd_epi32(_mm_add_pd(_mm_mul_pd(rg,unit),bias)),sign);
+    __m128i third=_mm_xor_si128(_mm_cvttpd_epi32(_mm_add_sd(_mm_mul_sd(b,unit),bias)),sign);
+    __m128i value[3]={_mm_add_epi32(_mm_shuffle_epi32(two,0),s->lanes[0]),
+      _mm_add_epi32(_mm_shuffle_epi32(two,0x55),s->lanes[1]),_mm_add_epi32(_mm_shuffle_epi32(third,0),s->lanes[2])};
+    if(n<4) {
+      __m128i edge=_mm_setzero_si128(),rgba=mesh_four(value,&edge);
+      if(_mm_movemask_ps(_mm_castsi128_ps(edge))&((1<<n)-1)) return 0;
+      if(n&2) { _mm_storel_epi64((__m128i *)dst,rgba);rgba=_mm_srli_si128(rgba,8); }
+      if(n&1) { int last=_mm_cvtsi128_si32(rgba);memcpy(dst+4*(n&2),&last,4); }
+      break;
+    }
+    /* The last group ends with the run and may overlap the one before. */
+    __m128i offset=_mm_set1_epi32(n-4);
+    two=_mm_add_epi32(_mm_shuffle_epi32(two,0x50),_mm_mul_epu32(s->rg,offset));
+    third=_mm_add_epi32(third,_mm_mul_epu32(s->blue,offset));
+    __m128i end[3]={_mm_add_epi32(_mm_shuffle_epi32(two,0),s->lanes[0]),
+      _mm_add_epi32(_mm_shuffle_epi32(two,0xaa),s->lanes[1]),_mm_add_epi32(_mm_shuffle_epi32(third,0),s->lanes[2])};
+    _mm_storeu_si128((__m128i *)(dst+4*(n-4)),mesh_four(end,&tie));
+    for(int i=0;i<n-4;i+=4) {
+      _mm_storeu_si128((__m128i *)(dst+4*i),mesh_four(value,&tie));
+      for(unsigned k=0;k<3;k++) value[k]=_mm_add_epi32(value[k],s->next[k]);
+    }
+    if(_mm_movemask_epi8(tie)) return 0;
+    dst+=4*n;
+#else
+    uint32_t at[3];
+    for(unsigned k=0;k<3;k++) at[k]=(uint32_t)((v[k]+x*s->delta[k])*MESH_UNIT+.5*16777216.);
+    uint64_t rg=at[0]|((uint64_t)at[1]<<32);
+    const uint64_t spread=MESH_EDGE*UINT64_C(0x100000001);
+    for(;n>0;n--,dst+=4,rg+=s->rg,at[2]+=s->blue) {
+      if((((rg+spread)^(rg-spread))&UINT64_C(0xff000000ff000000)) ||
+         ((at[2]+MESH_EDGE)&0xffffffu)<=2*MESH_EDGE) return 0;
+      dst[0]=(unsigned char)(rg>>24);dst[1]=(unsigned char)(rg>>56);
+      dst[2]=(unsigned char)(at[2]>>24);dst[3]=255;
+    }
+#endif
+  }
+  return 1;
+}
+/* Recheck a span with the three oriented sides and inclusive endpoints. */
+EXR_WEB_MINSIZE static void mesh_span(mesh_point a,mesh_point b,mesh_point c,double area,double y,
+                                      double lo,double hi,int x0,int x1,int *first,int *last) {
+  int l=lo>x0 ? (int)floor(lo) : x0,r=hi<x1 ? (int)ceil(hi) : x1;
+  while(l<r && !mesh_inside(a,b,c,l+.5,y,area)) l++;
+  while(l<r && !mesh_inside(a,b,c,r-.5,y,area)) r--;
+  *first=l;*last=r;
+}
+/* Curved patches produce many triangles only a few texels wide. Share the
+   edge slopes and colour gradients between the rows of a triangle. The caller
+   ensures an interior triangle (see below) of area >= 16 with coordinates
+   <= 1024, where the gradients reproduce the weighted sum to within a tenth
+   of a fixed-point unit. */
+static exr_status mesh_ramp(exr_bitmap *bitmap,const mesh_vertex *a,const mesh_vertex *b,const mesh_vertex *c,
+  mesh_point pa,mesh_point pb,mesh_point pc,double area,const double delta[4],int x0,int x1,mesh_painter *p) {
+  const unsigned n=p->components;
+  const int poll=p->control && p->control->cancelled;
+  double base[3],dx[3],dy[3];
+  for(unsigned k=0;k<3;k++) {
+    unsigned i=n==3 ? k : 0;
+    dx[k]=delta[i];
+    dy[k]=((pc.x-pb.x)*a->rgb[i]+(pa.x-pc.x)*b->rgb[i]+(pb.x-pa.x)*c->rgb[i])/area;
+    base[k]=a->rgb[i];
+  }
+  mesh_step step;
+  mesh_step_init(&step,dx);
+  mesh_point top=pa,mid=pb,low=pc,swap;
+  if(mid.y<top.y) { swap=top;top=mid;mid=swap; }
+  if(low.y<mid.y) { swap=mid;mid=low;low=swap; }
+  if(mid.y<top.y) { swap=top;top=mid;mid=swap; }
+  double side=(low.x-top.x)/(low.y-top.y),slope=mid.y>top.y ? (mid.x-top.x)/(mid.y-top.y) : 0;
+  mesh_point from=top;
+  /* No vertex is within 1/1024 of a scanline, so these casts pick the
+     first texel centre below each vertex and two edges cross every row. */
+  int y=(int)(top.y+.5),turn=(int)(mid.y+.5),end=(int)(low.y+.5);
+  for(;y<end;y++) {
+    double py=y+.5;
+    int first,last;
+    if(poll && exr_control_cancel(p->control,p->error)!=EXR_OK) return EXR_CANCELLED;
+    if(y==turn) { from=mid;slope=(low.x-mid.x)/(low.y-mid.y); }
+    double lo=top.x+(py-top.y)*side,hi=from.x+(py-from.y)*slope;
+    if(lo>hi) { double other=lo;lo=hi;hi=other; }
+    first=(int)(lo+.5);last=(int)(hi+.5);
+    if(fabs(lo-first)>.5-1./1024 || fabs(hi-last)>.5-1./1024)
+      mesh_span(pa,pb,pc,area,py,lo,hi,x0,x1,&first,&last);
+    if(first>=last) continue;
+    unsigned char *dst=bitmap->pixels+(size_t)y*bitmap->stride+4*(size_t)first;
+    double v[4];
+    for(unsigned k=0;k<3;k++) v[k]=base[k]+(first+.5-pa.x)*dx[k]+(py-pa.y)*dy[k];
+    if(mesh_run(dst,last-first,v,&step)) continue;
+    mesh_values(a,b,c,pa,pb,pc,area,first+.5,py,n,v);
+    for(;first<last;first++,dst+=4) {
+      for(unsigned k=0;k<3;k++) dst[k]=mesh_byte(v[n==3 ? k : 0]);
+      dst[3]=255;
+      for(unsigned k=0;k<n;k++) v[k]+=delta[k];
+    }
+  }
+  return EXR_OK;
+}
+
+static exr_status mesh_triangle(exr_bitmap *bitmap,const mesh_vertex *a,const mesh_vertex *b,const mesh_vertex *c,
+  mesh_point pa,mesh_point pb,mesh_point pc,mesh_painter *p) {
   double area=mesh_side(pb,pc,pa.x,pa.y),delta[4]={0};
   unsigned n=p->components;
   int direct=!p->function && (p->device==EXR_PDF_DEVICE_RGB || p->device==EXR_PDF_DEVICE_GRAY);
@@ -150,6 +309,16 @@ static exr_status mesh_triangle(exr_bitmap *bitmap,
     if(fabs(a->rgb[k])>1 || fabs(b->rgb[k])>1 || fabs(c->rgb[k])>1) { direct=0;break; }
     delta[k]=((pb.y-pc.y)*a->rgb[k]+(pc.y-pa.y)*b->rgb[k]+(pa.y-pb.y)*c->rgb[k])/area;
   }
+  int ramp=direct && !p->solid && interior && fabs(area)>=16;
+  for(unsigned k=0;k<n && ramp;k++)
+    ramp=a->rgb[k]>=0 && b->rgb[k]>=0 && c->rgb[k]>=0 && fabs(delta[k])<=.45;
+  /* The bounding box is at most 1024 x 1024. Charge it in one step. */
+  if(ramp && exr_vector_work_fits(p->work,(size_t)(x1-x0)*(y1-y0)*p->cost)) {
+    exr_vector_work(p->work,(size_t)(x1-x0)*(y1-y0)*p->cost);
+    return mesh_ramp(bitmap,a,b,c,pa,pb,pc,area,delta,x0,x1,p);
+  }
+  mesh_step step;
+  int stepped=0;
   for(int y=y0;y<y1;y++) {
     double py=y+.5,lo=x1,hi=x0;
     int first,last;
@@ -165,12 +334,8 @@ static exr_status mesh_triangle(exr_bitmap *bitmap,
        coordinates <= 1024. Recheck ties and clipped or thin triangles
        with the original three oriented sides and inclusive endpoints. */
     if(interior) { first=(int)(lo+.5);last=(int)(hi+.5); }
-    if(!interior || fabs(lo-first)>.5-1./1024 || fabs(hi-last)>.5-1./1024) {
-      first=lo>x0 ? (int)floor(lo) : x0;
-      last=hi<x1 ? (int)ceil(hi) : x1;
-      while(first<last && !mesh_inside(pa,pb,pc,first+.5,py,area)) first++;
-      while(first<last && !mesh_inside(pa,pb,pc,last-.5,py,area)) last--;
-    }
+    if(!interior || fabs(lo-first)>.5-1./1024 || fabs(hi-last)>.5-1./1024)
+      mesh_span(pa,pb,pc,area,py,lo,hi,x0,x1,&first,&last);
     if(first>=last) continue;
     unsigned char *row=bitmap->pixels+(size_t)y*bitmap->stride;
     if(p->solid) { memset(row+first,255,(size_t)(last-first));continue; }
@@ -186,30 +351,9 @@ static exr_status mesh_triangle(exr_bitmap *bitmap,
         unit=v[k]>=-.001 && v[k]<=1.001 && end>=-.001 && end<=1.001;
       }
       if(unit) {
-        /* Interpolate long runs in 8.24 fixed point. The first two channels
-           advance together: the endpoint test keeps each result in
-           range. A truncated step loses less than one unit per add.
-           Repaint the complete run in the original order on any tie. */
-        if(last-first>=24) {
-          uint32_t start[3];int32_t step[3];
-          for(unsigned k=0;k<3;k++) {
-            start[k]=(uint32_t)((v[k]*255+.5)*16777216.);
-            step[k]=(int32_t)(delta[k]*(255.*16777216.));
-          }
-          uint64_t rg=start[0]|((uint64_t)start[1]<<32);
-          uint64_t drg=(uint64_t)(int64_t)step[0]+((uint64_t)step[1]<<32);
-          uint32_t blue=start[2],edge=(uint32_t)(last-first)+4;
-          uint64_t spread=edge*UINT64_C(0x100000001);
-          int x=first;
-          for(;x<last;x++,rg+=drg,blue+=(uint32_t)step[2]) {
-            if((((rg+spread)^(rg-spread))&UINT64_C(0xff000000ff000000)) ||
-               ((blue+edge)&0xffffffu)<=2*edge) break;
-            unsigned char *dst=row+4*x;
-            dst[0]=(unsigned char)(rg>>24);dst[1]=(unsigned char)(rg>>56);
-            dst[2]=(unsigned char)(blue>>24);dst[3]=255;
-          }
-          if(x==last) continue;
-        }
+        /* The endpoint test also bounds |delta| from eight texels up. */
+        if(!stepped) { mesh_step_init(&step,delta);stepped=1; }
+        if(mesh_run(row+4*first,last-first,v,&step)) continue;
         for(int x=first;x<last;x++) {
           unsigned char *dst=row+4*x;
           dst[0]=(unsigned char)(v[0]*255+.5);dst[1]=(unsigned char)(v[1]*255+.5);
@@ -266,22 +410,25 @@ EXR_WEB_MINSIZE static exr_status mesh_emit(mesh_painter *p,exr_bitmap *bitmap,c
     exr_bitmap image={1,1,4,rgba,4},inks={1,1,4,ink,4};
     return emit(context,&image,p->native_cmyk ? &inks : NULL,matrix,state,p->error);
   }
+  if(p->native_cmyk) {
+    /* The painter can sample the coverage itself. See exr_pdf_shading_fn. */
+    unsigned char pair[8];
+    memcpy(pair,ink,4);memcpy(pair+4,rgba,4);
+    exr_bitmap colors={2,1,8,pair,4};
+    return emit(context,bitmap,&colors,matrix,state,p->error);
+  }
   unsigned char *mask=bitmap->pixels;
   bitmap->stride=bitmap->width*4;bitmap->channels=4;
   bitmap->pixels=calloc(count,4);
-  if(p->native_cmyk) { p->inks=*bitmap;p->inks.pixels=calloc(count,4); }
-  if(!bitmap->pixels || (p->native_cmyk && !p->inks.pixels)) {
-    free(mask);return exr_fail(p->error,EXR_MEMORY,"PDF mesh colour allocation failed");
-  }
+  if(!bitmap->pixels) { free(mask);return exr_fail(p->error,EXR_MEMORY,"PDF mesh colour allocation failed"); }
   for(size_t y=0;y<bitmap->height;y++) {
     if(exr_control_cancel(p->control,p->error)!=EXR_OK) { free(mask);return EXR_CANCELLED; }
     for(size_t i=y*bitmap->width;i<(y+1)*bitmap->width;i++) if(mask[i]) {
       memcpy(bitmap->pixels+4*i,rgba,4);
-      if(p->inks.pixels) memcpy(p->inks.pixels+4*i,ink,4);
     }
   }
   free(mask);
-  return emit(context,bitmap,p->inks.pixels ? &p->inks : NULL,matrix,state,p->error);
+  return emit(context,bitmap,NULL,matrix,state,p->error);
 }
 
 EXR_WEB_MINSIZE static int mesh_number(exr_pdf_file *file,uint32_t id,double *out) {
@@ -320,15 +467,19 @@ EXR_WEB_MINSIZE static exr_status mesh_bitmap(mesh_painter *p,exr_bitmap *bitmap
     return exr_fail(p->error,EXR_LIMIT,"PDF mesh device transform exceeds budget");
   if(matrix[0]*matrix[3]==matrix[1]*matrix[2]) return EXR_OK;
   p->left=x0;p->top=y0;p->width=w;p->height=h;
-  /* A single, rectangular, affine CMYK patch has neither an interior
-     silhouette nor a seam. Sample its continuous colors at display density
-     with a 256-texel floor for the nonlinear device conversion. */
-  double sx=fmax(p->regular ? 256 : w/span*MESH_MAX_SIDE,hypot(matrix[0],matrix[1]));
-  double sy=fmax(p->regular ? 256 : h/span*MESH_MAX_SIDE,hypot(matrix[2],matrix[3]));
+  /* A single, rectangular, affine patch has neither an interior
+     silhouette nor a seam. Sample its continuous colors at display density,
+     with a 256-texel floor for the nonlinear CMYK conversion. Below that
+     size rounded RGB texels would no longer average out, and the clamped
+     half texel at the border would show. Keep the dense grid there. */
+  double sx=hypot(matrix[0],matrix[1]),sy=hypot(matrix[2],matrix[3]);
+  if(p->regular && p->device==EXR_PDF_DEVICE_CMYK) { sx=fmax(256,sx);sy=fmax(256,sy); }
+  else if(!p->regular || fmin(sx,sy)<256) { sx=fmax(w/span*MESH_MAX_SIDE,sx);sy=fmax(h/span*MESH_MAX_SIDE,sy); }
   bitmap->width=(unsigned)fmax(1,fmin(MESH_MAX_SIDE,ceil(sx)));
   bitmap->height=(unsigned)fmax(1,fmin(MESH_MAX_SIDE,ceil(sy)));
   p->ctm=ctm;
   p->solid=!s->varying && !p->function && p->device ? s->first : NULL;
+  if(p->regular && p->solid) bitmap->width=bitmap->height=1;
   bitmap->channels=p->solid ? 1 : 4;bitmap->stride=bitmap->width*bitmap->channels;
   bitmap->pixels=calloc(bitmap->height,bitmap->stride);
   if(!bitmap->pixels) return exr_fail(p->error,EXR_MEMORY,"PDF mesh shading bitmap allocation failed");
@@ -490,21 +641,24 @@ EXR_WEB_MINSIZE static unsigned mesh_steps(const mesh_patch *p,int tensor,const 
 }
 static exr_status mesh_patch_paint(exr_bitmap *bitmap,
                              const mesh_patch *p,int tensor,mesh_vertex *lattice,size_t *triangles,mesh_painter *paint) {
+  mesh_point projected[2][MESH_PATCH_SUBDIV+1];
   unsigned n=mesh_steps(p,tensor,paint,bitmap);
   if(2*n*n>MESH_MAX_TRIANGLES-*triangles) return exr_fail(paint->error,EXR_LIMIT,"PDF mesh triangle limit exceeded");
   *triangles+=2*n*n;
   for(unsigned iv=0;iv<=n;iv++) {
     mesh_vertex *row=lattice+(iv&1)*(n+1),*prev=lattice+((iv+1)&1)*(n+1);
+    mesh_point *at=projected[iv&1],*above=projected[(iv+1)&1];
     for(unsigned iu=0;iu<=n;iu++) {
       mesh_vertex *v=row+iu;
       double u=(double)iu/n,vv=(double)iv/n;
       mesh_patch_point(p,tensor,u,vv,&v->x,&v->y);
+      at[iu]=mesh_project(paint,bitmap,v->x,v->y);
       if(!paint->solid) mesh_patch_color(p,u,vv,v->rgb);
     }
     if(iv) for(unsigned iu=0;iu<n;iu++) {
       const mesh_vertex *a=prev+iu,*b=a+1,*c=row+iu,*d=c+1;
-      exr_status status=mesh_triangle(bitmap,a,b,c,paint);
-      if(status==EXR_OK) status=mesh_triangle(bitmap,b,d,c,paint);
+      exr_status status=mesh_triangle(bitmap,a,b,c,above[iu],above[iu+1],at[iu],paint);
+      if(status==EXR_OK) status=mesh_triangle(bitmap,b,d,c,above[iu+1],at[iu+1],at[iu],paint);
       if(status!=EXR_OK) return status;
     }
   }
@@ -542,15 +696,46 @@ EXR_WEB_MINSIZE static exr_status grid_samples(mesh_painter *p,const mesh_patch 
 EXR_WEB_MINSIZE static unsigned grid_start(unsigned i,unsigned length) {
   return (2*i*length+GRID_CELLS-1)/(2*GRID_CELLS);
 }
+/* Put the corner colours in texture order: (0,0), (0,1), (1,1), (1,0). */
+EXR_WEB_MINSIZE static void patch_corners(const mesh_painter *p,const mesh_patch *src,mesh_patch *out) {
+  for(unsigned j=0;j<4;j++) {
+    const mesh_vertex *v=src->p+j*3;
+    unsigned top=v->y<p->top+p->height*.5,left=v->x<p->left+p->width*.5;
+    out->c[left ? (top ? 0 : 1) : (top ? 3 : 2)]=src->c[j];
+  }
+}
+/* The same patch in RGB or gray needs no conversion. Its bilinear surface
+   is affine along every row, without the error of a triangulated twist. */
+static exr_status ramp_patch(mesh_painter *p,exr_bitmap *bitmap,const mesh_patch *src) {
+  mesh_patch patch={0};
+  patch_corners(p,src,&patch);
+  if(!exr_vector_work(p->work,p->cost*bitmap->width*bitmap->height))
+    return exr_fail(p->error,EXR_LIMIT,"PDF patch exceeds work budget");
+  for(unsigned y=0;y<bitmap->height;y++) {
+    if(exr_control_cancel(p->control,p->error)!=EXR_OK) return EXR_CANCELLED;
+    unsigned char *row=bitmap->pixels+(size_t)y*bitmap->stride;
+    double v=(y+.5)/bitmap->height,start[3],delta[3];
+    for(unsigned k=0;k<3;k++) {
+      unsigned i=p->components==3 ? k : 0;
+      double l=(1-v)*patch.c[0].rgb[i]+v*patch.c[1].rgb[i],r=(1-v)*patch.c[3].rgb[i]+v*patch.c[2].rgb[i];
+      delta[k]=(r-l)/bitmap->width;start[k]=l+.5*delta[k];
+    }
+    mesh_step step;
+    mesh_step_init(&step,delta);
+    if(mesh_run(row,(int)bitmap->width,start,&step)) continue;
+    for(unsigned x=0;x<bitmap->width;x++) {
+      double rgb[3];
+      for(unsigned k=0;k<3;k++) rgb[k]=start[k]+x*delta[k];
+      mesh_rgb(row+4*x,rgb);
+    }
+  }
+  return EXR_OK;
+}
 static exr_status grid_patch(mesh_painter *p,exr_bitmap *bitmap,const mesh_patch *src) {
   double samples[3][3*EXR_PDF_COLOR_BATCH],*a=samples[0],*b=samples[1],*m=samples[2];
   const double step=1./GRID_CELLS,dx=1./bitmap->width,dy=1./bitmap->height;
   mesh_patch patch={0};
-  for(unsigned j=0;j<4;j++) {
-    const mesh_vertex *v=src->p+j*3;
-    unsigned top=v->y<p->top+p->height*.5,left=v->x<p->left+p->width*.5;
-    patch.c[left ? (top ? 0 : 1) : (top ? 3 : 2)]=src->c[j];
-  }
+  patch_corners(p,src,&patch);
   if(!exr_vector_work(p->work,4*(size_t)bitmap->width*bitmap->height))
     return exr_fail(p->error,EXR_LIMIT,"PDF patch exceeds work budget");
   exr_status status=grid_samples(p,&patch,0,step,0,GRID_CELLS+1,a);
@@ -631,12 +816,14 @@ static exr_status mesh_shading_patches(const double ctm[6],int type,mesh_stream 
     if(++patches>MESH_MAX_PATCHES) return exr_fail(error,EXR_LIMIT,"PDF mesh patch limit exceeded");
   }
   if(!patches) return exr_fail(error,EXR_FORMAT,"Empty PDF mesh shading stream");
-  paint->regular=patches==1 && s->varying && !paint->function && !paint->native_cmyk &&
-      paint->device==EXR_PDF_DEVICE_CMYK && regular_patch(&prev,tensor);
+  /* A constant patch fills its rectangle with one colour or native ink. */
+  paint->regular=patches==1 && paint->device && !paint->function && !(s->varying && paint->native_cmyk) &&
+      regular_patch(&prev,tensor);
   status=mesh_bitmap(paint,&bitmap,s,ctm,minx,miny,maxx,maxy,matrix);
   if(status!=EXR_OK || !bitmap.pixels) { free(bitmap.pixels);return status; }
-  if(paint->regular && paint->batch) {
-    status=grid_patch(paint,&bitmap,&prev);
+  if(paint->regular && (paint->solid || paint->device!=EXR_PDF_DEVICE_CMYK || paint->batch)) {
+    if(paint->solid) bitmap.pixels[0]=255;
+    else status=paint->device==EXR_PDF_DEVICE_CMYK ? grid_patch(paint,&bitmap,&prev) : ramp_patch(paint,&bitmap,&prev);
     if(status==EXR_OK) status=mesh_emit(paint,&bitmap,matrix,state,emit,context);
     free(bitmap.pixels);return status;
   }
@@ -658,6 +845,10 @@ static exr_status mesh_shading_patches(const double ctm[6],int type,mesh_stream 
   }
   free(lattice);free(bitmap.pixels);
   return status;
+}
+EXR_WEB_MINSIZE static exr_status mesh_vertices(exr_bitmap *bitmap,const mesh_vertex *a,const mesh_vertex *b,const mesh_vertex *c,mesh_painter *p) {
+  return mesh_triangle(bitmap,a,b,c,mesh_project(p,bitmap,a->x,a->y),mesh_project(p,bitmap,b->x,b->y),
+                       mesh_project(p,bitmap,c->x,c->y),p);
 }
 exr_status exr_pdf_shading_mesh(exr_pdf_file *file,exr_pdf_file *resource_file,uint32_t resources,uint32_t value,int type,
                                 const double ctm[6],const exr_pdf_paint_state *state,exr_raster_work *work,
@@ -782,13 +973,13 @@ exr_status exr_pdf_shading_mesh(exr_pdf_file *file,exr_pdf_file *resource_file,u
           (void)mesh_bits(&stream,stream.flag);
           if(!mesh_read_vertex(&stream,&vc)) break;
           a=v;b=vb;c=vc;have_prev=1;
-          status=mesh_triangle(&bitmap,&a,&b,&c,&paint);if(status!=EXR_OK) goto done;
+          status=mesh_vertices(&bitmap,&a,&b,&c,&paint);if(status!=EXR_OK) goto done;
         } else if(have_prev && flag==1) {
           a=b;b=c;c=v;
-          status=mesh_triangle(&bitmap,&a,&b,&c,&paint);if(status!=EXR_OK) goto done;
+          status=mesh_vertices(&bitmap,&a,&b,&c,&paint);if(status!=EXR_OK) goto done;
         } else if(have_prev && flag==2) {
           /* PDF reference 4.6.3: flag 2 continues from the edge (va, vc). */
-          status=mesh_triangle(&bitmap,&a,&c,&v,&paint);if(status!=EXR_OK) goto done;
+          status=mesh_vertices(&bitmap,&a,&c,&v,&paint);if(status!=EXR_OK) goto done;
           b=c; c=v; /* va stays at the shared corner */
         } else { status=exr_fail(error,EXR_FORMAT,"Invalid PDF mesh shading edge flag"); goto done; }
       }
@@ -805,8 +996,8 @@ exr_status exr_pdf_shading_mesh(exr_pdf_file *file,exr_pdf_file *resource_file,u
       { size_t row,column,rows=count/vertices_per_row;
         for(row=0;row+1<rows;row++) for(column=0;column+1<vertices_per_row;column++) {
           size_t i0=row*vertices_per_row+column,i1=i0+1,i2=i0+vertices_per_row,i3=i2+1;
-          status=mesh_triangle(&bitmap,&points[i0],&points[i1],&points[i2],&paint);if(status!=EXR_OK) goto done;
-          status=mesh_triangle(&bitmap,&points[i1],&points[i3],&points[i2],&paint);if(status!=EXR_OK) goto done;
+          status=mesh_vertices(&bitmap,&points[i0],&points[i1],&points[i2],&paint);if(status!=EXR_OK) goto done;
+          status=mesh_vertices(&bitmap,&points[i1],&points[i3],&points[i2],&paint);if(status!=EXR_OK) goto done;
         }
       }
     }

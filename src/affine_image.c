@@ -978,9 +978,55 @@ static inline int opaque_rounded(unsigned char *dst,__m128 v) {
   memcpy(dst,&pixel,4);
   return 1;
 }
+/* An opaque pixel next to a rounding boundary. Smooth gradients reach exact
+   halves often. Repeat the products, sums and division of bilinear_sample
+   and axis_store in the same order, but keep them in registers. */
+static void opaque_exact(const unsigned char *rows[4],const image_tap yt[2],const image_tap t[2],unsigned char *dst) {
+  const __m128i zero=_mm_setzero_si128();
+  __m128d rg=_mm_setzero_pd(),ba=_mm_setzero_pd();
+  for(int j=0;j<2;j++) for(int i=0;i<2;i++) {
+    const double wx=t[i].fraction,wy=yt[j].fraction;
+    const double weights[4]={(1-wx)*(1-wy),wx*(1-wy),(1-wx)*wy,wx*wy};
+    const size_t first=(size_t)t[i].first*4,second=(size_t)t[i].second*4;
+    const unsigned char *p[4]={rows[2*j]+first,rows[2*j]+second,rows[2*j+1]+first,rows[2*j+1]+second};
+    __m128d red_green=_mm_setzero_pd(),blue_alpha=_mm_setzero_pd();
+    for(int k=0;k<4;k++) {
+      int texel;
+      memcpy(&texel,p[k],4);
+      __m128i c=_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(texel),zero),zero);
+      __m128d a=_mm_set_sd(255*weights[k]);
+      __m128d blue=_mm_mul_sd(_mm_cvtepi32_pd(_mm_unpackhi_epi64(c,c)),a);
+      red_green=_mm_add_pd(red_green,_mm_mul_pd(_mm_cvtepi32_pd(c),_mm_unpacklo_pd(a,a)));
+      blue_alpha=_mm_add_pd(blue_alpha,_mm_unpacklo_pd(blue,a));
+    }
+    rg=_mm_add_pd(rg,red_green);ba=_mm_add_pd(ba,blue_alpha);
+  }
+  const __m128d half=_mm_set1_pd(.5),sum=_mm_unpackhi_pd(ba,ba);
+  __m128i red_green=_mm_cvttpd_epi32(_mm_add_pd(_mm_div_pd(rg,sum),half));
+  int blue=_mm_cvttsd_si32(_mm_add_sd(_mm_div_sd(ba,sum),half));
+  dst[0]=(unsigned char)_mm_cvtsi128_si32(red_green);
+  dst[1]=(unsigned char)_mm_cvtsi128_si32(_mm_srli_si128(red_green,4));
+  dst[2]=(unsigned char)blue;dst[3]=255;
+}
+/* A cut-out (a mesh outline, for example) has alpha 0 or 255 in every texel.
+   Classify its columns over the four vertical taps: bit 0 is transparent,
+   bit 1 opaque and zero an edge. Return 0 for translucent texels, or if
+   more than a quarter of the columns need the weighted sampler. */
+static int cutout_columns(const unsigned char *rows[4],unsigned lo,unsigned limit,unsigned char *kind) {
+  unsigned odd=0,edges=0;
+  for(unsigned i=lo;i<limit;i++) {
+    unsigned a=rows[0][4*i+3],b=rows[1][4*i+3],c=rows[2][4*i+3],d=rows[3][4*i+3];
+    unsigned all=a&b&c&d,any=a|b|c|d;
+    odd|=((a+1)|(b+1)|(c+1)|(d+1))&254;
+    kind[i-lo]=(unsigned char)((any==0)|((all==255)<<1));
+    edges+=any!=all;
+  }
+  return !odd && edges<=(limit-lo)/4;
+}
 /* For opaque RGB the four bilinear samples are separable. Combine the
    vertical taps once per source column. The normal converted-row storage
-   has more than enough room for one temporary float RGBA row. */
+   has more than enough room for one temporary float RGBA row, followed by
+   the column classes of a cut-out. */
 static int opaque_axis_row(const axis_row *r,axis_layer *layer,const image_tap yt[2],const float *horizontal) {
   const exr_bitmap *src=layer->bitmap;
   const unsigned char *rows[4];
@@ -992,7 +1038,7 @@ static int opaque_axis_row(const axis_row *r,axis_layer *layer,const image_tap y
     weights[i*2]=_mm_set1_ps((float)(.5*(1-yt[i].fraction)));
     weights[i*2+1]=_mm_set1_ps((float)(.5*yt[i].fraction));
   }
-  /* A translucent texel may cause a mid-row fallback. Invalidate all
+  /* A translucent texel sends the row back to the caller. Invalidate all
      converted rows before borrowing their storage and delay writes to
      the target until the complete source span passes the alpha check. */
   for(int i=0;i<4;i++) layer->slots[i].row=-1;
@@ -1011,20 +1057,31 @@ static int opaque_axis_row(const axis_row *r,axis_layer *layer,const image_tap y
     vertical_four(sum,rows[3]+4*i,weights[3],&solid);
     for(int k=0;k<4;k++) _mm_storeu_ps(tmp+4*(i-layer->lo+k),sum[k]);
   }
-  if((_mm_movemask_epi8(_mm_cmpeq_epi8(solid,_mm_set1_epi8(-1)))&0x8888)!=0x8888) return -1;
+  const unsigned char *kind=NULL;
+  int clear=(_mm_movemask_epi8(_mm_cmpeq_epi8(solid,_mm_set1_epi8(-1)))&0x8888)!=0x8888;
   for(;i<limit;i++) {
     __m128 v=_mm_mul_ps(weights[0],unpack_rgba(rows[0]+4*i,&opaque));
     for(int j=1;j<4;j++) if(j!=2 || !joined)
       v=_mm_add_ps(v,_mm_mul_ps(weights[j],unpack_rgba(rows[j]+4*i,&opaque)));
     _mm_storeu_ps(tmp+4*(i-layer->lo),v);
   }
-  if((opaque>>24)!=255) return -1;
+  if(clear || (opaque>>24)!=255) {
+    unsigned char *columns=(unsigned char *)(tmp+4*(size_t)(limit-layer->lo));
+    if(!cutout_columns(rows,layer->lo,limit,columns)) return -1;
+    kind=columns;
+  }
   unsigned char *dst=r->target->pixels+(size_t)r->y*r->target->stride;
   for(int x=r->x0;x<r->x1;x++) {
     const image_tap *t=layer->columns+2*(x-r->x0);
     unsigned coverage=r->coverage ? r->coverage[x] : 255;
     if(!coverage) continue;
-    if(coverage==255 && t[0].first>=0 && t[1].first>=0) {
+    unsigned inside=2;
+    if(kind && t[0].first>=0 && t[1].first>=0) {
+      inside=kind[(unsigned)t[0].first-layer->lo]&kind[(unsigned)t[0].second-layer->lo]&
+             kind[(unsigned)t[1].first-layer->lo]&kind[(unsigned)t[1].second-layer->lo];
+      if(inside&1) continue;
+    }
+    if(inside && coverage==255 && t[0].first>=0 && t[1].first>=0) {
       __m128 w=_mm_loadu_ps(horizontal+4*(x-r->x0));
       __m128 w0=_mm_shuffle_ps(w,w,0),w1=_mm_shuffle_ps(w,w,85);
       __m128 w2=_mm_shuffle_ps(w,w,170),w3=_mm_shuffle_ps(w,w,255);
@@ -1034,7 +1091,8 @@ static int opaque_axis_row(const axis_row *r,axis_layer *layer,const image_tap y
       v=_mm_add_ps(v,_mm_mul_ps(_mm_loadu_ps(tmp+4*((unsigned)t[0].second-layer->lo)),w1));
       if(!same) v=_mm_add_ps(v,_mm_mul_ps(_mm_loadu_ps(tmp+4*((unsigned)t[1].first-layer->lo)),w2));
       v=_mm_add_ps(v,_mm_mul_ps(_mm_loadu_ps(tmp+4*((unsigned)t[1].second-layer->lo)),w3));
-      if(opaque_rounded(dst+4*x,v)) continue;
+      if(!opaque_rounded(dst+4*x,v)) opaque_exact(rows,yt,t,dst+4*x);
+      continue;
     }
     double sum[4]={0};
     for(int j=0;j<2;j++) for(int i=0;i<2;i++) if(t[i].first>=0) {

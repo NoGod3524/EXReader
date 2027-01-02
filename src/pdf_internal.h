@@ -420,6 +420,10 @@ typedef exr_status (*exr_pdf_path_fn)(void *context,const exr_pdf_path_paint *pa
 typedef exr_status (*exr_pdf_state_fn)(void *context,exr_pdf_state_event event,exr_error *error);
 typedef exr_status (*exr_pdf_group_begin_fn)(void *context,const exr_pdf_paint_state *paint,unsigned flags,exr_error *error);
 typedef exr_status (*exr_pdf_image_fn)(void *context,exr_pdf_file *file,uint32_t image,exr_pdf_file *resource_file,uint32_t resources,const exr_pdf_paint_state *paint,exr_error *error);
+/* A constant mesh with native inks and a partial outline arrives as its
+   coverage: a one-channel bitmap of 0 or 255, with a 2 x 1 inks bitmap
+   holding the CMYK inks and then the preview RGBA. Otherwise both bitmaps
+   have four channels and the same size. */
 typedef exr_status (*exr_pdf_shading_fn)(void *context,const exr_bitmap *bitmap,const exr_bitmap *inks,const double matrix[6],const exr_pdf_paint_state *paint,exr_error *error);
 typedef exr_status (*exr_pdf_source_fn)(void *context,const exr_paint_source *source,const double matrix[6],const exr_pdf_paint_state *paint,exr_error *error);
 exr_status exr_pdf_shading_mesh(exr_pdf_file *file,exr_pdf_file *resource_file,uint32_t resources,uint32_t value,int type,const double ctm[6],const exr_pdf_paint_state *paint,exr_raster_work *work,

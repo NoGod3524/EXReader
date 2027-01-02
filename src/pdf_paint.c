@@ -1055,29 +1055,54 @@ static inline int flat_ink_pixel(const unsigned char *rgba,const unsigned char *
   q[4]=q[5]=1;
   return 1;
 }
-/* A shading with constant opacity gets its own isolated group. In an
-   empty ink buffer source-over is just premultiplication. Keep the four
-   affine samples and work charge, including at the edges of a mesh. */
-static int shade_empty_inks(exr_canvas *c,const exr_bitmap *bitmap,const exr_bitmap *inks,const double m[6]) {
-  exr_composite_state *s=c ? c->composite : NULL;
+/* An empty ink group and the whole pixels that an axis-aligned,
+   integral rectangle covers in it. */
+typedef struct { int x0,x1,y0,y1;double tx,ty,sx,sy;size_t cost; } ink_area;
+static int ink_target(const exr_canvas *c,const double m[6],ink_area *a) {
+  const exr_composite_state *s=c ? c->composite : NULL;
   if(!s || !s->cmyk_pixels || s->pixels || s->right || !s->isolated || s->knockout || s->shape ||
      c->control.cancelled || c->clip || c->soft_mask || c->blend!=EXR_BLEND_NORMAL ||
-     bitmap->stride!=inks->stride || m[1] || m[2] || !m[0] || !m[3]) return 0;
+     m[1] || m[2] || !m[0] || !m[3]) return 0;
   double tx=m[4]-c->offset_x,ty=m[5]-c->offset_y;
   double left=tx+(m[0]<0 ? m[0] : 0),top=ty+(m[3]<0 ? m[3] : 0);
   double right=tx+(m[0]>0 ? m[0] : 0),bottom=ty+(m[3]>0 ? m[3] : 0);
   if(left!=floor(left) || right!=floor(right) || top!=floor(top) || bottom!=floor(bottom) ||
      left< -1e7 || right>1e7 || top< -1e7 || bottom>1e7) return 0;
-  int x0=(int)fmax(0,left),x1=(int)fmin(c->bitmap.width,right);
-  int y0=(int)fmax(0,top),y1=(int)fmin(c->bitmap.height,bottom);
+  a->x0=(int)fmax(0,left);a->x1=(int)fmin(c->bitmap.width,right);
+  a->y0=(int)fmax(0,top);a->y1=(int)fmin(c->bitmap.height,bottom);
+  double det=m[0]*m[3];
+  a->tx=tx;a->ty=ty;a->sx=m[3]/det;a->sy=m[0]/det;
+  a->cost=a->x0<a->x1 && a->y0<a->y1 ? (size_t)(a->x1-a->x0)*(a->y1-a->y0)*(84+4*s->depth) : 0;
+  return 1;
+}
+static void ink_store(float *q,const double sums[5]) {
+  double a=sums[4]/(4*255);
+  for(int k=0;k<4;k++) q[k]=(float)(a*(sums[k]/(255*sums[4])));
+  q[4]=q[5]=(float)a;
+}
+static void ink_bounds(exr_composite_state *s,int first,int last,int y) {
+  if(first>=last) return;
+  if((unsigned)first<s->left) s->left=(unsigned)first;
+  if((unsigned)last>s->right) s->right=(unsigned)last;
+  if((unsigned)y<s->top) s->top=(unsigned)y;
+  s->bottom=(unsigned)y+1;
+}
+/* A shading with constant opacity gets its own isolated group. In an
+   empty ink buffer source-over is just premultiplication. Keep the four
+   affine samples and work charge, including at the edges of a mesh. */
+static int shade_empty_inks(exr_canvas *c,const exr_bitmap *bitmap,const exr_bitmap *inks,const double m[6]) {
+  ink_area area;
+  if(bitmap->stride!=inks->stride || !ink_target(c,m,&area)) return 0;
+  exr_composite_state *s=c->composite;
+  const int x0=area.x0,x1=area.x1,y0=area.y0,y1=area.y1;
+  const double tx=area.tx,ty=area.ty,sx=area.sx,sy=area.sy;
+  const size_t cost=area.cost;
   if(x0>=x1 || y0>=y1) return 1;
-  size_t cost=(size_t)(x1-x0)*(y1-y0)*(84+4*s->depth);
   if(!exr_vector_work_fits(&c->work,cost)) return 0;
   int solid=bitmap->width==1 && bitmap->height==1;
   ink_tap *cols=solid ? NULL : malloc(2*(size_t)(x1-x0)*sizeof(*cols));
   if(!solid && !cols) return 0;
   exr_vector_work(&c->work,cost);
-  double det=m[0]*m[3],sx=m[3]/det,sy=m[0]/det;
   if(cols) for(int x=x0;x<x1;x++) for(int i=0;i<2;i++)
     cols[2*(x-x0)+i]=ink_axis(sx*(x+.25+.5*i)-sx*tx,bitmap->width,4);
   for(int y=y0;y<y1;y++) {
@@ -1103,22 +1128,93 @@ static int shade_empty_inks(exr_canvas *c,const exr_bitmap *bitmap,const exr_bit
           for(int j=0;j<2;j++) for(int i=0;i<2;i++)
             sample_inks(bitmap->pixels,inks->pixels,col[i],rows[j],sums);
           if(!sums[4]) continue;
-          double a=sums[4]/(4*255);
-          for(int k=0;k<4;k++) q[k]=(float)(a*(sums[k]/(255*sums[4])));
-          q[4]=q[5]=(float)a;
+          ink_store(q,sums);
         }
         if(x<first) first=x;
         last=x+1;
       }
     }
-    if(first>=last) continue;
-    if((unsigned)first<s->left) s->left=(unsigned)first;
-    if((unsigned)last>s->right) s->right=(unsigned)last;
-    if((unsigned)y<s->top) s->top=(unsigned)y;
-    s->bottom=(unsigned)y+1;
+    ink_bounds(s,first,last,y);
   }
   free(cols);
   return 1;
+}
+/* The outline of a constant mesh in an empty ink group. This gives the same
+   values as shade_empty_inks on the expanded planes. Combine the four
+   texture rows per column first, because most samples are flat. */
+static int shade_coverage(exr_canvas *c,const exr_bitmap *bitmap,const unsigned char inks[4],const double m[6]) {
+  ink_area a;
+  if(!ink_target(c,m,&a)) return 0;
+  exr_composite_state *s=c->composite;
+  if(a.x0>=a.x1 || a.y0>=a.y1) return 1;
+  if(!exr_vector_work_fits(&c->work,a.cost)) return 0;
+  size_t width=(size_t)(a.x1-a.x0);
+  ink_tap *cols=malloc(2*width*sizeof(*cols)+2*(size_t)bitmap->width);
+  if(!cols) return 0;
+  unsigned char *all=(unsigned char *)(cols+2*width),*any=all+bitmap->width;
+  exr_vector_work(&c->work,a.cost);
+  for(size_t i=0;i<2*width;i++)
+    cols[i]=ink_axis(a.sx*(a.x0+(int)(i>>1)+.25+.5*(i&1))-a.sx*a.tx,bitmap->width,1);
+  float full[6]={0,0,0,0,1,1};
+  for(int k=0;k<4;k++) full[k]=(float)(inks[k]/255.);
+  for(int y=a.y0;y<a.y1;y++) {
+    float *q=s->cmyk_pixels+((size_t)y*c->bitmap.width+a.x0)*6;
+    int first=a.x1,last=a.x0;
+    ink_tap rows[2];
+    for(int j=0;j<2;j++) rows[j]=ink_axis(a.sy*(y+.25+.5*j)-a.sy*a.ty,bitmap->height,bitmap->stride);
+    const unsigned char *p[4]={bitmap->pixels+rows[0].first,bitmap->pixels+rows[0].last,
+                               bitmap->pixels+rows[1].first,bitmap->pixels+rows[1].last};
+    for(unsigned i=0;i<bitmap->width;i++) {
+      all[i]=p[0][i]&p[1][i]&p[2][i]&p[3][i];
+      any[i]=p[0][i]|p[1][i]|p[2][i]|p[3][i];
+    }
+    for(int x=a.x0;x<a.x1;x++,q+=6) {
+      const ink_tap *col=cols+2*(size_t)(x-a.x0);
+      if(!(any[col[0].first]|any[col[0].last]|any[col[1].first]|any[col[1].last])) continue;
+      if(all[col[0].first]&all[col[0].last]&all[col[1].first]&all[col[1].last]) memcpy(q,full,sizeof(full));
+      else {
+        double sums[5]={0};
+        for(int j=0;j<2;j++) for(int i=0;i<2;i++) {
+          const double u=col[i].fraction,v=rows[j].fraction,weight[4]={(1-u)*(1-v),u*(1-v),(1-u)*v,u*v};
+          const unsigned char *tap=bitmap->pixels+rows[j].first,*next=bitmap->pixels+rows[j].last;
+          const unsigned alpha[4]={tap[col[i].first],tap[col[i].last],next[col[i].first],next[col[i].last]};
+          double sample[5]={0};
+          for(int t=0;t<4;t++) {
+            double w=weight[t]*alpha[t];
+            for(int k=0;k<4;k++) sample[k]+=w*inks[k];
+            sample[4]+=w;
+          }
+          for(int k=0;k<5;k++) sums[k]+=sample[k];
+        }
+        if(!sums[4]) continue;
+        ink_store(q,sums);
+      }
+      if(x<first) first=x;
+      last=x+1;
+    }
+    ink_bounds(s,first,last,y);
+  }
+  free(cols);
+  return 1;
+}
+/* Consumers without that path get the usual pair of RGBA and ink planes. */
+static exr_status expand_coverage(pdf_painter *r,const exr_bitmap *mask,const unsigned char pair[8],
+                                  exr_bitmap *rgba,exr_bitmap *inks,exr_error *e) {
+  exr_bitmap *out[2]={inks,rgba};
+  for(unsigned k=0;k<2;k++) {
+    *out[k]=(exr_bitmap){mask->width,mask->height,mask->width*4,NULL,4};
+    out[k]->pixels=calloc(mask->height,(size_t)mask->width*4);
+    if(!out[k]->pixels) return exr_fail(e,EXR_MEMORY,"PDF mesh colour allocation failed");
+  }
+  for(unsigned y=0;y<mask->height;y++) {
+    if(exr_control_cancel(r->control,e)!=EXR_OK) return EXR_CANCELLED;
+    const unsigned char *row=mask->pixels+(size_t)y*mask->stride;
+    for(unsigned k=0;k<2;k++) {
+      unsigned char *dst=out[k]->pixels+(size_t)y*out[k]->stride;
+      for(unsigned x=0;x<mask->width;x++) if(row[x]) memcpy(dst+4*(size_t)x,pair+4*k,4);
+    }
+  }
+  return EXR_OK;
 }
 static exr_status shading_event(void *context,const exr_bitmap *bitmap,const exr_bitmap *inks,const double matrix[6],
                                const exr_pdf_paint_state *paint,exr_error *e) {
@@ -1132,21 +1228,31 @@ static exr_status shading_event(void *context,const exr_bitmap *bitmap,const exr
     if(status==EXR_OK) { begun=1;status=exr_sink_alpha_source(&r->sink,EXR_ALPHA_IMAGE_SHAPE,e); }
   }
   if(status==EXR_OK) status=blend_state(r,begun ? EXR_BLEND_NORMAL : paint->blend,e);
-  exr_bitmap mapped={0},mapped_inks={0};
-  if(status==EXR_OK && paint->transfer) {
+  exr_bitmap mapped={0},mapped_inks={0},expanded={0},expanded_inks={0};
+  int painted=0;
+  if(status==EXR_OK && bitmap->channels==1) {
+    painted=begun && !paint->transfer && r->sink.image_cmyk &&
+      shade_coverage(r->bitmap_canvas,bitmap,inks->pixels,matrix);
+    if(!painted) {
+      status=expand_coverage(r,bitmap,inks->pixels,&expanded,&expanded_inks,e);
+      bitmap=&expanded;inks=&expanded_inks;
+    }
+  }
+  if(status==EXR_OK && !painted && paint->transfer) {
     status=transfer_bitmap(r,paint->transfer,bitmap,0,&mapped,e);
     if(status==EXR_OK && inks) status=transfer_bitmap(r,paint->transfer,inks,1,&mapped_inks,e);
     bitmap=&mapped;
     if(inks) inks=&mapped_inks;
   }
-  if(status==EXR_OK && inks && r->sink.image_cmyk) {
+  if(status==EXR_OK && !painted && inks && r->sink.image_cmyk) {
     if(!begun || !shade_empty_inks(r->bitmap_canvas,bitmap,inks,matrix)) {
       exr_image_layer layer={0};layer.bitmap=*bitmap;layer.interpolate=1;
       status=r->sink.image_cmyk(r->sink.base.context,&layer,inks,matrix,1,e);
     }
-  } else if(status==EXR_OK) status=r->sink.shading(r->sink.base.context,bitmap,matrix,e);
+  } else if(status==EXR_OK && !painted) status=r->sink.shading(r->sink.base.context,bitmap,matrix,e);
   drop_transfer_bitmap(r,&mapped);
   drop_transfer_bitmap(r,&mapped_inks);
+  free(expanded.pixels);free(expanded_inks.pixels);
   if(begun) { exr_error cleanup={0};exr_status closed=r->sink.end_layer(r->sink.base.context,status==EXR_OK,status==EXR_OK ? e : &cleanup);if(status==EXR_OK) status=closed; }
   if(mask.pixels) status=mask_end(r,&mask,status,e);
   return status;
