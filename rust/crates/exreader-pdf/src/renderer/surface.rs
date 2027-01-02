@@ -12,7 +12,7 @@ use std::sync::Arc;
 use exreader_core::bitmap::{Bitmap, PixelFormat};
 use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
 use exreader_core::viewport::apply_matrix;
-use hayro_interpret::kurbo::{Affine, BezPath, PathEl};
+use hayro_interpret::kurbo::{Affine, BezPath, PathEl, Point};
 
 use super::color::rgb_to_gray_srgb;
 use super::raster;
@@ -965,13 +965,38 @@ impl Bounds {
     }
     /// Pixels touched by the control box of `path`.
     fn around(self, path: &BezPath, matrix: [f64; 6]) -> Self {
-        let b = (Affine::new(matrix) * path).control_box();
+        // Every placed glyph comes here. Do not allocate a transformed path.
+        let affine = Affine::new(matrix);
+        let (mut l, mut t) = (f64::INFINITY, f64::INFINITY);
+        let (mut r, mut b) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut add = |p: Point| {
+            let p = affine * p;
+            l = l.min(p.x);
+            t = t.min(p.y);
+            r = r.max(p.x);
+            b = b.max(p.y);
+        };
+        for &el in path.elements() {
+            match el {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) => add(p),
+                PathEl::QuadTo(c, p) => {
+                    add(c);
+                    add(p);
+                }
+                PathEl::CurveTo(c, d, p) => {
+                    add(c);
+                    add(d);
+                    add(p);
+                }
+                PathEl::ClosePath => {}
+            }
+        }
         // Saturating float casts keep far away geometry outside the region.
         self.crop(
-            b.x0.floor() as u32,
-            b.y0.floor() as u32,
-            b.x1.ceil() as u32,
-            b.y1.ceil() as u32,
+            l.floor() as u32,
+            t.floor() as u32,
+            r.ceil() as u32,
+            b.ceil() as u32,
         )
     }
     pub(super) fn full(w: u32, h: u32) -> Self {
@@ -1082,6 +1107,35 @@ impl Bounds {
         };
         self.crop(min(xs), min(ys), max(xs), max(ys))
     }
+}
+
+#[test]
+fn path_bounds_match_the_transformed_control_box() {
+    let mut path = BezPath::new();
+    path.move_to((-3.25, 2.));
+    path.line_to((7.5, 11.125));
+    path.quad_to((15., -4.5), (9., 3.));
+    path.curve_to((-8., 6.), (4., 19.75), (1., 1.));
+    path.close_path();
+    let full = Bounds::full(64, 48);
+    let sides = |b: Bounds| [b.l, b.t, b.r, b.b];
+    for matrix in [
+        IDENTITY,
+        [1., 0., 0., -1., 20., 30.],
+        [0.7, 0.3, -0.4, 1.9, 12.5, 6.25],
+        [2., 0., 0., 2., -500., 0.],
+        [1e12, 0., 0., 1e12, 0., 0.],
+    ] {
+        let b = (Affine::new(matrix) * &path).control_box();
+        let expected = full.crop(
+            b.x0.floor() as u32,
+            b.y0.floor() as u32,
+            b.x1.ceil() as u32,
+            b.y1.ceil() as u32,
+        );
+        assert_eq!(sides(full.around(&path, matrix)), sides(expected));
+    }
+    assert_eq!(full.around(&BezPath::new(), IDENTITY).area(), 0);
 }
 
 pub(crate) fn inverse_matrix(m: [f64; 6]) -> Result<Option<[f64; 6]>> {

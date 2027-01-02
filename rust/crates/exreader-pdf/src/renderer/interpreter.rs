@@ -14,6 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use exreader_core::bitmap::Bitmap;
@@ -137,15 +138,8 @@ pub(crate) fn interpret_page(
     check_cancelled(options.control)?;
     let page_dict = page.raw();
     let resources = effective_page_resources(page_dict);
-    let content = collect_page_content(page_dict, options.native_reader, options.control)?;
-    let incomplete = if options.native_reader
-        && let Some(stream) = page_dict.get::<Stream<'_>>(b"Contents")
-        && stream.filters().first() == Some(&hayro_syntax::Filter::FlateDecode)
-    {
-        crate::validate::validate_flate(&stream.raw_data(), true, options.control)?
-    } else {
-        false
-    };
+    let (content, incomplete) =
+        read_page_content(page_dict, options.native_reader, options.control)?;
     let xref = page.xref();
     let hayro_cache = InterpreterCache::new();
     let mut budget = EvalBudget::new(options.control);
@@ -378,13 +372,22 @@ pub(crate) fn collect_page_content(
     allow_truncated: bool,
     control: Option<&Control<'_>>,
 ) -> Result<Vec<u8>> {
+    read_page_content(page_dict, allow_truncated, control).map(|(content, _)| content)
+}
+
+/// Also report a single stream that ended before its zlib end marker.
+fn read_page_content(
+    page_dict: &Dict<'_>,
+    allow_truncated: bool,
+    control: Option<&Control<'_>>,
+) -> Result<(Vec<u8>, bool)> {
     check_cancelled(control)?;
     let Some(contents) = page_dict.get::<Object<'_>>(b"Contents") else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     };
     match contents {
-        Object::Null(_) => Ok(Vec::new()),
-        Object::Stream(s) => decode_content_stream(&s, allow_truncated, control),
+        Object::Null(_) => Ok((Vec::new(), false)),
+        Object::Stream(s) => decode_checked_stream(&s, allow_truncated, control),
         Object::Array(a) => {
             let mut out = Vec::new();
             let mut literal_depth = 0usize;
@@ -425,7 +428,7 @@ pub(crate) fn collect_page_content(
                 }
                 out.extend_from_slice(&part);
             }
-            Ok(out)
+            Ok((out, false))
         }
         _ => Err(Error::format("Invalid PDF page Contents")),
     }
@@ -475,15 +478,24 @@ fn decode_content_stream(
     allow_truncated: bool,
     control: Option<&Control<'_>>,
 ) -> Result<Vec<u8>> {
+    decode_checked_stream(stream, allow_truncated, control).map(|(data, _)| data)
+}
+
+/// The decoded bytes, and whether an accepted Flate stream was truncated.
+fn decode_checked_stream(
+    stream: &Stream<'_>,
+    allow_truncated: bool,
+    control: Option<&Control<'_>>,
+) -> Result<(Vec<u8>, bool)> {
     check_cancelled(control)?;
-    crate::validate::validate_stream(stream, allow_truncated, control)?;
+    let truncated = crate::validate::validate_stream(stream, allow_truncated, control)?;
     let decoded = stream
         .decoded()
         .map_err(|_| Error::format("Failed to decode PDF content stream"))?;
     if decoded.len() > Limits::MAX_TEXT {
         return Err(Error::limit("PDF content stream expansion limit"));
     }
-    Ok(decoded.into_owned())
+    Ok((decoded.into_owned(), truncated))
 }
 
 // ---------------------------------------------------------------------------
@@ -617,6 +629,97 @@ fn bound_fonts_match_the_backing_slice_and_face_index() {
     assert!(!bound.matches(&(Arc::new(DATA.to_vec()), 1)));
 }
 
+#[test]
+fn font_names_belong_to_the_resources_of_their_stream() {
+    use exreader_core::fixed::{FixedDocument as _, RenderOptions};
+    use std::fmt::Write as _;
+
+    // The page shows its own /F before and after a form with another /F.
+    let render = |form_font: &str, resource: &str| {
+        let show = |font: &str, y: u32| format!("BT /{font} 20 Tf 10 {y} Td (Wide) Tj ET");
+        let page = format!("{} /X Do {}", show("F", 70), show("F", 10));
+        let form = show(form_font, 40);
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 100] /Contents 4 0 R \
+             /Resources << /Font << /F 6 0 R >> /XObject << /X 5 0 R >> >> >>"
+                .to_string(),
+            format!("<< /Length {} >>\nstream\n{page}\nendstream", page.len()),
+            format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 120 100] /Resources \
+                 << /Font << {resource} >> >> /Length {} >>\nstream\n{form}\nendstream",
+                form.len()
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".to_string(),
+        ];
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut table = String::from("0000000000 65535 f \n");
+        for (i, object) in objects.iter().enumerate() {
+            writeln!(table, "{:010} 00000 n ", pdf.len()).unwrap();
+            write!(pdf, "{} 0 obj\n{object}\nendobj\n", i + 1).unwrap();
+        }
+        let start = pdf.len();
+        write!(
+            pdf,
+            "xref\n0 8\n{table}trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
+        )
+        .unwrap();
+        let host = include_bytes!("../../../../../bindings/assets/NotoSans-Regular.ttf");
+        let options = crate::PdfOpenOptions::default()
+            .with_fallback_fonts(&[crate::PdfFallbackFont::from_bytes(host.to_vec(), 0)])
+            .unwrap();
+        crate::PdfDocument::open_reader_memory(pdf.as_bytes(), &options, None)
+            .unwrap()
+            .render(0, 1., &RenderOptions::default(), None)
+            .unwrap()
+            .pixels
+    };
+    let separate = render("G", "/G 7 0 R");
+    assert_eq!(render("F", "/F 7 0 R"), separate);
+    assert_ne!(render("F", "/F 6 0 R"), separate);
+}
+
+#[test]
+fn stream_fonts_classify_their_programs() {
+    let read = |entries: &str| {
+        let data = format!("<< {entries} >> probe");
+        let mut iter = hayro_syntax::content::UntypedIter::new(data.as_bytes());
+        let op = iter.next().unwrap();
+        let Some(Object::Dict(dict)) = op.operands().next() else {
+            panic!("font dictionary required")
+        };
+        let font = StreamFont::read(dict.clone(), None);
+        let cid = font.true_type.as_ref().map(|p| (p.cid, p.default_width));
+        (
+            [font.composite, font.embedded, font.descendant_embedded],
+            font.type1,
+            cid,
+        )
+    };
+    let none = [false; 3];
+    assert_eq!(read("/Subtype /Type1"), (none, false, None));
+    let program = "/FontDescriptor << /FontFile 1 >>";
+    assert_eq!(
+        read(&format!("/Subtype /Type1 {program}")),
+        ([false, true, false], true, None)
+    );
+    let program = "/FontDescriptor << /FontFile2 1 >>";
+    assert_eq!(
+        read(&format!("/Subtype /TrueType {program}")),
+        ([false, true, false], false, Some((false, None)))
+    );
+    for (encoding, direct) in [("Identity-H", true), ("Identity-V", false)] {
+        let font = format!(
+            "/Subtype /Type0 /Encoding /{encoding} \
+             /DescendantFonts [ << /Subtype /CIDFontType2 /DW 500 {program} >> ]"
+        );
+        let expected = direct.then_some((true, Some(500.)));
+        assert_eq!(read(&font), ([true, false, true], false, expected));
+    }
+}
+
 impl<'doc> SharedEnv<'_, 'doc> {
     fn bound_font_cache(
         &mut self,
@@ -641,6 +744,86 @@ impl<'doc> SharedEnv<'_, 'doc> {
             cache: cache.clone(),
         });
         cache
+    }
+}
+
+/// The entries of a font resource that select its drawing path. An indirect
+/// object is parsed again on every lookup, so read them only once per stream
+/// instead of for each string.
+struct StreamFont<'doc> {
+    id: Option<ObjectIdentifier>,
+    dict: Dict<'doc>,
+    type3: bool,
+    composite: bool,
+    descendants: bool,
+    /// The descriptor of this dictionary has a font program.
+    embedded: bool,
+    /// The descriptor of the first descendant has one.
+    descendant_embedded: bool,
+    type1: bool,
+    type1c: bool,
+    true_type: Option<TrueTypeProgram>,
+}
+
+/// An embedded TrueType program whose codes select declared widths directly.
+struct TrueTypeProgram {
+    cid: bool,
+    explicit: bool,
+    default_width: Option<f64>,
+}
+
+impl<'doc> StreamFont<'doc> {
+    fn read(dict: Dict<'doc>, id: Option<ObjectIdentifier>) -> Self {
+        let has_program = |desc: Option<&Dict<'_>>| {
+            desc.is_some_and(|d| {
+                [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
+                    .iter()
+                    .any(|key| d.contains_key(key))
+            })
+        };
+        let subtype = dict.get::<Name<'_>>(b"Subtype");
+        let kind = subtype.as_deref();
+        let desc = dict.get::<Dict<'_>>(b"FontDescriptor");
+        let cid = dict
+            .get::<Array<'_>>(b"DescendantFonts")
+            .and_then(|a| a.iter::<Dict<'_>>().next());
+        let cid_desc = cid
+            .as_ref()
+            .and_then(|d| d.get::<Dict<'_>>(b"FontDescriptor"));
+        let type1c = desc
+            .as_ref()
+            .and_then(|d| d.get::<Stream<'_>>(b"FontFile3"))
+            .is_some_and(|program| {
+                program.dict().get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Type1C")
+            });
+        let face = cid.as_ref().unwrap_or(&dict);
+        let face_desc = if cid.is_some() { &cid_desc } else { &desc };
+        let outlines = matches!(
+            face.get::<Name<'_>>(b"Subtype").as_deref(),
+            Some(b"TrueType" | b"CIDFontType2")
+        ) && face_desc
+            .as_ref()
+            .is_some_and(|d| d.contains_key(b"FontFile2"));
+        let direct =
+            cid.is_none() || dict.get::<Name<'_>>(b"Encoding").as_deref() == Some(b"Identity-H");
+        let true_type = (outlines && direct).then(|| TrueTypeProgram {
+            cid: cid.is_some(),
+            explicit: face.contains_key(b"Widths"),
+            default_width: cid.as_ref().and_then(|d| d.get::<f64>(b"DW")),
+        });
+        Self {
+            id,
+            type3: kind == Some(b"Type3"),
+            composite: kind == Some(b"Type0"),
+            descendants: dict.contains_key(b"DescendantFonts"),
+            embedded: has_program(desc.as_ref()),
+            descendant_embedded: has_program(cid_desc.as_ref()),
+            type1: kind == Some(b"Type1")
+                && desc.as_ref().is_some_and(|d| d.contains_key(b"FontFile")),
+            type1c,
+            true_type,
+            dict,
+        }
     }
 }
 
@@ -819,6 +1002,10 @@ struct StreamRunner<'r, 'a, 'doc, 'c> {
     // lookup. Hold its offsets only for the current stream; forms and
     // Type 3 characters can override a name from the enclosing page.
     graphics_states: std::cell::OnceCell<Option<Dict<'doc>>>,
+    // The same applies to its fonts and to the resources of the layout
+    // engine, which a text operator would otherwise read several times.
+    fonts: HashMap<Vec<u8>, Rc<StreamFont<'doc>>>,
+    layout_resources: std::cell::OnceCell<Resources<'doc>>,
 }
 
 impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
@@ -857,6 +1044,8 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
             oc_stack: Vec::new(),
             oc_hidden: 0,
             graphics_states: std::cell::OnceCell::new(),
+            fonts: HashMap::new(),
+            layout_resources: std::cell::OnceCell::new(),
         }
     }
 
@@ -894,6 +1083,8 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
         strict_balance: bool,
     ) -> Result<()> {
         self.graphics_states.take();
+        self.fonts.clear();
+        self.layout_resources.take();
         let mut reader = Reader::new(content);
         let mut operands: Vec<Object<'_>> = Vec::new();
         // Preserve the original spelling of up to six coordinates for
@@ -3106,27 +3297,35 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
         let Some(font_name) = self.state.text.font_name.clone() else {
             return Err(Error::format("Text shown without an active font"));
         };
+        let font = self.stream_font(&font_name, resources)?;
+        if font.type3 {
+            return self.show_type3_text(&font.dict, font.id, items, resources);
+        }
+
+        // A damaged embedded program is an error, never replaced by a fallback.
+        self.validate_outline_font(&font.dict, font.id)?;
+        self.show_outline_text(&font_name, &font, items, resources)
+    }
+
+    fn stream_font(&mut self, name: &[u8], resources: &Dict<'doc>) -> Result<Rc<StreamFont<'doc>>> {
+        if let Some(font) = self.fonts.get(name) {
+            return Ok(font.clone());
+        }
         let fonts_dict = resources
             .get::<Dict<'doc>>(b"Font")
             .ok_or_else(|| Error::format("Missing Font resources"))?;
-        let font_id = fonts_dict
-            .get_raw::<Object<'doc>>(font_name.as_slice())
+        let id = fonts_dict
+            .get_raw::<Object<'doc>>(name)
             .and_then(|m| match m {
                 MaybeRef::Ref(r) => Some(ObjectIdentifier::from(r)),
                 MaybeRef::NotRef(_) => None,
             });
-        let font_dict = fonts_dict
-            .get::<Dict<'doc>>(font_name.as_slice())
+        let dict = fonts_dict
+            .get::<Dict<'doc>>(name)
             .ok_or_else(|| Error::format("Unknown PDF font resource"))?;
-
-        let subtype = font_dict.get::<Name<'_>>(b"Subtype");
-        if subtype.as_deref() == Some(b"Type3") {
-            return self.show_type3_text(&font_dict, font_id, items, resources);
-        }
-
-        // A damaged embedded program is an error, never replaced by a fallback.
-        self.validate_outline_font(&font_dict, font_id)?;
-        self.show_outline_text(&font_name, &font_dict, font_id, items, resources)
+        let font = Rc::new(StreamFont::read(dict, id));
+        self.fonts.insert(name.to_vec(), font.clone());
+        Ok(font)
     }
 
     fn validate_outline_font(
@@ -3280,15 +3479,12 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
     /// the same text object continues at the right place.
     fn advance_text(
         &mut self,
-        font_dict: &Dict<'doc>,
-        font_id: Option<ObjectIdentifier>,
+        font: &StreamFont<'doc>,
         items: &[TextItem<'_>],
         shown: &mut GlyphOutlineCollector,
     ) -> Result<()> {
-        // Word spacing applies to the single-byte code 32 only.
-        let composite = font_dict.get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Type0");
         let metrics = if shown.vertical {
-            Some(self.vertical_metrics(font_dict, font_id)?)
+            Some(self.vertical_metrics(&font.dict, font.id)?)
         } else {
             None
         };
@@ -3310,7 +3506,8 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
                 .as_ref()
                 .map_or(glyph.advance, |m| m.vertical(glyph.code, glyph.advance)[0]);
             distance += step / 1000.0 * ts.font_size + ts.tc;
-            if !composite && glyph.code == 32 {
+            // Word spacing applies to the single-byte code 32 only.
+            if !font.composite && glyph.code == 32 {
                 distance += ts.tw;
             }
         }
@@ -3342,7 +3539,7 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
     /// the advances used by semantic extraction remain independent.
     fn fit_substitute(
         &mut self,
-        dict: &Dict<'doc>,
+        font: &StreamFont<'doc>,
         run: &mut GlyphOutlineCollector,
     ) -> Result<bool> {
         use hayro_interpret::font::{FallbackFontQuery, FontQuery};
@@ -3350,18 +3547,14 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
             MetadataProvider,
             instance::{LocationRef, Size},
         };
+        if run.vertical || font.descendants || font.embedded {
+            return Ok(false);
+        }
+        let dict = &font.dict;
         let Some(name) = dict.get::<Name<'_>>(b"BaseFont") else {
             return Ok(false);
         };
-        if run.vertical
-            || dict.contains_key(b"DescendantFonts")
-            || matches!(name.as_ref(), b"Symbol" | b"ZapfDingbats")
-            || dict.get::<Dict<'_>>(b"FontDescriptor").is_some_and(|d| {
-                [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
-                    .iter()
-                    .any(|key| d.contains_key(key))
-            })
-        {
+        if matches!(name.as_ref(), b"Symbol" | b"ZapfDingbats") {
             return Ok(false);
         }
         let name = String::from_utf8_lossy(&name);
@@ -3543,11 +3736,12 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
     fn show_outline_text(
         &mut self,
         font_name: &[u8],
-        font_dict: &Dict<'doc>,
-        font_id: Option<ObjectIdentifier>,
+        font: &StreamFont<'doc>,
         items: &[TextItem<'_>],
         resources: &Dict<'doc>,
     ) -> Result<()> {
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        let (font_dict, font_id) = (&font.dict, font.id);
         let tr = self.state.text.render_mode;
         let fill_flag = matches!(tr, 0 | 2 | 4 | 6);
         let stroke_flag = matches!(tr, 1 | 2 | 5 | 6);
@@ -3582,7 +3776,8 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
                 TextItem::Bytes(bytes) => {
                     snippet.push(b'<');
                     for &b in bytes {
-                        let _ = write!(snippet, "{b:02X}");
+                        snippet.push(HEX[usize::from(b >> 4)]);
+                        snippet.push(HEX[usize::from(b & 15)]);
                     }
                     snippet.push(b'>');
                 }
@@ -3593,15 +3788,12 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
         }
         snippet.extend_from_slice(b"] TJ ET");
 
-        let hayro_res = Resources::new(resources.clone());
         // Type 1 fallback resolution can reduce a named family to Helvetica.
         // Bind the resolved document-local face before handing off to the
         // layout engine, with a separate program cache per substitution.
         let mut settings = self.env.settings.clone();
         let mut local_cache = None;
-        let carrier = self
-            .env
-            .native_reader
+        let carrier = (self.env.native_reader && font.composite && !font.descendant_embedded)
             .then(|| crate::text::carrier::host_only(&settings, font_dict))
             .flatten();
         if let Some(face) = carrier.clone() {
@@ -3613,7 +3805,7 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
         } else if self.env.native_reader
             && let Some(name) = font_dict.get::<Name<'_>>(b"BaseFont")
             && !matches!(name.as_ref(), b"Symbol" | b"ZapfDingbats")
-            && !font_dict.contains_key(b"DescendantFonts")
+            && !font.descendants
         {
             use hayro_interpret::font::{FallbackFontQuery, FontQuery};
             let query = FontQuery::Fallback(FallbackFontQuery {
@@ -3639,13 +3831,14 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
         );
         let mut collector = GlyphOutlineCollector {
             outlines,
-            true_type: self.embedded_true_type(font_dict, font_id)?,
+            true_type: self.embedded_true_type(font)?,
             advances_only: !visible,
             ..Default::default()
         };
         hayro_interpret::interpret(
             TypedIter::new(&snippet),
-            &hayro_res,
+            self.layout_resources
+                .get_or_init(|| Resources::new(resources.clone())),
             &mut ctx,
             &mut collector,
         );
@@ -3665,11 +3858,11 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
             )?;
             true
         } else if self.env.native_reader {
-            self.fit_substitute(font_dict, &mut collector)?
+            self.fit_substitute(font, &mut collector)?
         } else {
             false
         };
-        self.advance_text(font_dict, font_id, items, &mut collector)?;
+        self.advance_text(font, items, &mut collector)?;
 
         if clip_flag && !self.state.text.clip_union_open {
             self.device.state(PdfDrawState::BeginClip)?;
@@ -3703,19 +3896,8 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
             && !substitute
             && !clip_flag
             && !collector.vertical
-            && font_dict.get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Type1")
-            && font_dict
-                .get::<Dict<'_>>(b"FontDescriptor")
-                .is_some_and(|d| d.contains_key(b"FontFile"));
-        let type1c = self.env.native_reader
-            && !substitute
-            && !clip_flag
-            && font_dict
-                .get::<Dict<'_>>(b"FontDescriptor")
-                .and_then(|desc| desc.get::<Stream<'_>>(b"FontFile3"))
-                .is_some_and(|program| {
-                    program.dict().get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Type1C")
-                });
+            && font.type1;
+        let type1c = self.env.native_reader && !substitute && !clip_flag && font.type1c;
 
         for glyph in &collector.glyphs {
             let outline = &glyph.outline;
@@ -3748,7 +3930,7 @@ impl<'r, 'a, 'doc, 'c> StreamRunner<'r, 'a, 'doc, 'c> {
                 } else if substitute {
                     self.device.substitute_glyph(outline, m, style, inks)?;
                 } else if self.env.native_reader && !clip_flag {
-                    let simple = !font_dict.contains_key(b"DescendantFonts") && glyph.code < 256;
+                    let simple = !font.descendants && glyph.code < 256;
                     if type1c && !collector.vertical {
                         self.device.type1c_glyph(outline, m, style, inks, simple)?;
                     } else if type1 {
@@ -4071,11 +4253,10 @@ impl EmbeddedTrueType {
 }
 
 impl<'doc> StreamRunner<'_, '_, 'doc, '_> {
-    fn embedded_true_type(
-        &mut self,
-        dict: &Dict<'doc>,
-        id: Option<ObjectIdentifier>,
-    ) -> Result<Option<EmbeddedTrueType>> {
+    fn embedded_true_type(&mut self, font: &StreamFont<'doc>) -> Result<Option<EmbeddedTrueType>> {
+        let Some(program) = &font.true_type else {
+            return Ok(None);
+        };
         if !self.env.native_reader
             || !self.device.raster_text()
             || self.state.text.render_mode != 0
@@ -4091,28 +4272,13 @@ impl<'doc> StreamRunner<'_, '_, 'doc, '_> {
         {
             return Ok(None);
         }
-        let cid = dict
-            .get::<Array<'_>>(b"DescendantFonts")
-            .and_then(|a| a.iter::<Dict<'_>>().next());
-        let font = cid.as_ref().unwrap_or(dict);
-        if !matches!(
-            font.get::<Name<'_>>(b"Subtype").as_deref(),
-            Some(b"TrueType" | b"CIDFontType2")
-        ) || !font
-            .get::<Dict<'_>>(b"FontDescriptor")
-            .is_some_and(|d| d.contains_key(b"FontFile2"))
-            || (cid.is_some()
-                && dict.get::<Name<'_>>(b"Encoding").as_deref() != Some(b"Identity-H"))
-        {
-            return Ok(None);
-        }
-        let widths = if cid.is_some() {
-            Some(self.vertical_metrics(dict, id)?)
+        let widths = if program.cid {
+            Some(self.vertical_metrics(&font.dict, font.id)?)
         } else {
             None
         };
-        let simple_widths = if cid.is_none() && font.contains_key(b"Widths") {
-            Some(self.vertical_metrics(dict, id)?)
+        let simple_widths = if !program.cid && program.explicit {
+            Some(self.vertical_metrics(&font.dict, font.id)?)
         } else {
             None
         };
@@ -4133,7 +4299,7 @@ impl<'doc> StreamRunner<'_, '_, 'doc, '_> {
             scale,
             mask,
             widths,
-            default_width: cid.as_ref().and_then(|d| d.get::<f64>(b"DW")),
+            default_width: program.default_width,
             simple_widths,
         }))
     }
